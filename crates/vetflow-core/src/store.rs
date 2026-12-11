@@ -61,7 +61,7 @@ pub(crate) struct ControlRequest {
 }
 
 /// Last known state of a task in a run.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct TaskSnapshot {
     pub task: String,
     pub state: TaskState,
@@ -71,7 +71,7 @@ pub struct TaskSnapshot {
 }
 
 /// A run as listed by [`Store::runs`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct RunSummary {
     pub id: String,
     pub flow: String,
@@ -82,7 +82,7 @@ pub struct RunSummary {
 }
 
 /// One row of the history of a run, as read back by [`Store::history`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct HistoryEntry {
     /// Position in the store; orders entries across tasks.
     pub seq: i64,
