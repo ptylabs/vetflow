@@ -1,5 +1,34 @@
 # Contributing
 
+Thanks for helping. Bugs, ideas, docs and code are all welcome.
+
+## Before you start
+
+- **Questions and ideas** go to
+  [Discussions](https://github.com/ptylabs/vetflow/discussions).
+- **Bugs, feature requests and docs problems** go to
+  [Issues](https://github.com/ptylabs/vetflow/issues/new/choose), using the
+  templates.
+- **Security vulnerabilities** are never reported in public; see
+  [SECURITY.md](SECURITY.md).
+- For anything bigger than a small fix, open an issue first so the approach
+  can be agreed before you write the code.
+
+## Workflow
+
+1. Fork `ptylabs/vetflow` and clone your fork.
+2. Create a branch from an up-to-date `main` (see naming below).
+3. Commit in small steps and run the [checks](#checks).
+4. Push to your fork and open a pull request against `ptylabs/vetflow:main`,
+   filling in the template and linking the issue (`Closes #123`).
+5. Keep "Allow edits by maintainers" enabled. CI runs once a maintainer
+   approves it for your first contributions.
+
+Maintainers follow the same rules from branches in the main repository.
+
+By contributing you agree that your work is released under the
+[MIT License](LICENSE).
+
 ## Branches and pull requests
 
 - `main` is protected. Every change reaches it through a pull request with
