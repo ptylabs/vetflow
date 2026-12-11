@@ -18,17 +18,20 @@
 //! # Ok(()) }
 //! ```
 
+mod daemon;
 mod engine;
 mod flow;
 mod schedule;
 mod state;
 mod store;
 
+pub use daemon::Daemon;
 pub use engine::{Engine, RunReport};
 pub use flow::{Flow, Task, TaskCtx, TaskError};
 pub use schedule::Schedule;
 pub use state::{RunState, TaskState};
 pub use store::{Control, HistoryEntry, RunSummary, Store, TaskSnapshot};
+pub use tokio_util::sync::CancellationToken;
 
 /// Errors of the engine and the store. Task failures are not errors: they are
 /// recorded as task states.

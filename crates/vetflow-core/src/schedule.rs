@@ -51,6 +51,10 @@ impl Schedule {
         Some(next.timestamp())
     }
 
+    pub(crate) fn run_params(&self) -> &Value {
+        &self.params
+    }
+
     /// Readable form, such as `cron 0 3 * * * Europe/Madrid`.
     pub fn name(&self) -> &str {
         &self.name

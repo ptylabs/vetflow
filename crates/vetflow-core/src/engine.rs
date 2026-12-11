@@ -19,8 +19,9 @@ const SCHEDULER: &str = "scheduler";
 const POLICY: &str = "policy";
 
 /// Runs flows against a store file.
+#[derive(Clone)]
 pub struct Engine {
-    store_path: PathBuf,
+    pub(crate) store_path: PathBuf,
     poll: Duration,
     lease: Duration,
 }
