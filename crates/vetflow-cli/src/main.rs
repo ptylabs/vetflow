@@ -1,5 +1,6 @@
 //! `vetflow`: inspect and control runs stored in a vetflow store.
 
+mod control;
 mod output;
 mod view;
 
@@ -8,12 +9,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use vetflow_core::Store;
+use vetflow_core::{Control, Store};
 
 #[derive(Parser)]
 #[command(name = "vetflow", version, about = "Inspect and control vetflow runs")]
 struct Cli {
-    /// Store file to read.
+    /// Store file.
     #[arg(
         long,
         global = true,
@@ -48,6 +49,15 @@ enum Command {
         /// `<run>/<task>`; the run may be a unique prefix.
         target: String,
     },
+    /// Start no new task in a run; running tasks finish.
+    Pause {
+        run: String,
+        /// Also stop running tasks; they return to pending.
+        #[arg(long)]
+        hard: bool,
+    },
+    /// Continue a paused run.
+    Resume { run: String },
 }
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -69,6 +79,15 @@ fn run(cli: &Cli) -> Result {
         Command::Runs { flow, limit } => runs(&store, flow.as_deref(), *limit, cli.json),
         Command::Show { run } => show(&store, run, cli.json),
         Command::Task { target } => task(&store, target, cli.json),
+        Command::Pause { run, hard } => {
+            let action = if *hard {
+                Control::PauseHard
+            } else {
+                Control::Pause
+            };
+            control::request(&store, run, None, action, cli.json)
+        }
+        Command::Resume { run } => control::request(&store, run, None, Control::Resume, cli.json),
     }
 }
 
