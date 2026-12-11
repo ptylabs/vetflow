@@ -1,3 +1,4 @@
+<!-- markdownlint-disable-file MD041 -->
 ## What and why
 
 <!-- What this changes and the problem it solves. One feature or fix per pull request. -->
