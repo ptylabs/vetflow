@@ -40,6 +40,10 @@ pub enum Error {
     AmbiguousRun(String),
     #[error("run {0} already finished as {1}")]
     RunFinished(String, RunState),
+    #[error("run {0} is being executed by another process")]
+    RunBusy(String),
+    #[error("run {0} was taken over by another process")]
+    LeaseLost(String),
     #[error("store: {0}")]
     Store(#[from] rusqlite::Error),
     #[error("serialisation: {0}")]
