@@ -12,8 +12,11 @@ runs; independent tasks run in parallel up to a concurrency limit.
 flow = vf.Flow("daily-report", max_parallel=4)
 ```
 
-The graph is checked before the run starts: cycles, missing tasks and type
-mismatches between outputs and inputs are errors, not runtime surprises.
+The graph is checked before the run starts, so cycles and dependencies on
+missing tasks are errors and not runtime surprises. Data passes between tasks
+as JSON, and today a task that reads an input of the wrong type only fails
+when it runs. Checking declared types before the run starts is planned in
+[#33](https://github.com/ptylabs/vetflow/issues/33).
 
 ## Dependencies
 
