@@ -40,6 +40,17 @@ pub fn time(ms: i64) -> String {
     }
 }
 
+/// `850ms`, `4.2s`, `3m05s`, `2h07m`.
+pub fn duration(ms: i64) -> String {
+    let ms = ms.max(0);
+    match ms {
+        0..1_000 => format!("{ms}ms"),
+        1_000..60_000 => format!("{:.1}s", ms as f64 / 1_000.0),
+        60_000..3_600_000 => format!("{}m{:02}s", ms / 60_000, ms % 60_000 / 1_000),
+        _ => format!("{}h{:02}m", ms / 3_600_000, ms % 3_600_000 / 60_000),
+    }
+}
+
 /// `-` for missing values in tables.
 pub fn or_dash(value: Option<String>) -> String {
     value.unwrap_or_else(|| "-".into())
@@ -48,6 +59,15 @@ pub fn or_dash(value: Option<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn durations_pick_a_readable_unit() {
+        assert_eq!(duration(-5), "0ms");
+        assert_eq!(duration(999), "999ms");
+        assert_eq!(duration(4_250), "4.2s");
+        assert_eq!(duration(185_000), "3m05s");
+        assert_eq!(duration(7_620_000), "2h07m");
+    }
 
     #[test]
     fn table_aligns_columns_and_trims_the_last() {
