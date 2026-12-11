@@ -1,0 +1,50 @@
+name: Tag
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Channel to tag the current main as
+        type: choice
+        options: [alpha, beta, release]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      # canary on every push; alpha, beta or release when run by hand.
+      CHANNEL: ${{ inputs.channel || 'canary' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Create the next tag
+        run: |
+          # The workspace version in Cargo.toml is the release being prepared.
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          [ -n "$version" ] || { echo "no workspace version in Cargo.toml"; exit 1; }
+          if [ "$CHANNEL" = release ]; then
+            tag="v$version"
+            if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+              echo "$tag already exists; bump the workspace version first"
+              exit 1
+            fi
+          else
+            last=$(git tag -l "v$version-$CHANNEL.*" | sed 's/.*\.//' | sort -n | tail -n 1)
+            tag="v$version-$CHANNEL.$(( ${last:-0} + 1 ))"
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" -m "$tag"
+          git push origin "$tag"
+          echo "Tagged $tag" >> "$GITHUB_STEP_SUMMARY"

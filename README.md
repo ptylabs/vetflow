@@ -69,6 +69,11 @@ vf.run(publish, url="https://example.com", store="runs.db")
 - [Security](docs/security.md): secrets, encryption, isolation and audit.
 - [Architecture](docs/architecture.md): how the core is built, and the roadmap.
 
+## Contributing
+
+Branches, pull requests, commits and versions: see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 [MIT](LICENSE)
