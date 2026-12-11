@@ -14,6 +14,7 @@ layers, each useful alone, using only well-established cryptography.
 | Process metadata | A secret passed in `argv` is visible to any user through `ps` |
 | Telemetry | Traces exported with task inputs and outputs |
 | Untrusted code | An agent, a prompt injection or generated code sends data out |
+| Impersonation | A process injects messages, or poses as a runner, the daemon or a peer |
 | Control plane | Someone reaches the daemon and cancels, approves or reads runs |
 | Tampering | History or approvals are edited after the fact |
 | Supply chain | A compromised dependency or release artefact |
@@ -42,9 +43,10 @@ def summarize(docs: list[Doc], api_key: vf.Secret) -> Summary: ...
 
 ### 2. Short-lived credentials
 
-- **Per-run tokens.** Each run gets its own token for the control plane and
-  for providers that support it (dynamic credentials from Vault, cloud STS).
-  Tokens are scoped to the run and expire when it ends.
+- **Per-run keys and tokens.** Each run gets its own key pair, and each
+  attempt a one-time token, used by the [handshake](#8-handshake-and-channels).
+  Providers that support it issue dynamic credentials per run (Vault, cloud
+  STS). All of them expire when the run ends.
 - **Rotation between runs.** No credential outlives the run that used it.
   Long-lived provider keys are rotated by the provider, and vetflow records
   which version each run used.
@@ -107,12 +109,61 @@ runs. Compliance is checked by the engine, not by discipline.
 OpenTelemetry export carries metadata only: names, ids, states, timings,
 cost. Content is opt-in per task and always passes through redaction.
 
-### 8. Control plane
+### 8. Handshake and channels
 
-- The daemon listens on a Unix socket owned by its user by default.
-- Network access requires mutual TLS (rustls).
+Every channel between vetflow components starts with the same handshake and
+then carries only encrypted, authenticated messages. One protocol, local or
+remote: the Noise Protocol Framework (as in WireGuard), pattern `IK`, through
+the `snow` crate.
+
+| Channel | Initiator | Responder | Static keys |
+| --- | --- | --- | --- |
+| Runner | `process` or `container` task | Engine | Engine key per run; task proves itself with an attempt token |
+| CLI | CLI | Daemon | User identity key; daemon key pinned on first use |
+| Peer | Daemon | Daemon | Both pinned with `vetflow peer add`, like WireGuard peers |
+
+Runner handshake:
+
+```text
+engine   creates a key pair for the run, and a one-time token for the attempt
+engine   spawns the task; passes the run public key and the token on a private fd
+task  -> hello: ephemeral key, protocol versions, runner kind, token     (encrypted)
+engine   checks token (unused, this run/task/attempt, not expired) and versions
+engine-> welcome: chosen version, granted permissions                     (encrypted)
+engine-> inputs and secrets, only after the handshake completes
+task  -> logs, journal entries, output; every message numbered and authenticated
+         channel and token die with the attempt
+```
+
+What it guarantees:
+
+- **Mutual authentication.** The task talks to the engine of its own run, and
+  the engine only accepts the attempt it started. A reused, expired or
+  foreign token fails the handshake.
+- **Version negotiation.** Both sides agree on a protocol version before any
+  data flows, so runners and engine can be upgraded independently.
+- **Integrity and ordering.** Injected, modified, replayed or reordered
+  messages are rejected.
+- **Forward secrecy.** Ephemeral keys per channel; run keys are discarded when
+  the run ends, which is the token rotation between runs.
+
+A failed handshake fails the attempt with reason `handshake`, is recorded in
+the audit chain and is not retried automatically. Handshakes time out after a
+few seconds.
+
+On a local pipe the value is authentication, versioning and attempt binding
+more than secrecy; between machines it is also the encryption.
+Executables that do not embed a vetflow SDK run behind `vetflow-shim`, which
+performs the handshake and gives the program plain JSON on its own private
+stdin and stdout.
+
+Control plane on top of it:
+
+- The daemon listens on a Unix socket owned by its user by default; remote
+  access uses the same handshake with pinned keys.
+- An HTTP API for external tools, if added, uses mutual TLS (rustls).
 - Roles: `viewer` (metadata), `reader` (content), `operator` (pause, cancel,
-  retry), `approver` (approval gates).
+  retry), `approver` (approval gates), bound to the identity key.
 
 ### 9. Supply chain
 
@@ -124,18 +175,19 @@ cost. Content is opt-in per task and always passes through redaction.
 
 Only audited, widely used libraries: `secrecy` and `zeroize` for secrets,
 RustCrypto `chacha20poly1305` and `hkdf` for encryption, `ed25519-dalek` for
-signatures, `keyring` for the OS keyring, `rustls` for TLS. No custom
+signatures, `snow` for the Noise handshake, `keyring` for the OS keyring,
+`rustls` for TLS. No custom
 cryptography.
 
 ## Rollout
 
 | Milestone | Security |
 | --- | --- |
-| 1. Core | `Secret`, redaction, secret-free cache keys, descriptor passing, empty environment, metadata-only telemetry, `cargo-deny` |
+| 1. Core | `Secret`, redaction, secret-free cache keys, descriptor passing, empty environment, runner handshake and protocol v1, metadata-only telemetry, `cargo-deny` |
 | 2. Verification | Encryption at rest, crypto-shredding, hash-chained history |
 | 3. Dependencies | Data labels and policies |
 | 4. Agents | `wasm` runner capabilities, egress allowlists, Landlock |
-| 5. Operations | Per-run tokens, daemon mTLS and roles, signed approvals, release provenance |
+| 5. Operations | CLI and peer handshakes, identities and roles, signed approvals, release provenance |
 
-The milestone 1 items are cheap but fix the store and journal formats, so they
-cannot be added later without breaking them.
+The milestone 1 items are cheap but fix the store, journal and runner protocol
+formats, so they cannot be added later without breaking them.

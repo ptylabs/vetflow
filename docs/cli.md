@@ -59,6 +59,10 @@ vetflow reject <run>/<task> --reason "..."
 vetflow replay <run> [--from <task>]        # re-execute with the recorded journal
 vetflow stats <flow> [--since 30d]          # evaluation over many runs
 vetflow audit verify <run>                  # check the hash-chained history
+
+vetflow identity init                       # create the user key in the OS keyring
+vetflow peer add <name> <public key>        # trust another daemon
+vetflow peer list | remove <name>
 ```
 
 ## Control semantics

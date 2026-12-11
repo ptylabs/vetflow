@@ -36,8 +36,9 @@ Each layer is usable without the ones above it.
   so Postgres can be added without touching the executor.
 - **Content addressing.** Outputs are stored by hash; a task result is a
   pointer, which makes caching and replay the same mechanism.
-- **Process boundary as the polyglot contract.** JSON over stdin and stdout
-  first; WebAssembly components (WIT interfaces) when sandboxing matters.
+- **Process boundary as the polyglot contract.** JSON messages over a
+  Noise channel opened by a handshake (`vetflow-shim` for programs without an
+  SDK); WebAssembly components (WIT interfaces) when sandboxing matters.
 - **Transitions are an append-only log.** The current state of a task is its
   last transition; history, previous state and timings come for free, and
   the CLI never needs the running process to answer.
