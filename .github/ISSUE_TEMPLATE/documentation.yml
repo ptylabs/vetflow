@@ -1,0 +1,21 @@
+name: Documentation
+description: Something in the docs is wrong, unclear or missing.
+labels: [documentation, needs triage]
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Page
+      description: File or link, for example docs/scheduler.md.
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong or missing
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested change
