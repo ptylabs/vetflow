@@ -43,6 +43,11 @@ enum Command {
         /// Run id or a unique prefix of it.
         run: String,
     },
+    /// One task: its full history, attempts and output.
+    Task {
+        /// `<run>/<task>`; the run may be a unique prefix.
+        target: String,
+    },
 }
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -63,6 +68,7 @@ fn run(cli: &Cli) -> Result {
     match &cli.command {
         Command::Runs { flow, limit } => runs(&store, flow.as_deref(), *limit, cli.json),
         Command::Show { run } => show(&store, run, cli.json),
+        Command::Task { target } => task(&store, target, cli.json),
     }
 }
 
@@ -143,6 +149,57 @@ fn show(store: &Store, run: &str, json: bool) -> Result {
             &rows
         )
     );
+    Ok(())
+}
+
+fn task(store: &Store, target: &str, json: bool) -> Result {
+    let (run, name) = target
+        .split_once('/')
+        .ok_or("expected <run>/<task>, for example 01JF3K8Q/summarize")?;
+    let run_id = store.resolve_run(run)?;
+    let history: Vec<_> = store
+        .history(&run_id)?
+        .into_iter()
+        .filter(|e| e.task.as_deref() == Some(name))
+        .collect();
+    let row = view::tasks(&history, now_ms())
+        .pop()
+        .ok_or_else(|| format!("run {run_id} has no task `{name}`"))?;
+    let output = match history.iter().rev().find_map(|e| e.output.as_deref()) {
+        Some(hash) if row.state == "done" => Some(store.get_blob(hash)?),
+        _ => None,
+    };
+    if json {
+        let out =
+            serde_json::json!({ "run": run_id, "task": row, "history": history, "output": output });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+    println!(
+        "{run_id}/{name}  {}  attempt {}  duration {}\n",
+        row.state,
+        row.attempt,
+        output::or_dash(row.duration_ms.map(output::duration)),
+    );
+    let rows: Vec<Vec<String>> = history
+        .into_iter()
+        .map(|e| {
+            vec![
+                output::time(e.at),
+                e.attempt.to_string(),
+                e.state,
+                e.actor,
+                e.reason.unwrap_or_default(),
+            ]
+        })
+        .collect();
+    print!(
+        "{}",
+        output::table(&["AT", "ATTEMPT", "STATE", "ACTOR", "REASON"], &rows)
+    );
+    if let Some(value) = output {
+        println!("\noutput\n{}", serde_json::to_string_pretty(&value)?);
+    }
     Ok(())
 }
 
