@@ -2,8 +2,9 @@
 
 Durable, verifiable task orchestration. Rust core, Python API, no server.
 
-> **Status:** design phase. There is no code yet; these documents describe
-> what vetflow is meant to become.
+> **Status:** early. The Rust core (graph, executor, SQLite store, resume,
+> cache, pause and cancel) works; the daemon, CLI and Python API do not exist
+> yet. These documents describe what vetflow is meant to become.
 
 ## Why
 

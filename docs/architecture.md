@@ -52,10 +52,15 @@ Each layer is usable without the ones above it.
 
 ## Roadmap
 
-1. **Core.** Graph, executor, SQLite store, resume, content cache, Python
-   bindings, `process` runner, pause and cancel, CLI commands (`runs`,
-   `show`, `task`, `logs`, `pause`, `resume`, `cancel`, `retry`), `Secret`
-   and redaction.
+1. **Core and daemon**, in three slices:
+   1. Graph, executor, SQLite store with transition history, resume,
+      content cache, pause and cancel.
+   2. Daemon as a library (`vetflow::Daemon`, cron triggers) and CLI commands
+      (`runs`, `show`, `task`, `logs`, `pause`, `resume`, `cancel`, `retry`).
+   3. `process` runner with the handshake, `vetflow-shim`, and a TOML manifest
+      so `vetflow serve` can schedule flows made of external commands.
+
+   Plus `Secret` and redaction, and the Python bindings.
 2. **Verification.** Verifiers and `retry`, `repair`, `escalate`, `abort`.
    Launch demo: summarise 100 documents with an LLM, crash halfway, resume
    without repeating calls, and repair only the rejected summaries.
@@ -64,5 +69,5 @@ Each layer is usable without the ones above it.
    labels.
 4. **Agents.** Budgets, journal and replay, `wasm` runner with capabilities
    and egress allowlists.
-5. **Operations.** Daemon with mTLS and roles, per-run tokens, signed
+5. **Operations.** Remote daemon access with roles, per-run tokens, signed
    approvals, triggers, backfill, terminal UI, `stats`.
