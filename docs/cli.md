@@ -1,0 +1,111 @@
+# CLI
+
+One binary, `vetflow`, with two faces over the same store:
+
+- **Commands** for scripts, CI and agents. Every command accepts `--json`.
+- **A terminal UI** (`vetflow ui`) to watch and control runs live.
+
+Both work while a run executes in another process, embedded or in the daemon:
+they read the store directly (SQLite in WAL mode allows readers during
+writes), and control actions are written to the store as requests that the
+running process applies at its next scheduling step.
+
+## Identifiers
+
+| Item | Format | Example |
+| --- | --- | --- |
+| Run | ULID, sortable by time | `01JF3K8Q2ZB7` |
+| Task | `<run>/<task name>` | `01JF3K8Q2ZB7/summarize` |
+| Dynamic task | `<parent>.<name>#<n>` | `01JF3K8Q2ZB7/plan.step#3` |
+| Attempt | number from 1 | `summarize` attempt 2 |
+
+Prefixes are accepted when unambiguous, as in git.
+
+## What is shown
+
+For every task:
+
+- name, id, runner and attempt number;
+- current state, previous state and the full transition history, each with
+  timestamp, reason and actor (`scheduler`, `policy`, `user`);
+- queued time, start, end and duration, per attempt;
+- cache hit or miss, with input and output hashes;
+- verifier results with their feedback;
+- tokens, cost and the journal entries (LLM and tool calls);
+- logs, per attempt.
+
+States are defined in [Scheduler](scheduler.md#task-states). Metadata is
+readable by anyone with access to the store; inputs, outputs, logs and the
+journal are encrypted and need the key (see [Security](security.md)).
+Secrets are always shown redacted.
+
+## Commands
+
+```sh
+vetflow runs [--flow F] [--state running]   # list runs
+vetflow show <run>                          # tasks of a run with states and times
+vetflow task <run>/<task>                   # one task: history, attempts, checks, cost
+vetflow logs <run>/<task> [--attempt N] [--follow]
+vetflow timeline <run>                      # Gantt of the run in the terminal
+
+vetflow pause <run> [--hard]
+vetflow resume <run>
+vetflow cancel <run>                        # the whole run
+vetflow cancel <run>/<task> [--downstream]  # one task, or the task and its branch
+vetflow retry <run>/<task>                  # re-run it and what depends on it
+vetflow approve <run>/<task>
+vetflow reject <run>/<task> --reason "..."
+
+vetflow replay <run> [--from <task>]        # re-execute with the recorded journal
+vetflow stats <flow> [--since 30d]          # evaluation over many runs
+vetflow audit verify <run>                  # check the hash-chained history
+```
+
+## Control semantics
+
+| Action | Effect |
+| --- | --- |
+| `pause` | No new task starts. Running tasks finish; their results are kept. |
+| `pause --hard` | Running tasks are also stopped and return to `pending`. |
+| `resume` | Scheduling continues from the current state. |
+| `cancel <task>` | The running attempt is stopped; the task becomes `cancelled`, and tasks that need it become `skipped`. |
+| `cancel --downstream` | The task and every task that depends on it become `cancelled`. |
+| `cancel <run>` | Every unfinished task becomes `cancelled`. |
+| `retry` | A `failed` or `cancelled` task, and its `skipped` dependants, return to `pending` in the same run. |
+
+Stopping a task: `process` runners get SIGTERM and, after a grace period,
+SIGKILL. `inline` tasks are cancelled cooperatively at their next `await` or
+`ctx` call. Every action is recorded in the transition history with the user
+who requested it, and signed once signing is enabled.
+
+## Evaluation
+
+`vetflow stats` aggregates runs of a flow, per task:
+
+- success, failure and skip rates;
+- verifier rejection rate and how often `repair` fixed it;
+- duration percentiles (p50, p95), with queue time separated from run time;
+- cache hit ratio;
+- tokens and cost per run;
+- the critical path: the chain of tasks that set the total duration.
+
+## Terminal UI
+
+```text
+ vetflow  daily-report  01JF3K8Q2ZB7  running  00:04:12  $0.31        p pause  c cancel  q quit
+ ──────────────────────────────────────────────────────────────────────────────────────────────
+  TASK                 STATE      PREV       ATTEMPT  DURATION  CACHE  CHECKS  COST
+  extract              verified   done       1        00:00:08  hit    1/1     -
+  clean                verified   done       1        00:00:02  miss   2/2     -
+  summarize            running    pending    2        00:03:51  miss   1/3     $0.31
+  ├ summarize.doc#41   failed     running    3        00:00:12  miss   0/1     $0.02
+  └ summarize.doc#42   running    pending    1        00:00:05  miss   -       $0.01
+  publish              pending    -          -        -         -      -       -
+ ──────────────────────────────────────────────────────────────────────────────────────────────
+  summarize attempt 1  verifier judge rejected: "cites a figure not in the source"
+```
+
+Views: runs list, run detail (above), task detail (history, attempts,
+checks, journal, logs) and timeline. Keys: `enter` open, `esc` back, `p`
+pause, `r` resume, `c` cancel task, `C` cancel branch, `R` retry, `a`
+approve, `x` reject, `t` timeline, `l` logs, `/` filter, `q` quit.
