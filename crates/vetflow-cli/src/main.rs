@@ -58,6 +58,13 @@ enum Command {
     },
     /// Continue a paused run.
     Resume { run: String },
+    /// Cancel a whole run (`<run>`) or one task (`<run>/<task>`).
+    Cancel {
+        target: String,
+        /// With a task: also cancel every task that depends on it.
+        #[arg(long)]
+        downstream: bool,
+    },
 }
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -88,6 +95,19 @@ fn run(cli: &Cli) -> Result {
             control::request(&store, run, None, action, cli.json)
         }
         Command::Resume { run } => control::request(&store, run, None, Control::Resume, cli.json),
+        Command::Cancel { target, downstream } => {
+            let (run, task) = match target.split_once('/') {
+                Some((run, task)) => (run, Some(task)),
+                None if *downstream => return Err("--downstream needs <run>/<task>".into()),
+                None => (target.as_str(), None),
+            };
+            let action = if *downstream {
+                Control::CancelDownstream
+            } else {
+                Control::Cancel
+            };
+            control::request(&store, run, task, action, cli.json)
+        }
     }
 }
 
