@@ -179,6 +179,85 @@ impl Store {
         Ok(())
     }
 
+    /// Makes the stored triggers of `flow` match `due`, a list of trigger
+    /// names with their next occurrence. Known triggers keep their due time,
+    /// so one that is overdue still fires. Triggers no longer listed go away.
+    pub(crate) fn sync_triggers(&mut self, flow: &str, due: &[(String, i64)]) -> Result<(), Error> {
+        let tx = self.conn.transaction()?;
+        let keep: Vec<&str> = due.iter().map(|(name, _)| name.as_str()).collect();
+        tx.execute(
+            "DELETE FROM triggers WHERE flow = ?1
+             AND name NOT IN (SELECT value FROM json_each(?2))",
+            params![flow, serde_json::to_string(&keep)?],
+        )?;
+        for (name, at) in due {
+            tx.execute(
+                "INSERT OR IGNORE INTO triggers (flow, name, due_at) VALUES (?1, ?2, ?3)",
+                params![flow, name, at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// When the trigger fires next, if it still exists.
+    pub(crate) fn trigger_due(&self, flow: &str, name: &str) -> Result<Option<i64>, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT due_at FROM triggers WHERE flow = ?1 AND name = ?2",
+                [flow, name],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Starts a run for a trigger that was due at `due`, and moves the trigger
+    /// to `next`, or removes it when it has no next occurrence. Returns `None`
+    /// when someone else already fired that occurrence.
+    pub(crate) fn fire_trigger(
+        &mut self,
+        flow: &str,
+        name: &str,
+        due: i64,
+        next: Option<i64>,
+        params: &Value,
+    ) -> Result<Option<String>, Error> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let moved = match next {
+            Some(next) => tx.execute(
+                "UPDATE triggers SET due_at = ?4 WHERE flow = ?1 AND name = ?2 AND due_at = ?3",
+                params![flow, name, due, next],
+            )?,
+            None => tx.execute(
+                "DELETE FROM triggers WHERE flow = ?1 AND name = ?2 AND due_at = ?3",
+                params![flow, name, due],
+            )?,
+        };
+        if moved == 0 {
+            return Ok(None);
+        }
+        let id = insert_run(&tx, flow, params, Some(name))?;
+        tx.commit()?;
+        Ok(Some(id))
+    }
+
+    /// Unfinished runs of the given flows that nobody is executing, oldest
+    /// first.
+    pub(crate) fn free_runs(&self, flows: &[&str]) -> Result<Vec<(String, String)>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT a.run_id, r.flow FROM active_runs a JOIN runs r ON r.id = a.run_id
+             WHERE a.lease_until <= ?1 AND r.flow IN (SELECT value FROM json_each(?2))
+             ORDER BY a.run_id",
+        )?;
+        let rows = stmt.query_map(params![now_ms(), serde_json::to_string(flows)?], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Records the last transition of a run and forgets its lease, both or
     /// neither. False when `owner` no longer holds the run.
     pub(crate) fn finish_run(&mut self, last: &Transition<'_>, owner: &str) -> Result<bool, Error> {
@@ -486,6 +565,37 @@ mod tests {
         let mut store = Store::open(":memory:").unwrap();
         let run = store.create_run("f", &Value::Null, None).unwrap();
         (store, run)
+    }
+
+    #[test]
+    fn an_occurrence_starts_one_run_even_if_it_was_missed() {
+        let mut store = Store::open(":memory:").unwrap();
+        let name = "cron 0 3 * * * UTC {}".to_string();
+        store.sync_triggers("f", &[(name.clone(), 1_000)]).unwrap();
+        // Restarting with a later due time keeps the overdue one.
+        store.sync_triggers("f", &[(name.clone(), 9_000)]).unwrap();
+        assert_eq!(store.trigger_due("f", &name).unwrap(), Some(1_000));
+
+        let fired = store.fire_trigger("f", &name, 1_000, Some(9_000), &Value::Null);
+        let run = fired.unwrap().expect("the first attempt starts a run");
+        assert!(
+            store
+                .fire_trigger("f", &name, 1_000, Some(9_000), &Value::Null)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.trigger_due("f", &name).unwrap(), Some(9_000));
+        assert_eq!(
+            store.free_runs(&["f"]).unwrap(),
+            vec![(run.clone(), "f".into())]
+        );
+        assert_eq!(
+            store.history(&run).unwrap()[0].reason.as_deref(),
+            Some(name.as_str())
+        );
+
+        store.sync_triggers("f", &[]).unwrap();
+        assert_eq!(store.trigger_due("f", &name).unwrap(), None);
     }
 
     #[test]
