@@ -126,10 +126,15 @@ impl Store {
         Ok(Self { conn })
     }
 
-    /// Creates a run that nobody executes yet.
-    pub(crate) fn create_run(&mut self, flow: &str, params: &Value) -> Result<String, Error> {
+    /// Creates a run that nobody executes yet. `cause` says what started it.
+    pub(crate) fn create_run(
+        &mut self,
+        flow: &str,
+        params: &Value,
+        cause: Option<&str>,
+    ) -> Result<String, Error> {
         let tx = self.conn.transaction()?;
-        let id = insert_run(&tx, flow, params)?;
+        let id = insert_run(&tx, flow, params, cause)?;
         tx.commit()?;
         Ok(id)
     }
@@ -410,13 +415,30 @@ impl Store {
     }
 }
 
-fn insert_run(conn: &Connection, flow: &str, params: &Value) -> Result<String, Error> {
+fn insert_run(
+    conn: &Connection,
+    flow: &str,
+    params: &Value,
+    cause: Option<&str>,
+) -> Result<String, Error> {
     let id = ulid::Ulid::generate().to_string();
     conn.execute(
         "INSERT INTO runs (id, flow, params, created_at) VALUES (?1, ?2, ?3, ?4)",
         params![id, flow, params.to_string(), now_ms()],
     )?;
     conn.execute("INSERT INTO active_runs (run_id) VALUES (?1)", [&id])?;
+    insert_transition(
+        conn,
+        &Transition {
+            run_id: &id,
+            task: None,
+            attempt: 0,
+            state: RunState::Running.as_str(),
+            reason: cause,
+            actor: "scheduler",
+            output: None,
+        },
+    )?;
     Ok(id)
 }
 
@@ -462,7 +484,7 @@ mod tests {
 
     fn store_with_run() -> (Store, String) {
         let mut store = Store::open(":memory:").unwrap();
-        let run = store.create_run("f", &Value::Null).unwrap();
+        let run = store.create_run("f", &Value::Null, None).unwrap();
         (store, run)
     }
 
@@ -503,7 +525,7 @@ mod tests {
         };
         assert!(store.claim_run(&run, "a", TTL).unwrap());
         assert!(!store.finish_run(&last, "b").unwrap());
-        assert_eq!(store.run_state(&run).unwrap(), None);
+        assert_eq!(store.run_state(&run).unwrap(), Some(RunState::Running));
         assert!(store.finish_run(&last, "a").unwrap());
         assert_eq!(store.run_state(&run).unwrap(), Some(RunState::Succeeded));
         assert!(!store.claim_run(&run, "b", TTL).unwrap());
