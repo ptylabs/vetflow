@@ -39,6 +39,7 @@ async fn history_lists_every_transition_in_order() {
         rows,
         [
             (None, 0, "running", "scheduler"),
+            (Some("flaky"), 0, "pending", "scheduler"),
             (Some("flaky"), 1, "running", "scheduler"),
             (Some("flaky"), 1, "pending", "policy"),
             (Some("flaky"), 2, "running", "scheduler"),
@@ -47,13 +48,13 @@ async fn history_lists_every_transition_in_order() {
         ]
     );
     assert!(
-        history[2]
+        history[3]
             .reason
             .as_deref()
             .unwrap()
             .contains("first try fails")
     );
-    assert!(history[4].output.is_some());
+    assert!(history[5].output.is_some());
     assert!(
         history
             .windows(2)

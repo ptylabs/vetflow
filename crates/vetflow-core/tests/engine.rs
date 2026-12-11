@@ -172,10 +172,14 @@ async fn pause_holds_new_tasks_until_resume() {
         s.request(&run, Control::Pause, None, "tester").unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
         // `first` finished during the pause; `second` must not have started.
+        // Resume before asserting, so a failed check cannot leave the run
+        // paused forever.
         let states = s.task_states(&run).unwrap();
-        assert!(states.iter().all(|t| t.task != "second"), "{states:?}");
-        assert_eq!(s.run_state(&run).unwrap(), Some(RunState::Paused));
+        let run_state = s.run_state(&run).unwrap();
         s.request(&run, Control::Resume, None, "tester").unwrap();
+        let second = states.iter().find(|t| t.task == "second").unwrap();
+        assert_eq!(second.state, TaskState::Pending, "{states:?}");
+        assert_eq!(run_state, Some(RunState::Paused));
     });
     let report = engine(&store).run(&flow, json!({})).await.unwrap();
     operator.await.unwrap();
