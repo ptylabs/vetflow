@@ -81,6 +81,23 @@ pub struct RunSummary {
     pub state: Option<RunState>,
 }
 
+/// One row of the history of a run, as read back by [`Store::history`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryEntry {
+    /// Position in the store; orders entries across tasks.
+    pub seq: i64,
+    /// `None` for run-level entries.
+    pub task: Option<String>,
+    pub attempt: u32,
+    /// A [`TaskState`] name for task entries, a [`RunState`] name otherwise.
+    pub state: String,
+    pub reason: Option<String>,
+    pub actor: String,
+    pub output: Option<String>,
+    /// Unix milliseconds.
+    pub at: i64,
+}
+
 /// One row of the history, as written by the engine.
 pub(crate) struct Transition<'a> {
     pub run_id: &'a str,
@@ -158,6 +175,27 @@ impl Store {
             })
         })
         .collect()
+    }
+
+    /// Every transition of a run, in the order it happened.
+    pub fn history(&self, run_id: &str) -> Result<Vec<HistoryEntry>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, task, attempt, state, reason, actor, output, at
+             FROM transitions WHERE run_id = ?1 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map([run_id], |r| {
+            Ok(HistoryEntry {
+                seq: r.get(0)?,
+                task: r.get(1)?,
+                attempt: r.get(2)?,
+                state: r.get(3)?,
+                reason: r.get(4)?,
+                actor: r.get(5)?,
+                output: r.get(6)?,
+                at: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub(crate) fn record(&self, t: &Transition<'_>) -> Result<(), Error> {
