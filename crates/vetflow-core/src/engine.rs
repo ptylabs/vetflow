@@ -25,7 +25,8 @@ pub struct Engine {
     lease: Duration,
 }
 
-/// Result of a finished run.
+/// Result of a run. Its state is only `running` or `paused` when a shutdown
+/// left the run to be continued later.
 #[derive(Debug)]
 pub struct RunReport {
     pub run_id: String,
@@ -92,23 +93,25 @@ impl Engine {
 
     /// Starts a new run and drives it to a terminal state.
     pub async fn run(&self, flow: &Flow, params: Value) -> Result<RunReport, Error> {
-        let plan = flow.plan()?;
-        let mut store = Store::open(&self.store_path)?;
-        let run_id = store.create_run(&flow.name, &params)?;
-        let mut exec = self.claim(store, flow, plan, &run_id, params)?;
-        exec.record_run(RunState::Running, None, SCHEDULER)?;
-        // Every task appears in the history from the start, in topological
-        // order, so readers see the whole plan before tasks are reached.
-        for pos in 0..exec.plan.order.len() {
-            let i = exec.plan.order[pos];
-            exec.record_task(i, 0, TaskState::Pending, None, SCHEDULER, None)?;
-        }
-        exec.drive().await
+        flow.plan()?;
+        let run_id = Store::open(&self.store_path)?.create_run(&flow.name, &params, None)?;
+        self.resume(flow, &run_id).await
     }
 
     /// Continues a run interrupted by a crash or shutdown. Finished tasks keep
     /// their outputs; tasks that were running start a new attempt.
     pub async fn resume(&self, flow: &Flow, run_id: &str) -> Result<RunReport, Error> {
+        self.resume_until(flow, run_id, Shutdown::never()).await
+    }
+
+    /// Like [`Engine::resume`], but a shutdown leaves the run unfinished and
+    /// free for another process.
+    pub(crate) async fn resume_until(
+        &self,
+        flow: &Flow,
+        run_id: &str,
+        shutdown: Shutdown,
+    ) -> Result<RunReport, Error> {
         let plan = flow.plan()?;
         let store = Store::open(&self.store_path)?;
         let (flow_name, params) = store.run_info(run_id)?;
@@ -123,7 +126,12 @@ impl Engine {
         let mut exec = self.claim(store, flow, plan, run_id, params)?;
         // Read only once the run is ours, so nobody can still be changing it.
         let run_state = exec.store.run_state(run_id)?;
-        for snap in exec.store.task_states(run_id)? {
+        let snapshot = exec.store.task_states(run_id)?;
+        if snapshot.is_empty() {
+            exec.begin()?;
+            return exec.drive(shutdown).await;
+        }
+        for snap in snapshot {
             let i = *exec.plan.index.get(&snap.task).ok_or_else(|| {
                 Error::InvalidFlow(format!(
                     "run {run_id} has task `{}`, not in the flow",
@@ -167,7 +175,24 @@ impl Engine {
         } else {
             exec.record_run(RunState::Running, Some("resumed"), SCHEDULER)?;
         }
-        exec.drive().await
+        exec.drive(shutdown).await
+    }
+}
+
+/// Asks an execution to stop early. Tasks already running get `grace` to
+/// finish before they are stopped.
+#[derive(Clone)]
+pub(crate) struct Shutdown {
+    pub token: CancellationToken,
+    pub grace: Duration,
+}
+
+impl Shutdown {
+    fn never() -> Self {
+        Self {
+            token: CancellationToken::new(),
+            grace: Duration::ZERO,
+        }
     }
 }
 
@@ -189,7 +214,7 @@ enum Slot {
 
 /// What a stopped attempt becomes.
 enum Stop {
-    Pause { actor: String },
+    Pause { actor: String, reason: String },
     Cancel { actor: String, reason: String },
 }
 
@@ -283,16 +308,40 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    async fn drive(&mut self) -> Result<RunReport, Error> {
+    /// Records every task as pending. They all appear in the history from
+    /// the beginning, in topological order, so readers see the whole plan.
+    fn begin(&self) -> Result<(), Error> {
+        for &i in &self.plan.order {
+            self.record_task(i, 0, TaskState::Pending, None, SCHEDULER, None)?;
+        }
+        Ok(())
+    }
+
+    async fn drive(&mut self, shutdown: Shutdown) -> Result<RunReport, Error> {
+        let mut stop_at = None;
         loop {
             self.apply_controls()?;
             self.skip_blocked()?;
-            if !self.paused {
+            let stopping = shutdown.token.is_cancelled();
+            if stopping {
+                let now = Instant::now();
+                if now >= *stop_at.get_or_insert(now + shutdown.grace) {
+                    self.stop_running(SCHEDULER, "stopped by shutdown");
+                }
+            } else if !self.paused {
                 self.launch_ready()?;
             }
             let pending = self.slots.iter().any(|s| matches!(s, Slot::Pending { .. }));
             if self.running.is_empty() && !pending {
                 break;
+            }
+            if stopping && self.running.is_empty() {
+                let state = if self.paused {
+                    RunState::Paused
+                } else {
+                    RunState::Running
+                };
+                return Ok(self.report(state));
             }
             let wait = self.next_wake().min(self.lease.ttl / 3);
             let joined = tokio::select! {
@@ -304,7 +353,7 @@ impl<'f> Exec<'f> {
                 self.finish(joined)?;
             }
         }
-        self.report()
+        self.close()
     }
 
     fn apply_controls(&mut self) -> Result<(), Error> {
@@ -325,19 +374,7 @@ impl<'f> Exec<'f> {
                         self.record_run(RunState::Paused, None, &actor)?;
                     }
                     if action == Control::PauseHard {
-                        for slot in &mut self.slots {
-                            if let Slot::Running {
-                                cancel,
-                                stop: stop @ None,
-                                ..
-                            } = slot
-                            {
-                                *stop = Some(Stop::Pause {
-                                    actor: actor.clone(),
-                                });
-                                cancel.cancel();
-                            }
-                        }
+                        self.stop_running(&actor, "stopped by hard pause");
                     }
                 }
                 (Control::Resume, _) => {
@@ -367,6 +404,24 @@ impl<'f> Exec<'f> {
             }
         }
         Ok(())
+    }
+
+    /// Stops the running attempts and leaves their tasks ready to run again.
+    fn stop_running(&mut self, actor: &str, reason: &str) {
+        for slot in &mut self.slots {
+            if let Slot::Running {
+                cancel,
+                stop: stop @ None,
+                ..
+            } = slot
+            {
+                *stop = Some(Stop::Pause {
+                    actor: actor.into(),
+                    reason: reason.into(),
+                });
+                cancel.cancel();
+            }
+        }
     }
 
     fn cancel_task(&mut self, i: usize, actor: &str, reason: &str) -> Result<(), Error> {
@@ -574,20 +629,13 @@ impl<'f> Exec<'f> {
                 }
             }
             Outcome::Stopped => match stop {
-                Some(Stop::Pause { actor }) => {
+                Some(Stop::Pause { actor, reason }) => {
                     self.slots[i] = Slot::Pending {
                         next_attempt: attempt + 1,
                         failures,
                         not_before: None,
                     };
-                    self.record_task(
-                        i,
-                        attempt,
-                        TaskState::Pending,
-                        Some("stopped by hard pause"),
-                        &actor,
-                        None,
-                    )?;
+                    self.record_task(i, attempt, TaskState::Pending, Some(&reason), &actor, None)?;
                 }
                 Some(Stop::Cancel { actor, reason }) => {
                     self.slots[i] = Slot::Finished(TaskState::Cancelled);
@@ -621,15 +669,19 @@ impl<'f> Exec<'f> {
             .fold(self.poll, Duration::min)
     }
 
-    fn report(&mut self) -> Result<RunReport, Error> {
-        let states: Vec<TaskState> = self
-            .slots
+    fn task_states(&self) -> Vec<TaskState> {
+        self.slots
             .iter()
             .map(|s| match s {
                 Slot::Finished(state) => *state,
                 _ => TaskState::Pending,
             })
-            .collect();
+            .collect()
+    }
+
+    /// Records the terminal state of the run and gives up the lease.
+    fn close(&mut self) -> Result<RunReport, Error> {
+        let states = self.task_states();
         let state = if self.run_cancelled {
             RunState::Cancelled
         } else if states.contains(&TaskState::Failed) {
@@ -651,16 +703,20 @@ impl<'f> Exec<'f> {
         if !self.store.finish_run(&last, &self.lease.owner)? {
             return Err(Error::LeaseLost(self.run_id.clone()));
         }
+        Ok(self.report(state))
+    }
+
+    fn report(&mut self, state: RunState) -> RunReport {
         let names = self.flow.tasks.iter().map(|t| t.name.clone());
-        Ok(RunReport {
+        RunReport {
             run_id: self.run_id.clone(),
             state,
-            tasks: names.clone().zip(states).collect(),
+            tasks: names.clone().zip(self.task_states()).collect(),
             outputs: names
                 .zip(self.outputs.iter_mut().map(Option::take))
                 .filter_map(|(n, o)| Some((n, o?)))
                 .collect(),
-        })
+        }
     }
 
     fn record_run(&self, state: RunState, reason: Option<&str>, actor: &str) -> Result<(), Error> {
