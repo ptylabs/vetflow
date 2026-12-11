@@ -57,6 +57,12 @@ sentences that say what changes and why. Avoid middle dots, semicolons, colons
 that only introduce an explanation, and planning jargon such as "slice". This
 applies to text written with the help of an AI agent too.
 
+The same goes for code. Write it so that someone reading it in a year can
+follow it, in the plain and idiomatic way the language is usually written.
+Prefer a slightly longer version that is easy to read over a compact or clever
+one, and add abstractions, generics or options only when something needs them
+today.
+
 ## Versions
 
 Versions follow `X.Y.Z` (semantic versioning). The workspace version in the
