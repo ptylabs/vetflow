@@ -26,7 +26,7 @@ mod store;
 pub use engine::{Engine, RunReport};
 pub use flow::{Flow, Task, TaskCtx, TaskError};
 pub use state::{RunState, TaskState};
-pub use store::{Control, RunSummary, Store, TaskSnapshot};
+pub use store::{Control, HistoryEntry, RunSummary, Store, TaskSnapshot};
 
 /// Errors of the engine and the store. Task failures are not errors: they are
 /// recorded as task states.
@@ -36,6 +36,8 @@ pub enum Error {
     InvalidFlow(String),
     #[error("run {0} not found")]
     RunNotFound(String),
+    #[error("run prefix {0} matches several runs")]
+    AmbiguousRun(String),
     #[error("run {0} already finished as {1}")]
     RunFinished(String, RunState),
     #[error("store: {0}")]

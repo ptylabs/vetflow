@@ -1,29 +1,14 @@
 //! End-to-end behaviour of the engine against a real SQLite file.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+mod common;
+
+use common::TempStore;
 use vetflow_core::{Control, Engine, Flow, RunState, Store, Task, TaskError, TaskState};
-
-/// A fresh store path in the system temp directory, removed on drop.
-struct TempStore(PathBuf);
-
-impl TempStore {
-    fn new() -> Self {
-        Self(std::env::temp_dir().join(format!("vetflow-test-{}.db", ulid::Ulid::generate())))
-    }
-}
-
-impl Drop for TempStore {
-    fn drop(&mut self) {
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
-        }
-    }
-}
 
 fn engine(store: &TempStore) -> Engine {
     Engine::new(&store.0).poll_interval(Duration::from_millis(10))
@@ -187,10 +172,14 @@ async fn pause_holds_new_tasks_until_resume() {
         s.request(&run, Control::Pause, None, "tester").unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
         // `first` finished during the pause; `second` must not have started.
+        // Resume before asserting, so a failed check cannot leave the run
+        // paused forever.
         let states = s.task_states(&run).unwrap();
-        assert!(states.iter().all(|t| t.task != "second"), "{states:?}");
-        assert_eq!(s.run_state(&run).unwrap(), Some(RunState::Paused));
+        let run_state = s.run_state(&run).unwrap();
         s.request(&run, Control::Resume, None, "tester").unwrap();
+        let second = states.iter().find(|t| t.task == "second").unwrap();
+        assert_eq!(second.state, TaskState::Pending, "{states:?}");
+        assert_eq!(run_state, Some(RunState::Paused));
     });
     let report = engine(&store).run(&flow, json!({})).await.unwrap();
     operator.await.unwrap();
@@ -252,5 +241,5 @@ async fn resume_continues_an_interrupted_run_without_repeating_done_tasks() {
 
 /// Most recent run id in a store (ULIDs sort by creation time).
 fn latest_run(store: &Store) -> String {
-    store.runs(1).unwrap().remove(0).id
+    store.runs(1, None).unwrap().remove(0).id
 }

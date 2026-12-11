@@ -61,7 +61,7 @@ pub(crate) struct ControlRequest {
 }
 
 /// Last known state of a task in a run.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct TaskSnapshot {
     pub task: String,
     pub state: TaskState,
@@ -71,7 +71,7 @@ pub struct TaskSnapshot {
 }
 
 /// A run as listed by [`Store::runs`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct RunSummary {
     pub id: String,
     pub flow: String,
@@ -79,6 +79,23 @@ pub struct RunSummary {
     pub created_at: i64,
     /// `None` before the run's first transition.
     pub state: Option<RunState>,
+}
+
+/// One row of the history of a run, as read back by [`Store::history`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct HistoryEntry {
+    /// Position in the store; orders entries across tasks.
+    pub seq: i64,
+    /// `None` for run-level entries.
+    pub task: Option<String>,
+    pub attempt: u32,
+    /// A [`TaskState`] name for task entries, a [`RunState`] name otherwise.
+    pub state: String,
+    pub reason: Option<String>,
+    pub actor: String,
+    pub output: Option<String>,
+    /// Unix milliseconds.
+    pub at: i64,
 }
 
 /// One row of the history, as written by the engine.
@@ -132,15 +149,36 @@ impl Store {
         Ok((flow, serde_json::from_str(&params)?))
     }
 
-    /// The most recent runs first.
-    pub fn runs(&self, limit: u32) -> Result<Vec<RunSummary>, Error> {
+    /// Full id of the only run whose id starts with `prefix` (ULIDs are
+    /// uppercase; the prefix is matched case-insensitively).
+    pub fn resolve_run(&self, prefix: &str) -> Result<String, Error> {
+        let prefix = prefix.to_ascii_uppercase();
+        if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(Error::RunNotFound(prefix));
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM runs WHERE id >= ?1 AND id < ?1 || '~' LIMIT 2")?;
+        let ids: Vec<String> = stmt
+            .query_map([&prefix], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        match ids.as_slice() {
+            [id] => Ok(id.clone()),
+            [] => Err(Error::RunNotFound(prefix)),
+            _ => Err(Error::AmbiguousRun(prefix)),
+        }
+    }
+
+    /// The most recent runs first, optionally only those of one flow.
+    pub fn runs(&self, limit: u32, flow: Option<&str>) -> Result<Vec<RunSummary>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT r.id, r.flow, r.created_at,
                     (SELECT state FROM transitions t WHERE t.run_id = r.id AND t.task IS NULL
                      ORDER BY seq DESC LIMIT 1)
-             FROM runs r ORDER BY r.id DESC LIMIT ?1",
+             FROM runs r WHERE ?2 IS NULL OR r.flow = ?2
+             ORDER BY r.id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map([limit], |r| {
+        let rows = stmt.query_map(params![limit, flow], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -158,6 +196,27 @@ impl Store {
             })
         })
         .collect()
+    }
+
+    /// Every transition of a run, in the order it happened.
+    pub fn history(&self, run_id: &str) -> Result<Vec<HistoryEntry>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, task, attempt, state, reason, actor, output, at
+             FROM transitions WHERE run_id = ?1 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map([run_id], |r| {
+            Ok(HistoryEntry {
+                seq: r.get(0)?,
+                task: r.get(1)?,
+                attempt: r.get(2)?,
+                state: r.get(3)?,
+                reason: r.get(4)?,
+                actor: r.get(5)?,
+                output: r.get(6)?,
+                at: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub(crate) fn record(&self, t: &Transition<'_>) -> Result<(), Error> {

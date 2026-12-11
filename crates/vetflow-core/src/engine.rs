@@ -57,6 +57,12 @@ impl Engine {
         let run_id = store.create_run(&flow.name, &params)?;
         let mut exec = Exec::new(store, flow, plan, run_id, params, self.poll);
         exec.record_run(RunState::Running, None, SCHEDULER)?;
+        // Every task appears in the history from the start, in topological
+        // order, so readers see the whole plan before tasks are reached.
+        for pos in 0..exec.plan.order.len() {
+            let i = exec.plan.order[pos];
+            exec.record_task(i, 0, TaskState::Pending, None, SCHEDULER, None)?;
+        }
         exec.drive().await
     }
 
