@@ -1,29 +1,14 @@
 //! End-to-end behaviour of the engine against a real SQLite file.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+mod common;
+
+use common::TempStore;
 use vetflow_core::{Control, Engine, Flow, RunState, Store, Task, TaskError, TaskState};
-
-/// A fresh store path in the system temp directory, removed on drop.
-struct TempStore(PathBuf);
-
-impl TempStore {
-    fn new() -> Self {
-        Self(std::env::temp_dir().join(format!("vetflow-test-{}.db", ulid::Ulid::generate())))
-    }
-}
-
-impl Drop for TempStore {
-    fn drop(&mut self) {
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
-        }
-    }
-}
 
 fn engine(store: &TempStore) -> Engine {
     Engine::new(&store.0).poll_interval(Duration::from_millis(10))
