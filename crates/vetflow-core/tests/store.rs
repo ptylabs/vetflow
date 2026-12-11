@@ -82,3 +82,39 @@ async fn resolve_run_accepts_unique_prefixes_only() {
     assert!(matches!(s.resolve_run("01%"), Err(Error::RunNotFound(_))));
     assert!(matches!(s.resolve_run(""), Err(Error::RunNotFound(_))));
 }
+
+#[tokio::test]
+async fn runs_lists_newest_first_and_filters_by_flow() {
+    let store = TempStore::new();
+    let engine = Engine::new(&store.0);
+    let task = || Task::new("t", |_| async { Ok(json!(null)) });
+    let a1 = engine
+        .run(&Flow::new("a").task(task()), json!({}))
+        .await
+        .unwrap()
+        .run_id;
+    let b1 = engine
+        .run(&Flow::new("b").task(task()), json!({}))
+        .await
+        .unwrap()
+        .run_id;
+    let a2 = engine
+        .run(&Flow::new("a").task(task()), json!({}))
+        .await
+        .unwrap()
+        .run_id;
+    let s = Store::open(&store.0).unwrap();
+
+    let ids =
+        |runs: Vec<vetflow_core::RunSummary>| runs.into_iter().map(|r| r.id).collect::<Vec<_>>();
+    assert_eq!(ids(s.runs(10, None).unwrap()), [a2.clone(), b1, a1.clone()]);
+    assert_eq!(ids(s.runs(10, Some("a")).unwrap()), [a2.clone(), a1]);
+    assert_eq!(ids(s.runs(1, Some("a")).unwrap()), [a2]);
+    assert!(s.runs(10, Some("missing")).unwrap().is_empty());
+    assert!(
+        s.runs(10, None)
+            .unwrap()
+            .iter()
+            .all(|r| r.state == Some(vetflow_core::RunState::Succeeded))
+    );
+}

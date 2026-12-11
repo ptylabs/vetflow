@@ -241,5 +241,5 @@ async fn resume_continues_an_interrupted_run_without_repeating_done_tasks() {
 
 /// Most recent run id in a store (ULIDs sort by creation time).
 fn latest_run(store: &Store) -> String {
-    store.runs(1).unwrap().remove(0).id
+    store.runs(1, None).unwrap().remove(0).id
 }

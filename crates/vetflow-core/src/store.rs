@@ -169,15 +169,16 @@ impl Store {
         }
     }
 
-    /// The most recent runs first.
-    pub fn runs(&self, limit: u32) -> Result<Vec<RunSummary>, Error> {
+    /// The most recent runs first, optionally only those of one flow.
+    pub fn runs(&self, limit: u32, flow: Option<&str>) -> Result<Vec<RunSummary>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT r.id, r.flow, r.created_at,
                     (SELECT state FROM transitions t WHERE t.run_id = r.id AND t.task IS NULL
                      ORDER BY seq DESC LIMIT 1)
-             FROM runs r ORDER BY r.id DESC LIMIT ?1",
+             FROM runs r WHERE ?2 IS NULL OR r.flow = ?2
+             ORDER BY r.id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map([limit], |r| {
+        let rows = stmt.query_map(params![limit, flow], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
