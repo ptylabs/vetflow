@@ -2,9 +2,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use vetflow_core::{Engine, Flow, Task, TaskError};
+use vetflow_core::{Engine, Flow, RunState, Store, Task, TaskError, TaskState};
 
 struct TempStore(PathBuf);
 
@@ -21,6 +22,7 @@ fn vetflow(store: &Path, args: &[&str]) -> (bool, String, String) {
         .arg("--store")
         .arg(store)
         .args(args)
+        .env("USER", "tester")
         .output()
         .expect("run vetflow");
     let text = |b: Vec<u8>| String::from_utf8(b).expect("utf-8 output");
@@ -104,4 +106,86 @@ fn reports_a_missing_store_without_creating_it() {
     assert!(!ok);
     assert!(stderr.contains("store not found"), "{stderr}");
     assert!(!path.exists());
+}
+
+/// Polls the store until `check` holds, failing after 5 seconds.
+async fn wait_for(path: &Path, what: &str, check: impl Fn(&Store, &str) -> bool) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(store) = Store::open(path) {
+            if let Some(run) = store.runs(1, None).unwrap().pop() {
+                if check(&store, &run.id) {
+                    return run.id;
+                }
+            }
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn task_state(store: &Store, run: &str, task: &str) -> Option<TaskState> {
+    store
+        .task_states(run)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.task == task)
+        .map(|t| t.state)
+}
+
+#[tokio::test]
+async fn controls_a_running_run() {
+    let store =
+        TempStore(std::env::temp_dir().join(format!("vetflow-cli-ctl-{}.db", std::process::id())));
+    let flow = Flow::new("long")
+        .task(Task::new("long", |_| async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok(Value::Null)
+        }))
+        .task(Task::new("after", |_| async { Ok(Value::Null) }).after(["long"]))
+        .task(Task::new("quick", |_| async { Ok(Value::Null) }));
+    let engine = Engine::new(&store.0).poll_interval(Duration::from_millis(10));
+    let running = tokio::spawn(async move { engine.run(&flow, json!({})).await });
+
+    let run = wait_for(&store.0, "long to start", |s, r| {
+        task_state(s, r, "long") == Some(TaskState::Running)
+    })
+    .await;
+    let (ok, stdout, stderr) = vetflow(&store.0, &["pause", &run]);
+    assert!(ok && stdout.contains("requested pause"), "{stderr}");
+    wait_for(&store.0, "the pause", |s, r| {
+        s.run_state(r).unwrap() == Some(RunState::Paused)
+    })
+    .await;
+
+    assert!(vetflow(&store.0, &["resume", &run]).0);
+    wait_for(&store.0, "the resume", |s, r| {
+        s.run_state(r).unwrap() == Some(RunState::Running)
+    })
+    .await;
+
+    let (ok, _, stderr) = vetflow(
+        &store.0,
+        &["cancel", &format!("{run}/long"), "--downstream"],
+    );
+    assert!(ok, "{stderr}");
+    let report = tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.state, RunState::Cancelled);
+    assert_eq!(report.tasks["long"], TaskState::Cancelled);
+    assert_eq!(report.tasks["after"], TaskState::Cancelled);
+    assert_eq!(report.tasks["quick"], TaskState::Done);
+
+    let history = Store::open(&store.0).unwrap().history(&run).unwrap();
+    let cancel = history
+        .iter()
+        .find(|e| e.task.as_deref() == Some("long") && e.state == "cancelled")
+        .unwrap();
+    assert_eq!(cancel.actor, "user:tester");
+
+    let (ok, _, stderr) = vetflow(&store.0, &["cancel", &run]);
+    assert!(!ok && stderr.contains("already finished"), "{stderr}");
 }
