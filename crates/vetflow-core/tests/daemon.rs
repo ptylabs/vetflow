@@ -1,0 +1,194 @@
+//! The daemon against a real store and the real clock.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+mod common;
+
+use common::TempStore;
+use vetflow_core::{
+    CancellationToken, Daemon, Engine, Error, Flow, RunState, Schedule, Store, Task, TaskState,
+};
+
+fn engine(store: &TempStore) -> Engine {
+    Engine::new(&store.0)
+        .poll_interval(Duration::from_millis(10))
+        .lease(Duration::from_millis(300))
+}
+
+fn daemon(store: &TempStore) -> Daemon {
+    Daemon::new(engine(store)).tick(Duration::from_millis(20))
+}
+
+/// Polls the store until `done` holds, failing after five seconds.
+async fn wait_for(store: &TempStore, what: &str, done: impl Fn(&Store) -> bool) {
+    let s = Store::open(&store.0).unwrap();
+    for _ in 0..500 {
+        if done(&s) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn finished_runs(s: &Store) -> Vec<String> {
+    s.runs(100, None)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.state == Some(RunState::Succeeded))
+        .map(|r| r.id)
+        .collect()
+}
+
+#[tokio::test]
+async fn starts_runs_on_schedule_and_records_why() {
+    let store = TempStore::new();
+    let flow = Flow::new("tick").task(Task::new("echo", |ctx| async move {
+        Ok(ctx.params["region"].clone())
+    }));
+    let every_second = Schedule::cron("* * * * * *", "UTC")
+        .unwrap()
+        .params(json!({ "region": "eu" }));
+    let shutdown = CancellationToken::new();
+    let task = tokio::spawn(
+        daemon(&store)
+            .flow(flow, [every_second])
+            .run(shutdown.clone()),
+    );
+
+    wait_for(&store, "two scheduled runs", |s| {
+        finished_runs(s).len() >= 2
+    })
+    .await;
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
+
+    let s = Store::open(&store.0).unwrap();
+    let run = finished_runs(&s).remove(0);
+    let first = s.history(&run).unwrap().remove(0);
+    assert_eq!(first.state, "running");
+    assert_eq!(
+        first.reason.as_deref(),
+        Some(r#"cron * * * * * * UTC {"region":"eu"}"#)
+    );
+    let (_, params) = s.run_info(&run).unwrap();
+    assert_eq!(params, json!({ "region": "eu" }));
+}
+
+#[tokio::test]
+async fn continues_a_run_left_behind_by_a_crash() {
+    let store = TempStore::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let build = |hang: bool| {
+        let calls = calls.clone();
+        Flow::new("etl")
+            .task(Task::new("extract", move |_| {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(json!(7))
+                }
+            }))
+            .task(
+                Task::new("load", move |ctx| async move {
+                    if hang {
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                    }
+                    ctx.input::<i64>("extract").map(Value::from)
+                })
+                .after(["extract"]),
+            )
+    };
+    // A crash, as far as the store can tell: the run future is forgotten
+    // without being dropped, so the lease is never given back.
+    let e = engine(&store);
+    let crashing = build(true);
+    let mut run = Box::pin(e.run(&crashing, json!({})));
+    let _ = tokio::time::timeout(Duration::from_millis(150), &mut run).await;
+    std::mem::forget(run);
+
+    let shutdown = CancellationToken::new();
+    let task = tokio::spawn(daemon(&store).flow(build(false), []).run(shutdown.clone()));
+    wait_for(&store, "the run to be continued", |s| {
+        finished_runs(s).len() == 1
+    })
+    .await;
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
+
+    let s = Store::open(&store.0).unwrap();
+    let run = finished_runs(&s).remove(0);
+    let load = s
+        .task_states(&run)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.task == "load")
+        .unwrap();
+    assert_eq!((load.state, load.attempt), (TaskState::Done, 2));
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "extract was already done");
+}
+
+#[tokio::test]
+async fn a_shutdown_leaves_the_run_for_the_next_daemon() {
+    let store = TempStore::new();
+    let slow = |secs| {
+        Flow::new("slow").task(Task::new("wait", move |_| async move {
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+            Ok(Value::Null)
+        }))
+    };
+    // The first daemon starts the run from its schedule and is stopped while
+    // the task sleeps. Its grace period is shorter than the task.
+    let once = Schedule::cron("* * * * * *", "UTC").unwrap();
+    let shutdown = CancellationToken::new();
+    let first = tokio::spawn(
+        daemon(&store)
+            .grace(Duration::from_millis(50))
+            .flow(slow(60), [once])
+            .run(shutdown.clone()),
+    );
+    let started = |s: &Store| {
+        s.runs(100, None).unwrap().into_iter().find_map(|r| {
+            let running = s.task_states(&r.id).unwrap()[0].state == TaskState::Running;
+            running.then_some(r.id)
+        })
+    };
+    wait_for(&store, "the task to start", |s| started(s).is_some()).await;
+    let s = Store::open(&store.0).unwrap();
+    let run = started(&s).unwrap();
+    shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(2), first)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(s.run_state(&run).unwrap(), Some(RunState::Running));
+    let last = s.history(&run).unwrap().pop().unwrap();
+    assert_eq!(last.reason.as_deref(), Some("stopped by shutdown"));
+
+    // The next daemon has no schedule and picks the run up straight away.
+    let shutdown = CancellationToken::new();
+    let second = tokio::spawn(daemon(&store).flow(slow(0), []).run(shutdown.clone()));
+    wait_for(&store, "the run to finish", |s| {
+        finished_runs(s).contains(&run)
+    })
+    .await;
+    shutdown.cancel();
+    second.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn rejects_a_flow_registered_twice() {
+    let store = TempStore::new();
+    let flow = Flow::new("f").task(Task::new("a", |_| async { Ok(Value::Null) }));
+    let result = daemon(&store)
+        .flow(flow.clone(), [])
+        .flow(flow, [])
+        .run(CancellationToken::new())
+        .await;
+    assert!(matches!(result, Err(Error::InvalidFlow(m)) if m.contains("twice")));
+}
