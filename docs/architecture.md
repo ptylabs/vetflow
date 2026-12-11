@@ -8,12 +8,13 @@ Each layer is usable without the ones above it.
 | --- | --- |
 | Graph | Tasks, dependencies, validation, topological order |
 | Executor | Async execution on tokio, concurrency limits, retries, timeouts |
-| Store | Runs, task states, outputs, journal; SQLite first, Postgres later |
+| Store | Runs, task states and their transition history, outputs, journal; SQLite first, Postgres later |
 | Verifiers | Checks and failure policies |
 | Runners | `inline`, `process`, then `wasm` and `container` |
 | Scheduler | Cron, file and event triggers, backfill |
 | Bindings | Python API through PyO3 |
-| CLI and daemon | `run`, `resume`, `status`, `logs`, `replay`, `serve` |
+| Security | Secrets, encryption at rest, signatures, runner permissions, data labels |
+| CLI and daemon | Inspection, control (pause, cancel, retry), evaluation, terminal UI, `serve` |
 
 ## Repository layout
 
@@ -21,11 +22,10 @@ Each layer is usable without the ones above it.
 | --- | --- |
 | `crates/vetflow-core` | Graph, executor, store, verifiers, runners, scheduler |
 | `crates/vetflow-py` | PyO3 bindings, built with maturin |
+| `crates/vetflow-cli` | `vetflow` binary: commands, terminal UI (ratatui), daemon |
 | `python/vetflow` | Pure Python layer: decorators, typing, helpers |
 | `examples/` | Runnable flows used as documentation and smoke tests |
 | `docs/` | These documents |
-
-The CLI and daemon will become their own crate once they exist.
 
 ## Key decisions
 
@@ -38,15 +38,30 @@ The CLI and daemon will become their own crate once they exist.
   pointer, which makes caching and replay the same mechanism.
 - **Process boundary as the polyglot contract.** JSON over stdin and stdout
   first; WebAssembly components (WIT interfaces) when sandboxing matters.
+- **Transitions are an append-only log.** The current state of a task is its
+  last transition; history, previous state and timings come for free, and
+  the CLI never needs the running process to answer.
+- **Control goes through the store.** Pause, cancel and retry are requests
+  written to the store and applied by the run at its next scheduling step,
+  so they work the same for embedded runs and the daemon.
+- **Private by default.** Secrets are a type that cannot be serialised;
+  content is encrypted with a key per run; telemetry carries metadata only.
+  See [Security](security.md).
 - **Observability through OpenTelemetry**, not a bespoke format.
 
 ## Roadmap
 
 1. **Core.** Graph, executor, SQLite store, resume, content cache, Python
-   bindings, `process` runner, minimal CLI.
+   bindings, `process` runner, pause and cancel, CLI commands (`runs`,
+   `show`, `task`, `logs`, `pause`, `resume`, `cancel`, `retry`), `Secret`
+   and redaction.
 2. **Verification.** Verifiers and `retry`, `repair`, `escalate`, `abort`.
    Launch demo: summarise 100 documents with an LLM, crash halfway, resume
    without repeating calls, and repair only the rejected summaries.
-3. **Dependencies.** Conditional and data dependencies, dynamic tasks.
-4. **Agents.** Budgets, journal and replay, `wasm` runner.
-5. **Operations.** Daemon, triggers, backfill, a light web UI.
+   Encryption at rest and hash-chained history.
+3. **Dependencies.** Conditional and data dependencies, dynamic tasks, data
+   labels.
+4. **Agents.** Budgets, journal and replay, `wasm` runner with capabilities
+   and egress allowlists.
+5. **Operations.** Daemon with mTLS and roles, per-run tokens, signed
+   approvals, triggers, backfill, terminal UI, `stats`.

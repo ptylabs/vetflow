@@ -30,6 +30,9 @@ not solve well:
   condition, or on a task being *verified*. Tasks can spawn subtasks at runtime.
 - **Bounded agents.** Budgets for tokens, cost, time and steps; sandboxed
   runners; a recorded journal to replay any run exactly.
+- **Private by default.** Secrets never reach logs or the store, data is
+  encrypted at rest with per-run keys, and labelled data cannot leave where
+  it is allowed to go.
 
 ```python
 import vetflow as vf
@@ -61,6 +64,8 @@ vf.run(publish, url="https://example.com", store="runs.db")
 
 - [Tasks](docs/tasks.md): what a task is and what it can run.
 - [Scheduler](docs/scheduler.md): how flows are ordered, triggered and resumed.
+- [CLI](docs/cli.md): inspecting, evaluating, pausing and cancelling runs.
+- [Security](docs/security.md): secrets, encryption, isolation and audit.
 - [Architecture](docs/architecture.md): how the core is built, and the roadmap.
 
 ## License
