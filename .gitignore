@@ -1,0 +1,25 @@
+# Agent working docs (local only)
+AGENTS.md
+PROJECT.md
+MEMORY.md
+CLAUDE.md
+
+# Rust
+/target/
+
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.pyd
+.venv/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# vetflow stores
+*.db
+*.db-wal
+*.db-shm
+
+.env
