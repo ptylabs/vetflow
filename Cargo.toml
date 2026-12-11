@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/vetflow-core"]
+members = ["crates/vetflow-core", "crates/vetflow-cli"]
 
 [workspace.package]
 version = "0.0.0"
@@ -17,6 +17,8 @@ all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
 blake3 = "1.8.9"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+jiff = "1.1.1"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -24,3 +26,4 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 tokio-util = "0.7.20"
 ulid = "3.0.0"
+vetflow-core = { path = "crates/vetflow-core" }
