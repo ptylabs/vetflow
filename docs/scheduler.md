@@ -28,6 +28,24 @@ mismatches between outputs and inputs are errors, not runtime surprises.
 A task whose condition is false is `skipped`, and so is everything that
 depends only on it.
 
+## Task states
+
+| State | Meaning |
+| --- | --- |
+| `pending` | Waiting for its dependencies or a free slot |
+| `running` | An attempt is executing |
+| `waiting` | Paused for a human: approval gate or `escalate` |
+| `done` | Finished; it declares no verifiers |
+| `verified` | Finished and every verifier passed |
+| `failed` | An error or a rejected check its policy could not fix |
+| `skipped` | A condition was false or a needed task did not finish |
+| `cancelled` | Stopped by a user |
+
+A run is `running`, `paused`, `succeeded`, `failed` or `cancelled`. Every
+transition is stored with timestamp, reason and actor, so the previous state
+and the full history of any task are always available. Pausing, cancelling
+and retrying are described in [CLI](cli.md#control-semantics).
+
 ## Triggers
 
 ```python
@@ -60,10 +78,12 @@ exposes status over a local API.
 
 ```sh
 vetflow serve --store runs.db flows/
-vetflow status daily-report
-vetflow logs daily-report --task summarize
-vetflow replay <run-id> --from summarize
+vetflow runs --flow daily-report
+vetflow ui
+vetflow replay <run> --from summarize
 ```
+
+The full command set and the terminal UI are in [CLI](cli.md).
 
 Both modes read and write the same store, so a flow can be developed embedded
 and scheduled by the daemon without changes.

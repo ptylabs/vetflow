@@ -34,6 +34,7 @@ let flow = Flow::new("etl")
 | `on_fail` | What to do when a verifier fails (see below). |
 | `budget` | Limits on tokens, cost, wall time and steps. |
 | `runner` | Where the task executes (see below). |
+| `secrets`, `allow`, `labels` | Secrets, granted network and files, data labels; see [Security](security.md). |
 | `depends_on` | Extra dependencies; see [Scheduler](scheduler.md). |
 
 ## Cache key
@@ -44,8 +45,10 @@ that task and the ones downstream of it.
 
 ## Verification
 
-A task finishes in one of three states: `failed`, `done` (ran, checks
-pending or failed) or `verified` (every verifier passed).
+A task that ran ends as `done` (it declares no verifiers), `verified` (every
+verifier passed) or `failed` (an error or a rejected check that its policy
+could not fix). The full list of states is in
+[Scheduler](scheduler.md#task-states).
 
 ```python
 @vf.task(
