@@ -3,8 +3,9 @@
 Durable, verifiable task orchestration. Rust core, Python API, no server.
 
 > **Status:** early. The Rust core (graph, executor, SQLite store, resume,
-> cache, pause and cancel) works, and the CLI can inspect runs (`runs`,
-> `show`, `task`); the daemon, CLI control and Python API do not exist yet. These documents describe what vetflow is meant to become.
+> cache, pause and cancel) works, and the CLI can inspect and control runs
+> (`runs`, `show`, `task`, `pause`, `resume`, `cancel`); the daemon and the
+> Python API do not exist yet. These documents describe what vetflow is meant to become.
 
 ## Why
 
