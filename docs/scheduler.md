@@ -65,6 +65,11 @@ the process dies, `vetflow resume` continues from the last committed state:
 finished tasks keep their output, running tasks restart from scratch (tasks
 must therefore be idempotent, or use the journal for side effects).
 
+Only one process executes a run at a time. It reserves the run in the store and
+keeps renewing the reservation while it works. A normal exit frees the run at
+once, and after a crash it becomes free when the reservation expires, which
+takes 30 seconds by default.
+
 ## Two ways to run it
 
 **Embedded.** Your program owns the process. Nothing else to deploy.
