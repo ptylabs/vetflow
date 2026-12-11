@@ -36,6 +36,8 @@ pub enum Error {
     InvalidFlow(String),
     #[error("run {0} not found")]
     RunNotFound(String),
+    #[error("run prefix {0} matches several runs")]
+    AmbiguousRun(String),
     #[error("run {0} already finished as {1}")]
     RunFinished(String, RunState),
     #[error("store: {0}")]

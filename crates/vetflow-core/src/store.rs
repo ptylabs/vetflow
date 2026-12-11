@@ -149,6 +149,26 @@ impl Store {
         Ok((flow, serde_json::from_str(&params)?))
     }
 
+    /// Full id of the only run whose id starts with `prefix` (ULIDs are
+    /// uppercase; the prefix is matched case-insensitively).
+    pub fn resolve_run(&self, prefix: &str) -> Result<String, Error> {
+        let prefix = prefix.to_ascii_uppercase();
+        if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(Error::RunNotFound(prefix));
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM runs WHERE id >= ?1 AND id < ?1 || '~' LIMIT 2")?;
+        let ids: Vec<String> = stmt
+            .query_map([&prefix], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        match ids.as_slice() {
+            [id] => Ok(id.clone()),
+            [] => Err(Error::RunNotFound(prefix)),
+            _ => Err(Error::AmbiguousRun(prefix)),
+        }
+    }
+
     /// The most recent runs first.
     pub fn runs(&self, limit: u32) -> Result<Vec<RunSummary>, Error> {
         let mut stmt = self.conn.prepare(
