@@ -53,7 +53,7 @@ impl Engine {
     /// Starts a new run and drives it to a terminal state.
     pub async fn run(&self, flow: &Flow, params: Value) -> Result<RunReport, Error> {
         let plan = flow.plan()?;
-        let store = Store::open(&self.store_path)?;
+        let mut store = Store::open(&self.store_path)?;
         let run_id = store.create_run(&flow.name, &params)?;
         let mut exec = Exec::new(store, flow, plan, run_id, params, self.poll);
         exec.record_run(RunState::Running, None, SCHEDULER)?;

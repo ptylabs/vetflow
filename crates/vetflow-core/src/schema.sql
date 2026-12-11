@@ -46,3 +46,11 @@ CREATE TABLE IF NOT EXISTS controls (
     applied_at    INTEGER
 );
 CREATE INDEX IF NOT EXISTS controls_pending ON controls(run_id) WHERE applied_at IS NULL;
+
+-- Runs that have not finished, with the process executing each one. The row
+-- appears with the run and is deleted when the run ends.
+CREATE TABLE IF NOT EXISTS active_runs (
+    run_id       TEXT PRIMARY KEY REFERENCES runs(id),
+    owner        TEXT,                      -- NULL while nobody executes it
+    lease_until  INTEGER NOT NULL DEFAULT 0 -- unix ms, free once it has passed
+);
