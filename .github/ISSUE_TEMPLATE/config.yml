@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question
+    url: https://github.com/ptylabs/vetflow/discussions/categories/q-a
+    about: How to use vetflow, or whether something is expected behaviour.
+  - name: Idea
+    url: https://github.com/ptylabs/vetflow/discussions/categories/ideas
+    about: Early ideas and open-ended proposals, before they become a feature request.
+  - name: Security vulnerability
+    url: https://github.com/ptylabs/vetflow/security/advisories/new
+    about: Report it privately, never in a public issue.

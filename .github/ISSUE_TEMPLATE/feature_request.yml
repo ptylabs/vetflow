@@ -1,0 +1,50 @@
+name: Feature request
+description: A concrete capability vetflow is missing.
+labels: [enhancement, needs triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Early ideas and open questions fit better in Discussions, under Ideas.
+        Use this form when the need and the expected behaviour are clear.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do and why it is hard or impossible today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: How it would look from the user's side, for example the Python or Rust API, or a CLI command.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Workarounds you use today, or how other tools solve it.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Core (graph, executor, store)
+        - Verification
+        - Dependencies
+        - Scheduler or daemon
+        - CLI
+        - Python API
+        - Runners
+        - Security
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I would like to implement this myself.
