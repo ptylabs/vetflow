@@ -1,0 +1,184 @@
+//! Turns the append-only history of a run into what the CLI shows: the
+//! current and previous state of each task and of the run, and their timings.
+
+use std::collections::HashMap;
+
+use serde::Serialize;
+use vetflow_core::{HistoryEntry, RunState, TaskState};
+
+/// One task of a run, summarised from its transitions.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TaskRow {
+    pub task: String,
+    pub state: String,
+    /// State before the last transition; `None` if it only has one.
+    pub previous: Option<String>,
+    /// Highest attempt started; 0 if it never ran.
+    pub attempt: u32,
+    /// First time it started running (unix ms).
+    pub started_at: Option<i64>,
+    /// When it reached a terminal state (unix ms).
+    pub finished_at: Option<i64>,
+    /// From first start to finish, or to `now` while unfinished.
+    pub duration_ms: Option<i64>,
+}
+
+/// The run itself, from its run-level transitions.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RunRow {
+    pub state: Option<String>,
+    pub previous: Option<String>,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    pub duration_ms: Option<i64>,
+}
+
+/// Task rows in order of first appearance, which is topological order since
+/// the engine records every task as pending when a run starts.
+pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
+    let mut rows: Vec<TaskRow> = Vec::new();
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    for entry in history {
+        let Some(task) = entry.task.as_deref() else {
+            continue;
+        };
+        let i = *index.entry(task).or_insert_with(|| {
+            rows.push(TaskRow {
+                task: task.to_owned(),
+                state: String::new(),
+                previous: None,
+                attempt: 0,
+                started_at: None,
+                finished_at: None,
+                duration_ms: None,
+            });
+            rows.len() - 1
+        });
+        let row = &mut rows[i];
+        if !row.state.is_empty() {
+            row.previous = Some(std::mem::take(&mut row.state));
+        }
+        row.state = entry.state.clone();
+        row.attempt = row.attempt.max(entry.attempt);
+        let state = entry.state.parse::<TaskState>().ok();
+        if state == Some(TaskState::Running) && row.started_at.is_none() {
+            row.started_at = Some(entry.at);
+        }
+        row.finished_at = state.filter(|s| is_terminal(*s)).map(|_| entry.at);
+    }
+    for row in &mut rows {
+        row.duration_ms = row
+            .started_at
+            .map(|start| row.finished_at.unwrap_or(now) - start);
+    }
+    rows
+}
+
+pub fn run(history: &[HistoryEntry], now: i64) -> RunRow {
+    let mut row = RunRow {
+        state: None,
+        previous: None,
+        started_at: None,
+        finished_at: None,
+        duration_ms: None,
+    };
+    for entry in history.iter().filter(|e| e.task.is_none()) {
+        row.previous = row.state.replace(entry.state.clone());
+        row.started_at.get_or_insert(entry.at);
+        let terminal = entry
+            .state
+            .parse::<RunState>()
+            .is_ok_and(RunState::is_terminal);
+        row.finished_at = terminal.then_some(entry.at);
+    }
+    row.duration_ms = row
+        .started_at
+        .map(|start| row.finished_at.unwrap_or(now) - start);
+    row
+}
+
+fn is_terminal(state: TaskState) -> bool {
+    matches!(
+        state,
+        TaskState::Done | TaskState::Failed | TaskState::Skipped | TaskState::Cancelled
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(seq: i64, task: Option<&str>, attempt: u32, state: &str, at: i64) -> HistoryEntry {
+        HistoryEntry {
+            seq,
+            task: task.map(Into::into),
+            attempt,
+            state: state.into(),
+            reason: None,
+            actor: "scheduler".into(),
+            output: None,
+            at,
+        }
+    }
+
+    #[test]
+    fn summarises_retries_skips_and_unfinished_tasks() {
+        let history = [
+            entry(1, None, 0, "running", 1_000),
+            entry(2, Some("a"), 0, "pending", 1_000),
+            entry(3, Some("b"), 0, "pending", 1_000),
+            entry(4, Some("c"), 0, "pending", 1_000),
+            entry(5, Some("a"), 1, "running", 1_100),
+            entry(6, Some("a"), 1, "pending", 1_300),
+            entry(7, Some("a"), 2, "running", 1_500),
+            entry(8, Some("a"), 2, "done", 2_000),
+            entry(9, Some("b"), 1, "running", 2_100),
+            entry(10, Some("c"), 0, "skipped", 2_200),
+        ];
+        let rows = tasks(&history, 5_000);
+        assert_eq!(
+            rows.iter().map(|r| r.task.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+
+        let a = &rows[0];
+        assert_eq!(
+            (a.state.as_str(), a.previous.as_deref(), a.attempt),
+            ("done", Some("running"), 2)
+        );
+        assert_eq!(
+            (a.started_at, a.finished_at, a.duration_ms),
+            (Some(1_100), Some(2_000), Some(900))
+        );
+
+        let b = &rows[1];
+        assert_eq!(
+            (b.state.as_str(), b.finished_at, b.duration_ms),
+            ("running", None, Some(2_900))
+        );
+
+        let c = &rows[2];
+        assert_eq!(
+            (c.state.as_str(), c.previous.as_deref(), c.duration_ms),
+            ("skipped", Some("pending"), None)
+        );
+    }
+
+    #[test]
+    fn summarises_a_paused_then_finished_run() {
+        let history = [
+            entry(1, None, 0, "running", 1_000),
+            entry(2, None, 0, "paused", 2_000),
+            entry(3, None, 0, "running", 3_000),
+            entry(4, None, 0, "succeeded", 4_500),
+        ];
+        let row = run(&history, 9_000);
+        assert_eq!(row.state.as_deref(), Some("succeeded"));
+        assert_eq!(row.previous.as_deref(), Some("running"));
+        assert_eq!(
+            (row.started_at, row.finished_at, row.duration_ms),
+            (Some(1_000), Some(4_500), Some(3_500))
+        );
+        assert_eq!(run(&history[..2], 9_000).duration_ms, Some(8_000));
+    }
+}
