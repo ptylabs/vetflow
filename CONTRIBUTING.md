@@ -49,6 +49,14 @@ By contributing you agree that your work is released under the
   - `scope`: `core`, `cli`, `py`, `docs`, `ci`, or omitted when general.
   - `description`: short and specific, imperative mood.
 
+## Writing
+
+Commits, pull requests, issues, comments and docs are read by people, so write
+them the way you would explain the change to a colleague. Use plain, connected
+sentences that say what changes and why. Avoid middle dots, semicolons, colons
+that only introduce an explanation, and planning jargon such as "slice". This
+applies to text written with the help of an AI agent too.
+
 ## Versions
 
 Versions follow `X.Y.Z` (semantic versioning). The workspace version in the
