@@ -1,0 +1,323 @@
+//! SQLite store: runs, the append-only transition history, content-addressed
+//! outputs, the cache and control requests. Schema in `schema.sql`.
+
+use std::path::Path;
+use std::str::FromStr;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
+
+use crate::{Error, RunState, TaskState};
+
+const SCHEMA: &str = include_str!("schema.sql");
+
+/// A pause, resume or cancel request for a run, written by any process (CLI,
+/// daemon) and applied by the process that executes the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    /// Start no new task; running ones finish.
+    Pause,
+    /// Also stop running tasks; they return to `pending`.
+    PauseHard,
+    Resume,
+    /// Cancel the run, or one task when a task is given.
+    Cancel,
+    /// Cancel a task and every task that depends on it.
+    CancelDownstream,
+}
+
+impl Control {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::PauseHard => "pause_hard",
+            Self::Resume => "resume",
+            Self::Cancel => "cancel",
+            Self::CancelDownstream => "cancel_downstream",
+        }
+    }
+}
+
+impl FromStr for Control {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        Ok(match s {
+            "pause" => Self::Pause,
+            "pause_hard" => Self::PauseHard,
+            "resume" => Self::Resume,
+            "cancel" => Self::Cancel,
+            "cancel_downstream" => Self::CancelDownstream,
+            other => return Err(format!("unknown control: {other}")),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ControlRequest {
+    pub action: Control,
+    pub task: Option<String>,
+    pub actor: String,
+}
+
+/// Last known state of a task in a run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TaskSnapshot {
+    pub task: String,
+    pub state: TaskState,
+    pub attempt: u32,
+    /// Hash of the output blob, for `done` tasks.
+    pub output: Option<String>,
+}
+
+/// A run as listed by [`Store::runs`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunSummary {
+    pub id: String,
+    pub flow: String,
+    /// Unix milliseconds.
+    pub created_at: i64,
+    /// `None` before the run's first transition.
+    pub state: Option<RunState>,
+}
+
+/// One row of the history, as written by the engine.
+pub(crate) struct Transition<'a> {
+    pub run_id: &'a str,
+    /// `None` for run-level transitions.
+    pub task: Option<&'a str>,
+    pub attempt: u32,
+    pub state: &'a str,
+    pub reason: Option<&'a str>,
+    pub actor: &'a str,
+    pub output: Option<&'a str>,
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    /// Opens or creates a store. Several processes may open the same file:
+    /// WAL lets readers work while one writer commits.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.pragma_update(None, "journal_mode", "wal")?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self { conn })
+    }
+
+    pub(crate) fn create_run(&self, flow: &str, params: &Value) -> Result<String, Error> {
+        let id = ulid::Ulid::generate().to_string();
+        self.conn.execute(
+            "INSERT INTO runs (id, flow, params, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![id, flow, params.to_string(), now_ms()],
+        )?;
+        Ok(id)
+    }
+
+    /// Flow name and parameters of a run.
+    pub fn run_info(&self, run_id: &str) -> Result<(String, Value), Error> {
+        let row: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT flow, params FROM runs WHERE id = ?1",
+                [run_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (flow, params) = row.ok_or_else(|| Error::RunNotFound(run_id.into()))?;
+        Ok((flow, serde_json::from_str(&params)?))
+    }
+
+    /// The most recent runs first.
+    pub fn runs(&self, limit: u32) -> Result<Vec<RunSummary>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT r.id, r.flow, r.created_at,
+                    (SELECT state FROM transitions t WHERE t.run_id = r.id AND t.task IS NULL
+                     ORDER BY seq DESC LIMIT 1)
+             FROM runs r ORDER BY r.id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, flow, created_at, state) = row?;
+            Ok(RunSummary {
+                id,
+                flow,
+                created_at,
+                state: state.as_deref().map(parse).transpose()?,
+            })
+        })
+        .collect()
+    }
+
+    pub(crate) fn record(&self, t: &Transition<'_>) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, output, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                t.run_id,
+                t.task,
+                t.attempt,
+                t.state,
+                t.reason,
+                t.actor,
+                t.output,
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Stores a value once, under the BLAKE3 hash of its JSON encoding.
+    pub(crate) fn put_blob(&self, value: &Value) -> Result<String, Error> {
+        let data = serde_json::to_vec(value)?;
+        let hash = blake3::hash(&data).to_hex().to_string();
+        self.conn.execute(
+            "INSERT OR IGNORE INTO blobs (hash, data) VALUES (?1, ?2)",
+            params![hash, data],
+        )?;
+        Ok(hash)
+    }
+
+    pub fn get_blob(&self, hash: &str) -> Result<Value, Error> {
+        let data: Vec<u8> =
+            self.conn
+                .query_row("SELECT data FROM blobs WHERE hash = ?1", [hash], |r| {
+                    r.get(0)
+                })?;
+        Ok(serde_json::from_slice(&data)?)
+    }
+
+    pub(crate) fn cache_get(&self, key: &str) -> Result<Option<String>, Error> {
+        Ok(self
+            .conn
+            .query_row("SELECT output FROM cache WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    pub(crate) fn cache_put(&self, key: &str, output: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO cache (key, output, at) VALUES (?1, ?2, ?3)",
+            params![key, output, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Current state of every task that has at least one transition.
+    pub fn task_states(&self, run_id: &str) -> Result<Vec<TaskSnapshot>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.task, t.state, t.attempt, t.output FROM transitions t
+             JOIN (SELECT MAX(seq) AS seq FROM transitions
+                   WHERE run_id = ?1 AND task IS NOT NULL GROUP BY task) last
+               ON t.seq = last.seq
+             ORDER BY t.seq",
+        )?;
+        let rows = stmt.query_map([run_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get(2)?,
+                r.get(3)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (task, state, attempt, output) = row?;
+            Ok(TaskSnapshot {
+                task,
+                state: parse(&state)?,
+                attempt,
+                output,
+            })
+        })
+        .collect()
+    }
+
+    /// Current state of the run, `None` before its first transition.
+    pub fn run_state(&self, run_id: &str) -> Result<Option<RunState>, Error> {
+        let state: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT state FROM transitions WHERE run_id = ?1 AND task IS NULL
+                 ORDER BY seq DESC LIMIT 1",
+                [run_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        state.map(|s| parse(&s)).transpose()
+    }
+
+    /// Queues a control request for the process executing `run_id`.
+    pub fn request(
+        &self,
+        run_id: &str,
+        action: Control,
+        task: Option<&str>,
+        actor: &str,
+    ) -> Result<(), Error> {
+        self.run_info(run_id)?;
+        self.conn.execute(
+            "INSERT INTO controls (run_id, action, task, actor, requested_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![run_id, action.as_str(), task, actor, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the pending requests of a run in order and marks them applied.
+    /// Limit: a crash between this call and recording their effect drops the
+    /// requests; the window is one scheduling step.
+    pub(crate) fn take_controls(&mut self, run_id: &str) -> Result<Vec<ControlRequest>, Error> {
+        // Immediate: take the write lock first, so no request can slip in
+        // between the read and the update.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let requests = {
+            let mut stmt = tx.prepare(
+                "SELECT action, task, actor FROM controls
+                 WHERE run_id = ?1 AND applied_at IS NULL ORDER BY id",
+            )?;
+            let rows = stmt.query_map([run_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?))
+            })?;
+            rows.map(|row| {
+                let (action, task, actor) = row?;
+                Ok(ControlRequest {
+                    action: parse(&action)?,
+                    task,
+                    actor,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?
+        };
+        tx.execute(
+            "UPDATE controls SET applied_at = ?2 WHERE run_id = ?1 AND applied_at IS NULL",
+            params![run_id, now_ms()],
+        )?;
+        tx.commit()?;
+        Ok(requests)
+    }
+}
+
+fn parse<T: FromStr<Err = String>>(s: &str) -> Result<T, Error> {
+    s.parse().map_err(Error::Corrupt)
+}
+
+fn now_ms() -> i64 {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    i64::try_from(ms).unwrap_or(i64::MAX)
+}

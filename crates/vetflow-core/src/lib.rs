@@ -1,0 +1,47 @@
+//! vetflow core: declare flows of tasks, execute them with durable state in a
+//! SQLite store, and control them (pause, resume, cancel) from any process.
+//!
+//! ```no_run
+//! use vetflow_core::{Engine, Flow, Task};
+//! use serde_json::json;
+//!
+//! # async fn demo() -> Result<(), vetflow_core::Error> {
+//! let flow = Flow::new("etl")
+//!     .task(Task::new("extract", |_| async { Ok(json!([1, 2, 3])) }))
+//!     .task(Task::new("sum", |ctx| async move {
+//!         let rows: Vec<i64> = ctx.input("extract")?;
+//!         Ok(json!(rows.iter().sum::<i64>()))
+//!     }).after(["extract"]));
+//!
+//! let report = Engine::new("runs.db").run(&flow, json!({})).await?;
+//! println!("{} {}", report.run_id, report.state);
+//! # Ok(()) }
+//! ```
+
+mod engine;
+mod flow;
+mod state;
+mod store;
+
+pub use engine::{Engine, RunReport};
+pub use flow::{Flow, Task, TaskCtx, TaskError};
+pub use state::{RunState, TaskState};
+pub use store::{Control, RunSummary, Store, TaskSnapshot};
+
+/// Errors of the engine and the store. Task failures are not errors: they are
+/// recorded as task states.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("invalid flow {0}")]
+    InvalidFlow(String),
+    #[error("run {0} not found")]
+    RunNotFound(String),
+    #[error("run {0} already finished as {1}")]
+    RunFinished(String, RunState),
+    #[error("store: {0}")]
+    Store(#[from] rusqlite::Error),
+    #[error("serialisation: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("corrupt store: {0}")]
+    Corrupt(String),
+}

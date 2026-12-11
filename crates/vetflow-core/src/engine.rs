@@ -1,0 +1,607 @@
+//! Executes a flow: launches ready tasks up to the parallel limit, records
+//! every state change, applies control requests, and resumes interrupted runs.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::task::{Id, JoinError, JoinSet};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use crate::flow::{Plan, TaskCtx};
+use crate::store::{Control, ControlRequest, Transition};
+use crate::{Error, Flow, RunState, Store, TaskState};
+
+const SCHEDULER: &str = "scheduler";
+const POLICY: &str = "policy";
+
+/// Runs flows against a store file.
+pub struct Engine {
+    store_path: PathBuf,
+    poll: Duration,
+}
+
+/// Result of a finished run.
+#[derive(Debug)]
+pub struct RunReport {
+    pub run_id: String,
+    pub state: RunState,
+    pub tasks: BTreeMap<String, TaskState>,
+    /// Outputs of the `done` tasks.
+    pub outputs: BTreeMap<String, Value>,
+}
+
+impl Engine {
+    pub fn new(store_path: impl Into<PathBuf>) -> Self {
+        Self {
+            store_path: store_path.into(),
+            poll: Duration::from_millis(250),
+        }
+    }
+
+    /// How often control requests are checked while waiting.
+    /// Limit: requests are polled from the store, so they apply up to one
+    /// interval late; a local notification would remove the delay.
+    pub fn poll_interval(mut self, poll: Duration) -> Self {
+        self.poll = poll;
+        self
+    }
+
+    /// Starts a new run and drives it to a terminal state.
+    pub async fn run(&self, flow: &Flow, params: Value) -> Result<RunReport, Error> {
+        let plan = flow.plan()?;
+        let store = Store::open(&self.store_path)?;
+        let run_id = store.create_run(&flow.name, &params)?;
+        let mut exec = Exec::new(store, flow, plan, run_id, params, self.poll);
+        exec.record_run(RunState::Running, None, SCHEDULER)?;
+        exec.drive().await
+    }
+
+    /// Continues a run interrupted by a crash or shutdown. Finished tasks keep
+    /// their outputs; tasks that were running start a new attempt.
+    pub async fn resume(&self, flow: &Flow, run_id: &str) -> Result<RunReport, Error> {
+        let plan = flow.plan()?;
+        let store = Store::open(&self.store_path)?;
+        let (flow_name, params) = store.run_info(run_id)?;
+        if flow_name != flow.name {
+            return Err(Error::InvalidFlow(format!(
+                "run {run_id} belongs to flow `{flow_name}`"
+            )));
+        }
+        let run_state = store.run_state(run_id)?;
+        if let Some(state) = run_state.filter(|s| s.is_terminal()) {
+            return Err(Error::RunFinished(run_id.into(), state));
+        }
+        let snapshot = store.task_states(run_id)?;
+        let mut exec = Exec::new(store, flow, plan, run_id.into(), params, self.poll);
+        for snap in snapshot {
+            let i = *exec.plan.index.get(&snap.task).ok_or_else(|| {
+                Error::InvalidFlow(format!(
+                    "run {run_id} has task `{}`, not in the flow",
+                    snap.task
+                ))
+            })?;
+            match snap.state {
+                TaskState::Done => {
+                    let hash = snap.output.ok_or_else(|| {
+                        Error::Corrupt(format!("done task {} has no output", snap.task))
+                    })?;
+                    exec.outputs[i] = Some(exec.store.get_blob(&hash)?);
+                    exec.slots[i] = Slot::Finished(TaskState::Done);
+                }
+                TaskState::Failed | TaskState::Skipped | TaskState::Cancelled => {
+                    exec.slots[i] = Slot::Finished(snap.state);
+                }
+                // Limit: the failure count is not stored, so a resumed task
+                // gets its full retry budget again.
+                TaskState::Pending | TaskState::Running => {
+                    exec.slots[i] = Slot::Pending {
+                        next_attempt: snap.attempt + 1,
+                        failures: 0,
+                        not_before: None,
+                    };
+                    if snap.state == TaskState::Running {
+                        exec.record_task(
+                            i,
+                            snap.attempt,
+                            TaskState::Pending,
+                            Some("interrupted; restarting"),
+                            SCHEDULER,
+                            None,
+                        )?;
+                    }
+                }
+            }
+        }
+        if run_state == Some(RunState::Paused) {
+            exec.paused = true;
+        } else {
+            exec.record_run(RunState::Running, Some("resumed"), SCHEDULER)?;
+        }
+        exec.drive().await
+    }
+}
+
+enum Slot {
+    Pending {
+        next_attempt: u32,
+        failures: u32,
+        not_before: Option<Instant>,
+    },
+    Running {
+        attempt: u32,
+        failures: u32,
+        cancel: CancellationToken,
+        stop: Option<Stop>,
+        cache_key: Option<String>,
+    },
+    Finished(TaskState),
+}
+
+/// What a stopped attempt becomes.
+enum Stop {
+    Pause { actor: String },
+    Cancel { actor: String, reason: String },
+}
+
+enum Outcome {
+    Ok(Value),
+    Err(String),
+    Stopped,
+}
+
+struct Exec<'f> {
+    store: Store,
+    flow: &'f Flow,
+    plan: Plan,
+    run_id: String,
+    params: Arc<Value>,
+    slots: Vec<Slot>,
+    outputs: Vec<Option<Value>>,
+    paused: bool,
+    run_cancelled: bool,
+    running: JoinSet<Outcome>,
+    ids: HashMap<Id, usize>,
+    poll: Duration,
+}
+
+impl<'f> Exec<'f> {
+    fn new(
+        store: Store,
+        flow: &'f Flow,
+        plan: Plan,
+        run_id: String,
+        params: Value,
+        poll: Duration,
+    ) -> Self {
+        let n = flow.tasks.len();
+        Self {
+            store,
+            flow,
+            plan,
+            run_id,
+            params: Arc::new(params),
+            slots: (0..n)
+                .map(|_| Slot::Pending {
+                    next_attempt: 1,
+                    failures: 0,
+                    not_before: None,
+                })
+                .collect(),
+            outputs: vec![None; n],
+            paused: false,
+            run_cancelled: false,
+            running: JoinSet::new(),
+            ids: HashMap::new(),
+            poll,
+        }
+    }
+
+    async fn drive(&mut self) -> Result<RunReport, Error> {
+        loop {
+            self.apply_controls()?;
+            self.skip_blocked()?;
+            if !self.paused {
+                self.launch_ready()?;
+            }
+            let pending = self.slots.iter().any(|s| matches!(s, Slot::Pending { .. }));
+            if self.running.is_empty() && !pending {
+                break;
+            }
+            let wait = self.next_wake();
+            let joined = tokio::select! {
+                joined = self.running.join_next_with_id(), if !self.running.is_empty() => joined,
+                () = tokio::time::sleep(wait) => None,
+            };
+            if let Some(joined) = joined {
+                self.finish(joined)?;
+            }
+        }
+        self.report()
+    }
+
+    fn apply_controls(&mut self) -> Result<(), Error> {
+        for ControlRequest {
+            action,
+            task,
+            actor,
+        } in self.store.take_controls(&self.run_id)?
+        {
+            let actor = format!("user:{actor}");
+            let target = task
+                .as_deref()
+                .and_then(|t| self.plan.index.get(t).copied());
+            match (action, task.is_some()) {
+                (Control::Pause | Control::PauseHard, _) => {
+                    if !self.paused && !self.run_cancelled {
+                        self.paused = true;
+                        self.record_run(RunState::Paused, None, &actor)?;
+                    }
+                    if action == Control::PauseHard {
+                        for slot in &mut self.slots {
+                            if let Slot::Running {
+                                cancel,
+                                stop: stop @ None,
+                                ..
+                            } = slot
+                            {
+                                *stop = Some(Stop::Pause {
+                                    actor: actor.clone(),
+                                });
+                                cancel.cancel();
+                            }
+                        }
+                    }
+                }
+                (Control::Resume, _) => {
+                    if self.paused && !self.run_cancelled {
+                        self.paused = false;
+                        self.record_run(RunState::Running, Some("resumed"), &actor)?;
+                    }
+                }
+                (Control::Cancel | Control::CancelDownstream, false) => {
+                    self.run_cancelled = true;
+                    for i in 0..self.slots.len() {
+                        self.cancel_task(i, &actor, "run cancelled")?;
+                    }
+                }
+                (Control::Cancel | Control::CancelDownstream, true) => {
+                    // Limit: an unknown task name is ignored; the CLI
+                    // validates names before writing the request.
+                    let Some(i) = target else { continue };
+                    self.cancel_task(i, &actor, "cancelled")?;
+                    if action == Control::CancelDownstream {
+                        let reason = format!("downstream of `{}`", self.flow.tasks[i].name);
+                        for d in self.plan.downstream(i) {
+                            self.cancel_task(d, &actor, &reason)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn cancel_task(&mut self, i: usize, actor: &str, reason: &str) -> Result<(), Error> {
+        match &mut self.slots[i] {
+            Slot::Pending { next_attempt, .. } => {
+                let attempt = next_attempt.saturating_sub(1);
+                self.slots[i] = Slot::Finished(TaskState::Cancelled);
+                self.record_task(i, attempt, TaskState::Cancelled, Some(reason), actor, None)?;
+            }
+            Slot::Running { cancel, stop, .. } => {
+                *stop = Some(Stop::Cancel {
+                    actor: actor.into(),
+                    reason: reason.into(),
+                });
+                cancel.cancel();
+            }
+            Slot::Finished(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Marks as skipped every pending task with a dependency that finished
+    /// without succeeding. Topological order lets skips cascade in one pass.
+    fn skip_blocked(&mut self) -> Result<(), Error> {
+        for pos in 0..self.plan.order.len() {
+            let i = self.plan.order[pos];
+            let Slot::Pending { next_attempt, .. } = self.slots[i] else {
+                continue;
+            };
+            let blocked = self.plan.deps[i].iter().find_map(|&d| match self.slots[d] {
+                Slot::Finished(state) if state != TaskState::Done => Some((d, state)),
+                _ => None,
+            });
+            if let Some((d, state)) = blocked {
+                let reason = format!("needs `{}`, which is {state}", self.flow.tasks[d].name);
+                self.slots[i] = Slot::Finished(TaskState::Skipped);
+                self.record_task(
+                    i,
+                    next_attempt.saturating_sub(1),
+                    TaskState::Skipped,
+                    Some(&reason),
+                    SCHEDULER,
+                    None,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn launch_ready(&mut self) -> Result<(), Error> {
+        let now = Instant::now();
+        for pos in 0..self.plan.order.len() {
+            if self.running.len() >= self.flow.max_parallel {
+                break;
+            }
+            let i = self.plan.order[pos];
+            let Slot::Pending {
+                next_attempt,
+                failures,
+                not_before,
+            } = self.slots[i]
+            else {
+                continue;
+            };
+            let deps_done = self.plan.deps[i]
+                .iter()
+                .all(|&d| matches!(self.slots[d], Slot::Finished(TaskState::Done)));
+            if !deps_done || not_before.is_some_and(|t| t > now) {
+                continue;
+            }
+            let flow = self.flow;
+            let task = &flow.tasks[i];
+            let inputs: BTreeMap<String, Value> = self.plan.deps[i]
+                .iter()
+                .map(|&d| {
+                    (
+                        self.flow.tasks[d].name.clone(),
+                        self.outputs[d].clone().unwrap_or(Value::Null),
+                    )
+                })
+                .collect();
+
+            let cache_key = task.cache.then(|| {
+                let material = json!([flow.name, task.name, task.version, inputs, *self.params]);
+                blake3::hash(material.to_string().as_bytes())
+                    .to_hex()
+                    .to_string()
+            });
+            if let Some(key) = &cache_key {
+                if let Some(hash) = self.store.cache_get(key)? {
+                    self.outputs[i] = Some(self.store.get_blob(&hash)?);
+                    self.slots[i] = Slot::Finished(TaskState::Done);
+                    self.record_task(
+                        i,
+                        next_attempt - 1,
+                        TaskState::Done,
+                        Some("cache hit"),
+                        SCHEDULER,
+                        Some(&hash),
+                    )?;
+                    continue;
+                }
+            }
+
+            let cancel = CancellationToken::new();
+            let ctx = TaskCtx {
+                run_id: self.run_id.clone(),
+                task: task.name.clone(),
+                attempt: next_attempt,
+                params: Arc::clone(&self.params),
+                inputs,
+                cancel: cancel.clone(),
+            };
+            let work = (task.body)(ctx);
+            let timeout = task.timeout;
+            let token = cancel.clone();
+            let handle = self.running.spawn(async move {
+                let work = async {
+                    let result = match timeout {
+                        Some(limit) => match tokio::time::timeout(limit, work).await {
+                            Ok(result) => result,
+                            Err(_) => return Outcome::Err(format!("timed out after {limit:?}")),
+                        },
+                        None => work.await,
+                    };
+                    match result {
+                        Ok(value) => Outcome::Ok(value),
+                        Err(err) => Outcome::Err(err.to_string()),
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    () = token.cancelled() => Outcome::Stopped,
+                    outcome = work => outcome,
+                }
+            });
+            self.ids.insert(handle.id(), i);
+            self.slots[i] = Slot::Running {
+                attempt: next_attempt,
+                failures,
+                cancel,
+                stop: None,
+                cache_key,
+            };
+            self.record_task(i, next_attempt, TaskState::Running, None, SCHEDULER, None)?;
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, joined: Result<(Id, Outcome), JoinError>) -> Result<(), Error> {
+        let (id, outcome) = match joined {
+            Ok(pair) => pair,
+            Err(err) => (
+                err.id(),
+                Outcome::Err(if err.is_panic() {
+                    "panicked".into()
+                } else {
+                    "aborted".into()
+                }),
+            ),
+        };
+        let i = self
+            .ids
+            .remove(&id)
+            .ok_or_else(|| Error::Corrupt("unknown task handle".into()))?;
+        let Slot::Running {
+            attempt,
+            failures,
+            stop,
+            cache_key,
+            ..
+        } = std::mem::replace(&mut self.slots[i], Slot::Finished(TaskState::Failed))
+        else {
+            return Err(Error::Corrupt("finished task was not running".into()));
+        };
+        match outcome {
+            Outcome::Ok(value) => {
+                let hash = self.store.put_blob(&value)?;
+                if let Some(key) = cache_key {
+                    self.store.cache_put(&key, &hash)?;
+                }
+                self.outputs[i] = Some(value);
+                self.slots[i] = Slot::Finished(TaskState::Done);
+                self.record_task(i, attempt, TaskState::Done, None, SCHEDULER, Some(&hash))?;
+            }
+            Outcome::Err(message) => {
+                if failures < self.flow.tasks[i].retries {
+                    let delay = backoff(failures);
+                    self.slots[i] = Slot::Pending {
+                        next_attempt: attempt + 1,
+                        failures: failures + 1,
+                        not_before: Some(Instant::now() + delay),
+                    };
+                    let reason = format!("retry in {delay:?}: {message}");
+                    self.record_task(i, attempt, TaskState::Pending, Some(&reason), POLICY, None)?;
+                } else {
+                    self.record_task(
+                        i,
+                        attempt,
+                        TaskState::Failed,
+                        Some(&message),
+                        SCHEDULER,
+                        None,
+                    )?;
+                }
+            }
+            Outcome::Stopped => match stop {
+                Some(Stop::Pause { actor }) => {
+                    self.slots[i] = Slot::Pending {
+                        next_attempt: attempt + 1,
+                        failures,
+                        not_before: None,
+                    };
+                    self.record_task(
+                        i,
+                        attempt,
+                        TaskState::Pending,
+                        Some("stopped by hard pause"),
+                        &actor,
+                        None,
+                    )?;
+                }
+                Some(Stop::Cancel { actor, reason }) => {
+                    self.slots[i] = Slot::Finished(TaskState::Cancelled);
+                    self.record_task(
+                        i,
+                        attempt,
+                        TaskState::Cancelled,
+                        Some(&reason),
+                        &actor,
+                        None,
+                    )?;
+                }
+                None => return Err(Error::Corrupt("task stopped without a request".into())),
+            },
+        }
+        Ok(())
+    }
+
+    /// Sleep until the next retry is due, or one poll interval.
+    fn next_wake(&self) -> Duration {
+        let now = Instant::now();
+        self.slots
+            .iter()
+            .filter_map(|s| match s {
+                Slot::Pending {
+                    not_before: Some(t),
+                    ..
+                } => Some(t.saturating_duration_since(now)),
+                _ => None,
+            })
+            .fold(self.poll, Duration::min)
+    }
+
+    fn report(&mut self) -> Result<RunReport, Error> {
+        let states: Vec<TaskState> = self
+            .slots
+            .iter()
+            .map(|s| match s {
+                Slot::Finished(state) => *state,
+                _ => TaskState::Pending,
+            })
+            .collect();
+        let state = if self.run_cancelled {
+            RunState::Cancelled
+        } else if states.contains(&TaskState::Failed) {
+            RunState::Failed
+        } else if states.contains(&TaskState::Cancelled) {
+            RunState::Cancelled
+        } else {
+            RunState::Succeeded
+        };
+        self.record_run(state, None, SCHEDULER)?;
+        let names = self.flow.tasks.iter().map(|t| t.name.clone());
+        Ok(RunReport {
+            run_id: self.run_id.clone(),
+            state,
+            tasks: names.clone().zip(states).collect(),
+            outputs: names
+                .zip(self.outputs.iter_mut().map(Option::take))
+                .filter_map(|(n, o)| Some((n, o?)))
+                .collect(),
+        })
+    }
+
+    fn record_run(&self, state: RunState, reason: Option<&str>, actor: &str) -> Result<(), Error> {
+        self.store.record(&Transition {
+            run_id: &self.run_id,
+            task: None,
+            attempt: 0,
+            state: state.as_str(),
+            reason,
+            actor,
+            output: None,
+        })
+    }
+
+    fn record_task(
+        &self,
+        i: usize,
+        attempt: u32,
+        state: TaskState,
+        reason: Option<&str>,
+        actor: &str,
+        output: Option<&str>,
+    ) -> Result<(), Error> {
+        self.store.record(&Transition {
+            run_id: &self.run_id,
+            task: Some(&self.flow.tasks[i].name),
+            attempt,
+            state: state.as_str(),
+            reason,
+            actor,
+            output,
+        })
+    }
+}
+
+/// 200 ms, doubling per failure, capped at 30 s.
+fn backoff(failures: u32) -> Duration {
+    Duration::from_millis(200u64.saturating_mul(1 << failures.min(8))).min(Duration::from_secs(30))
+}

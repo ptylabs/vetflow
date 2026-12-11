@@ -1,0 +1,288 @@
+//! Declaring flows and tasks, and validating them into an executable plan.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+use crate::Error;
+
+/// Error returned by a task body. Any `std::error::Error` converts into it, so
+/// task bodies can use `?`.
+#[derive(Debug, Clone)]
+pub struct TaskError(String);
+
+impl TaskError {
+    pub fn msg(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
+impl<E: std::error::Error> From<E> for TaskError {
+    fn from(err: E) -> Self {
+        Self(err.to_string())
+    }
+}
+
+impl fmt::Display for TaskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// What a task body receives: run parameters, the outputs of its
+/// dependencies, and a token that fires when the attempt must stop.
+pub struct TaskCtx {
+    pub run_id: String,
+    pub task: String,
+    pub attempt: u32,
+    pub params: Arc<Value>,
+    pub inputs: BTreeMap<String, Value>,
+    pub cancel: CancellationToken,
+}
+
+impl TaskCtx {
+    /// Output of the dependency `task`, deserialised into `T`.
+    pub fn input<T: serde::de::DeserializeOwned>(&self, task: &str) -> Result<T, TaskError> {
+        let value = self
+            .inputs
+            .get(task)
+            .ok_or_else(|| TaskError::msg(format!("no input from task `{task}`")))?;
+        Ok(T::deserialize(value)?)
+    }
+}
+
+pub(crate) type TaskFuture = Pin<Box<dyn Future<Output = Result<Value, TaskError>> + Send>>;
+pub(crate) type TaskFn = Arc<dyn Fn(TaskCtx) -> TaskFuture + Send + Sync>;
+
+/// One unit of work: a body plus the options that control how it is run.
+#[derive(Clone)]
+pub struct Task {
+    pub(crate) name: String,
+    pub(crate) after: Vec<String>,
+    pub(crate) retries: u32,
+    pub(crate) timeout: Option<Duration>,
+    pub(crate) cache: bool,
+    pub(crate) version: String,
+    pub(crate) body: TaskFn,
+}
+
+impl Task {
+    pub fn new<F, Fut>(name: impl Into<String>, body: F) -> Self
+    where
+        F: Fn(TaskCtx) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value, TaskError>> + Send + 'static,
+    {
+        Self {
+            name: name.into(),
+            after: Vec::new(),
+            retries: 0,
+            timeout: None,
+            cache: false,
+            version: "1".into(),
+            body: Arc::new(move |ctx| Box::pin(body(ctx))),
+        }
+    }
+
+    /// Tasks that must be `done` before this one starts. Their outputs become
+    /// this task's inputs.
+    pub fn after<I, S>(mut self, tasks: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.after.extend(tasks.into_iter().map(Into::into));
+        self
+    }
+
+    /// Extra attempts after an error, timeout or panic, with exponential backoff.
+    pub fn retries(mut self, retries: u32) -> Self {
+        self.retries = retries;
+        self
+    }
+
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Reuse a stored output when name, version, inputs and params match.
+    pub fn cache(mut self, cache: bool) -> Self {
+        self.cache = cache;
+        self
+    }
+
+    /// Part of the cache key.
+    /// Limit: Rust task code is not hashed; bump the version when the body
+    /// changes, or cached outputs of the old body are reused.
+    pub fn version(mut self, version: impl Into<String>) -> Self {
+        self.version = version.into();
+        self
+    }
+}
+
+/// A named set of tasks and their dependencies.
+#[derive(Clone)]
+pub struct Flow {
+    pub(crate) name: String,
+    pub(crate) max_parallel: usize,
+    pub(crate) tasks: Vec<Task>,
+}
+
+impl Flow {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            max_parallel: 4,
+            tasks: Vec::new(),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Maximum number of tasks running at the same time.
+    pub fn max_parallel(mut self, n: usize) -> Self {
+        self.max_parallel = n;
+        self
+    }
+
+    pub fn task(mut self, task: Task) -> Self {
+        self.tasks.push(task);
+        self
+    }
+
+    /// Checks names, dependencies and cycles, and indexes the graph.
+    pub(crate) fn plan(&self) -> Result<Plan, Error> {
+        let invalid = |msg: String| Err(Error::InvalidFlow(format!("{}: {msg}", self.name)));
+        if self.max_parallel == 0 {
+            return invalid("max_parallel must be at least 1".into());
+        }
+        let mut index = HashMap::with_capacity(self.tasks.len());
+        for (i, task) in self.tasks.iter().enumerate() {
+            if index.insert(task.name.as_str(), i).is_some() {
+                return invalid(format!("duplicate task `{}`", task.name));
+            }
+        }
+        let mut deps = vec![Vec::new(); self.tasks.len()];
+        let mut dependents = vec![Vec::new(); self.tasks.len()];
+        for (i, task) in self.tasks.iter().enumerate() {
+            for dep in &task.after {
+                let Some(&d) = index.get(dep.as_str()) else {
+                    return invalid(format!("task `{}` depends on unknown `{dep}`", task.name));
+                };
+                if !deps[i].contains(&d) {
+                    deps[i].push(d);
+                    dependents[d].push(i);
+                }
+            }
+        }
+        // Kahn's algorithm: if not every task can be ordered, there is a cycle.
+        let mut indegree: Vec<usize> = deps.iter().map(Vec::len).collect();
+        let mut queue: VecDeque<usize> =
+            (0..indegree.len()).filter(|&i| indegree[i] == 0).collect();
+        let mut order = Vec::with_capacity(self.tasks.len());
+        while let Some(i) = queue.pop_front() {
+            order.push(i);
+            for &j in &dependents[i] {
+                indegree[j] -= 1;
+                if indegree[j] == 0 {
+                    queue.push_back(j);
+                }
+            }
+        }
+        if order.len() != self.tasks.len() {
+            let stuck: Vec<_> = (0..indegree.len())
+                .filter(|&i| indegree[i] > 0)
+                .map(|i| self.tasks[i].name.as_str())
+                .collect();
+            return invalid(format!("dependency cycle among {}", stuck.join(", ")));
+        }
+        let index = index
+            .into_iter()
+            .map(|(name, i)| (name.to_owned(), i))
+            .collect();
+        Ok(Plan {
+            order,
+            deps,
+            dependents,
+            index,
+        })
+    }
+}
+
+/// Validated graph, by task position in `Flow::tasks`.
+pub(crate) struct Plan {
+    /// Topological order: every task after its dependencies.
+    pub order: Vec<usize>,
+    pub deps: Vec<Vec<usize>>,
+    pub dependents: Vec<Vec<usize>>,
+    pub index: HashMap<String, usize>,
+}
+
+impl Plan {
+    /// Every task reachable from `start` through dependents, excluding `start`.
+    pub fn downstream(&self, start: usize) -> Vec<usize> {
+        let mut seen = vec![false; self.deps.len()];
+        let mut stack = self.dependents[start].clone();
+        let mut out = Vec::new();
+        while let Some(i) = stack.pop() {
+            if !std::mem::replace(&mut seen[i], true) {
+                out.push(i);
+                stack.extend(&self.dependents[i]);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noop(name: &str) -> Task {
+        Task::new(name, |_| async { Ok(Value::Null) })
+    }
+
+    #[test]
+    fn rejects_unknown_dependency() {
+        let flow = Flow::new("f").task(noop("a").after(["missing"]));
+        assert!(
+            matches!(flow.plan(), Err(Error::InvalidFlow(m)) if m.contains("unknown `missing`"))
+        );
+    }
+
+    #[test]
+    fn rejects_duplicates_and_cycles() {
+        let dup = Flow::new("f").task(noop("a")).task(noop("a"));
+        assert!(dup.plan().is_err());
+        let cycle = Flow::new("f")
+            .task(noop("a").after(["c"]))
+            .task(noop("b").after(["a"]))
+            .task(noop("c").after(["b"]))
+            .task(noop("free"));
+        let Err(Error::InvalidFlow(msg)) = cycle.plan() else {
+            panic!("cycle accepted")
+        };
+        assert!(msg.contains("a, b, c") && !msg.contains("free"), "{msg}");
+    }
+
+    #[test]
+    fn downstream_is_transitive() {
+        let flow = Flow::new("f")
+            .task(noop("a"))
+            .task(noop("b").after(["a"]))
+            .task(noop("c").after(["b"]))
+            .task(noop("d"));
+        let plan = flow.plan().unwrap();
+        let mut down = plan.downstream(0);
+        down.sort();
+        assert_eq!(down, vec![1, 2]);
+    }
+}

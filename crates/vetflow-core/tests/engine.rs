@@ -1,0 +1,256 @@
+//! End-to-end behaviour of the engine against a real SQLite file.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use vetflow_core::{Control, Engine, Flow, RunState, Store, Task, TaskError, TaskState};
+
+/// A fresh store path in the system temp directory, removed on drop.
+struct TempStore(PathBuf);
+
+impl TempStore {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!("vetflow-test-{}.db", ulid::Ulid::generate())))
+    }
+}
+
+impl Drop for TempStore {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
+        }
+    }
+}
+
+fn engine(store: &TempStore) -> Engine {
+    Engine::new(&store.0).poll_interval(Duration::from_millis(10))
+}
+
+#[tokio::test]
+async fn runs_dependencies_in_order_and_passes_outputs() {
+    let store = TempStore::new();
+    let flow = Flow::new("f")
+        .task(Task::new("a", |_| async { Ok(json!(2)) }))
+        .task(Task::new("b", |_| async { Ok(json!(3)) }))
+        .task(
+            Task::new("mul", |ctx| async move {
+                let (a, b): (i64, i64) = (ctx.input("a")?, ctx.input("b")?);
+                Ok(json!(a * b))
+            })
+            .after(["a", "b"]),
+        );
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    assert_eq!(report.outputs["mul"], json!(6));
+}
+
+#[tokio::test]
+async fn respects_max_parallel() {
+    let store = TempStore::new();
+    let live = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let mut flow = Flow::new("f").max_parallel(2);
+    for i in 0..6 {
+        let (live, peak) = (live.clone(), peak.clone());
+        flow = flow.task(Task::new(format!("t{i}"), move |_| {
+            let (live, peak) = (live.clone(), peak.clone());
+            async move {
+                let now = live.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                live.fetch_sub(1, Ordering::SeqCst);
+                Ok(Value::Null)
+            }
+        }));
+    }
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    assert_eq!(peak.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn retries_then_fails_and_skips_dependants() {
+    let store = TempStore::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let flow = Flow::new("f")
+        .task(
+            Task::new("flaky", move |_| {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Err::<Value, _>(TaskError::msg("boom"))
+                }
+            })
+            .retries(2),
+        )
+        .task(Task::new("next", |_| async { Ok(Value::Null) }).after(["flaky"]))
+        .task(Task::new("last", |_| async { Ok(Value::Null) }).after(["next"]));
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(report.state, RunState::Failed);
+    assert_eq!(report.tasks["flaky"], TaskState::Failed);
+    assert_eq!(report.tasks["next"], TaskState::Skipped);
+    assert_eq!(report.tasks["last"], TaskState::Skipped);
+}
+
+#[tokio::test]
+async fn timeout_and_panic_fail_the_task() {
+    let store = TempStore::new();
+    let flow = Flow::new("f")
+        .task(
+            Task::new("slow", |_| async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok(Value::Null)
+            })
+            .timeout(Duration::from_millis(20)),
+        )
+        .task(Task::new("panics", |_| async { panic!("bug") }));
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.tasks["slow"], TaskState::Failed);
+    assert_eq!(report.tasks["panics"], TaskState::Failed);
+}
+
+#[tokio::test]
+async fn cache_skips_execution_on_second_run() {
+    let store = TempStore::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let flow = Flow::new("f").task(
+        Task::new("expensive", move |ctx| {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok(json!(ctx.params["n"].as_i64().unwrap_or(0) * 10))
+            }
+        })
+        .cache(true),
+    );
+    let e = engine(&store);
+    let first = e.run(&flow, json!({ "n": 4 })).await.unwrap();
+    let second = e.run(&flow, json!({ "n": 4 })).await.unwrap();
+    let other = e.run(&flow, json!({ "n": 5 })).await.unwrap();
+    assert_eq!(first.outputs["expensive"], json!(40));
+    assert_eq!(second.outputs["expensive"], json!(40));
+    assert_eq!(other.outputs["expensive"], json!(50));
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "same params must hit the cache"
+    );
+}
+
+#[tokio::test]
+async fn cancel_downstream_stops_a_running_task_and_its_branch() {
+    let store = TempStore::new();
+    let flow = Flow::new("f")
+        .task(Task::new("long", |_| async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok(Value::Null)
+        }))
+        .task(Task::new("after", |_| async { Ok(Value::Null) }).after(["long"]))
+        .task(Task::new("independent", |_| async { Ok(Value::Null) }));
+    let e = engine(&store);
+    let path = store.0.clone();
+    let canceller = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let s = Store::open(&path).unwrap();
+        let run = latest_run(&s);
+        s.request(&run, Control::CancelDownstream, Some("long"), "tester")
+            .unwrap();
+    });
+    let report = e.run(&flow, json!({})).await.unwrap();
+    canceller.await.unwrap();
+    assert_eq!(report.tasks["long"], TaskState::Cancelled);
+    assert_eq!(report.tasks["after"], TaskState::Cancelled);
+    assert_eq!(report.tasks["independent"], TaskState::Done);
+    assert_eq!(report.state, RunState::Cancelled);
+}
+
+#[tokio::test]
+async fn pause_holds_new_tasks_until_resume() {
+    let store = TempStore::new();
+    let flow = Flow::new("f")
+        .task(Task::new("first", |_| async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            Ok(Value::Null)
+        }))
+        .task(Task::new("second", |_| async { Ok(Value::Null) }).after(["first"]));
+    let path = store.0.clone();
+    let operator = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let s = Store::open(&path).unwrap();
+        let run = latest_run(&s);
+        s.request(&run, Control::Pause, None, "tester").unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // `first` finished during the pause; `second` must not have started.
+        let states = s.task_states(&run).unwrap();
+        assert!(states.iter().all(|t| t.task != "second"), "{states:?}");
+        assert_eq!(s.run_state(&run).unwrap(), Some(RunState::Paused));
+        s.request(&run, Control::Resume, None, "tester").unwrap();
+    });
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    operator.await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+}
+
+#[tokio::test]
+async fn resume_continues_an_interrupted_run_without_repeating_done_tasks() {
+    let store = TempStore::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let build = |hang: bool| {
+        let counter = calls.clone();
+        Flow::new("f")
+            .task(Task::new("done-before-crash", move |_| {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(json!("kept"))
+                }
+            }))
+            .task(
+                Task::new("interrupted", move |ctx| async move {
+                    if hang {
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                    }
+                    let kept: String = ctx.input("done-before-crash")?;
+                    Ok(json!(format!("{kept}+resumed")))
+                })
+                .after(["done-before-crash"]),
+            )
+    };
+
+    // Simulate a crash: drop the run future while `interrupted` is running.
+    let e = engine(&store);
+    let crashing = build(true);
+    let crashed =
+        tokio::time::timeout(Duration::from_millis(200), e.run(&crashing, json!({}))).await;
+    assert!(crashed.is_err(), "the run should still be in progress");
+
+    let s = Store::open(&store.0).unwrap();
+    let run = latest_run(&s);
+    let report = e.resume(&build(false), &run).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    assert_eq!(report.outputs["interrupted"], json!("kept+resumed"));
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "done tasks must not run again"
+    );
+
+    let snap = s.task_states(&run).unwrap();
+    let interrupted = snap.iter().find(|t| t.task == "interrupted").unwrap();
+    assert_eq!(interrupted.attempt, 2, "resume starts a new attempt");
+    assert!(matches!(
+        e.resume(&build(false), &run).await,
+        Err(vetflow_core::Error::RunFinished(..))
+    ));
+}
+
+/// Most recent run id in a store (ULIDs sort by creation time).
+fn latest_run(store: &Store) -> String {
+    store.runs(1).unwrap().remove(0).id
+}
