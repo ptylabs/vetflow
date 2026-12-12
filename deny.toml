@@ -1,0 +1,33 @@
+# Supply chain checks run by `cargo deny check` in CI. See docs/security.md.
+
+[advisories]
+# Known vulnerabilities fail the check by default. Yanked versions do too.
+yanked = "deny"
+
+[licenses]
+# Licences compatible with shipping vetflow under MIT. A crate offered under
+# several licences passes when any one of them is on this list.
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[bans]
+# Two versions of the same crate are often unavoidable in the dependencies of
+# our dependencies, so they are reported without failing the check.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+# Only crates.io. A git or private registry dependency fails the check.
+unknown-registry = "deny"
+unknown-git = "deny"
