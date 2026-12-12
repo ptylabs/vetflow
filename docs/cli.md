@@ -78,7 +78,7 @@ vetflow peer list | remove <name>
 | `cancel <task>` | The running attempt is stopped; the task becomes `cancelled`, and tasks that need it become `skipped`. |
 | `cancel --downstream` | The task and every task that depends on it become `cancelled`. |
 | `cancel <run>` | Every unfinished task becomes `cancelled`. |
-| `retry` | A `failed` or `cancelled` task, and its `skipped` dependants, return to `pending` in the same run. |
+| `retry` | A `failed` or `cancelled` task, and its `skipped` dependants, return to `pending` in the same run. Attempts continue from the last number. A finished run reopens as `running`, and the daemon (or `Engine::resume`) continues it. |
 
 Stopping a task: `process` runners get SIGTERM and, after a grace period,
 SIGKILL. `inline` tasks are cancelled cooperatively at their next `await` or

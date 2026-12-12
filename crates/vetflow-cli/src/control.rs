@@ -1,26 +1,38 @@
 //! Control commands: they write a request to the store, and the process
 //! running the run applies it at its next scheduling step.
 
-use vetflow_core::{Control, Store};
+use vetflow_core::{Control, Store, TaskState};
 
 use crate::Result;
 
 /// Validates the target and queues `action` for it. `task` must exist in the
-/// run; the run must not have finished.
+/// run. Only a retry may target a run that has finished, and only a failed or
+/// cancelled task can be retried.
 pub fn request(
-    store: &Store,
+    store: &mut Store,
     run: &str,
     task: Option<&str>,
     action: Control,
     json: bool,
 ) -> Result {
     let run_id = store.resolve_run(run)?;
-    if let Some(state) = store.run_state(&run_id)?.filter(|s| s.is_terminal()) {
-        return Err(format!("run {run_id} already finished as {state}").into());
+    if action != Control::Retry {
+        if let Some(state) = store.run_state(&run_id)?.filter(|s| s.is_terminal()) {
+            return Err(format!("run {run_id} already finished as {state}").into());
+        }
     }
     if let Some(name) = task {
-        if !store.task_states(&run_id)?.iter().any(|t| t.task == name) {
+        let states = store.task_states(&run_id)?;
+        let Some(current) = states.iter().find(|t| t.task == name) else {
             return Err(format!("run {run_id} has no task `{name}`").into());
+        };
+        let retryable = matches!(current.state, TaskState::Failed | TaskState::Cancelled);
+        if action == Control::Retry && !retryable {
+            return Err(format!(
+                "{run_id}/{name} is {}, only failed or cancelled tasks can be retried",
+                current.state
+            )
+            .into());
         }
     }
     store.request(&run_id, action, task, &actor())?;

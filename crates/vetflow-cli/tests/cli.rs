@@ -5,7 +5,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use vetflow_core::{Engine, Flow, RunState, Store, Task, TaskError, TaskState};
+use vetflow_core::{
+    CancellationToken, Daemon, Engine, Flow, RunState, Store, Task, TaskError, TaskState,
+};
 
 struct TempStore(PathBuf);
 
@@ -188,4 +190,63 @@ async fn controls_a_running_run() {
 
     let (ok, _, stderr) = vetflow(&store.0, &["cancel", &run]);
     assert!(!ok && stderr.contains("already finished"), "{stderr}");
+}
+
+#[tokio::test]
+async fn retries_a_failed_task_and_the_daemon_finishes_the_run() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-retry-{}.db", std::process::id())),
+    );
+    let flow = || {
+        Flow::new("retry")
+            .task(Task::new("flaky", |ctx| async move {
+                if ctx.attempt == 1 {
+                    return Err(TaskError::msg("first try fails"));
+                }
+                Ok(json!(ctx.attempt))
+            }))
+            .task(Task::new("after", |_| async { Ok(Value::Null) }).after(["flaky"]))
+            .task(Task::new("ok", |_| async { Ok(Value::Null) }))
+    };
+    let engine = Engine::new(&store.0).poll_interval(Duration::from_millis(10));
+    let run = engine.run(&flow(), json!({})).await.unwrap();
+    assert_eq!(run.state, RunState::Failed);
+    let target = format!("{}/flaky", &run.run_id[..20]);
+
+    let (ok, _, stderr) = vetflow(&store.0, &["retry", &format!("{}/ok", run.run_id)]);
+    assert!(
+        !ok && stderr.contains("only failed or cancelled"),
+        "{stderr}"
+    );
+
+    let shutdown = CancellationToken::new();
+    let daemon = tokio::spawn(
+        Daemon::new(engine)
+            .tick(Duration::from_millis(20))
+            .flow(flow(), [])
+            .run(shutdown.clone()),
+    );
+    let (ok, stdout, stderr) = vetflow(&store.0, &["retry", &target]);
+    assert!(ok && stdout.contains("requested retry"), "{stderr}");
+    wait_for(&store.0, "the daemon to finish the run", |s, r| {
+        s.run_state(r).unwrap() == Some(RunState::Succeeded)
+    })
+    .await;
+    shutdown.cancel();
+    daemon.await.unwrap().unwrap();
+
+    let s = Store::open(&store.0).unwrap();
+    assert_eq!(task_state(&s, &run.run_id, "after"), Some(TaskState::Done));
+    let history = s.history(&run.run_id).unwrap();
+    let retried = history
+        .iter()
+        .find(|e| e.reason.as_deref() == Some("retried"))
+        .expect("the retry is in the history");
+    assert_eq!(retried.task.as_deref(), Some("flaky"));
+    assert_eq!(retried.actor, "user:tester");
+    let flaky = history
+        .iter()
+        .rfind(|e| e.task.as_deref() == Some("flaky"))
+        .unwrap();
+    assert_eq!((flaky.state.as_str(), flaky.attempt), ("done", 2));
 }
