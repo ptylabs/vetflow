@@ -18,6 +18,7 @@ all = { level = "warn", priority = -1 }
 [workspace.dependencies]
 blake3 = "1.8.9"
 clap = { version = "4.6.10", features = ["derive", "env"] }
+croner = { version = "5.0.2", default-features = false, features = ["std", "jiff"] }
 jiff = "1.1.1"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }

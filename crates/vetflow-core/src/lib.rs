@@ -20,11 +20,13 @@
 
 mod engine;
 mod flow;
+mod schedule;
 mod state;
 mod store;
 
 pub use engine::{Engine, RunReport};
 pub use flow::{Flow, Task, TaskCtx, TaskError};
+pub use schedule::Schedule;
 pub use state::{RunState, TaskState};
 pub use store::{Control, HistoryEntry, RunSummary, Store, TaskSnapshot};
 
@@ -34,6 +36,8 @@ pub use store::{Control, HistoryEntry, RunSummary, Store, TaskSnapshot};
 pub enum Error {
     #[error("invalid flow {0}")]
     InvalidFlow(String),
+    #[error("invalid schedule {0}")]
+    InvalidSchedule(String),
     #[error("run {0} not found")]
     RunNotFound(String),
     #[error("run prefix {0} matches several runs")]
