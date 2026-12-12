@@ -16,6 +16,7 @@ jobs:
   # Rust and Python jobs switch on by themselves once their manifests exist.
   detect:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       rust: ${{ steps.manifests.outputs.rust }}
       python: ${{ steps.manifests.outputs.python }}
@@ -28,6 +29,7 @@ jobs:
 
   docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: DavidAnson/markdownlint-cli2-action@v25
@@ -39,6 +41,7 @@ jobs:
     needs: detect
     if: needs.detect.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
@@ -51,6 +54,7 @@ jobs:
     needs: detect
     if: needs.detect.outputs.python == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
