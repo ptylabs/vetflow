@@ -167,7 +167,9 @@ Control plane on top of it:
 
 ### 9. Supply chain
 
-- `cargo-deny` and `cargo-audit` in CI: advisories, licences, sources.
+- `cargo-deny` runs on every pull request. It fails on a known RustSec
+  advisory, a licence outside the allowed list in `deny.toml`, or a crate
+  that does not come from crates.io.
 - Releases built in CI with provenance attestations, published to PyPI and
   crates.io through trusted publishing (no long-lived tokens), with an SBOM.
 
