@@ -16,10 +16,10 @@ pub fn request(
     json: bool,
 ) -> Result {
     let run_id = store.resolve_run(run)?;
-    if action != Control::Retry {
-        if let Some(state) = store.run_state(&run_id)?.filter(|s| s.is_terminal()) {
-            return Err(format!("run {run_id} already finished as {state}").into());
-        }
+    if action != Control::Retry
+        && let Some(state) = store.run_state(&run_id)?.filter(|s| s.is_terminal())
+    {
+        return Err(format!("run {run_id} already finished as {state}").into());
     }
     if let Some(name) = task {
         let states = store.task_states(&run_id)?;

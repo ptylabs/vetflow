@@ -568,20 +568,20 @@ impl<'f> Exec<'f> {
                     .to_hex()
                     .to_string()
             });
-            if let Some(key) = &cache_key {
-                if let Some(hash) = self.store.cache_get(key)? {
-                    self.outputs[i] = Some(self.store.get_blob(&hash)?);
-                    self.slots[i] = Slot::Finished(TaskState::Done);
-                    self.record_task(
-                        i,
-                        next_attempt - 1,
-                        TaskState::Done,
-                        Some("cache hit"),
-                        SCHEDULER,
-                        Some(&hash),
-                    )?;
-                    continue;
-                }
+            if let Some(key) = &cache_key
+                && let Some(hash) = self.store.cache_get(key)?
+            {
+                self.outputs[i] = Some(self.store.get_blob(&hash)?);
+                self.slots[i] = Slot::Finished(TaskState::Done);
+                self.record_task(
+                    i,
+                    next_attempt - 1,
+                    TaskState::Done,
+                    Some("cache hit"),
+                    SCHEDULER,
+                    Some(&hash),
+                )?;
+                continue;
             }
 
             let cancel = CancellationToken::new();
