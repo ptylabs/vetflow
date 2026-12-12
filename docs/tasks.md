@@ -16,13 +16,24 @@ def clean(rows: list[Row]) -> list[Row]:
     return [r for r in rows if r.valid]
 ```
 
-In Rust, the same task is a function registered on a flow:
+In Rust, a task is a named async closure registered on a flow. It reads the
+outputs of its dependencies from the context and returns a JSON value:
 
 ```rust
 let flow = Flow::new("etl")
-    .task("clean", clean)
-    .after("extract");
+    .task(Task::new("extract", |_| async { Ok(json!([4, 8, 15])) }))
+    .task(
+        Task::new("clean", |ctx| async move {
+            let rows: Vec<i64> = ctx.input("extract")?;
+            Ok(json!(rows.into_iter().filter(|r| *r > 5).collect::<Vec<_>>()))
+        })
+        .after(["extract"]),
+    );
 ```
+
+A task body must not block. Heavy synchronous work belongs on a blocking
+thread, and a helper for it is planned in
+[#34](https://github.com/ptylabs/vetflow/issues/34).
 
 ## Options
 
