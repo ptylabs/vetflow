@@ -12,7 +12,7 @@ use crate::{Error, RunState, TaskState};
 
 const SCHEMA: &str = include_str!("schema.sql");
 
-/// A pause, resume or cancel request for a run, written by any process (CLI,
+/// A pause, resume, cancel or retry request for a run, written by any process (CLI,
 /// daemon) and applied by the process that executes the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
@@ -25,6 +25,9 @@ pub enum Control {
     Cancel,
     /// Cancel a task and every task that depends on it.
     CancelDownstream,
+    /// Run a failed or cancelled task again, with the tasks skipped because
+    /// of it.
+    Retry,
 }
 
 impl Control {
@@ -35,6 +38,7 @@ impl Control {
             Self::Resume => "resume",
             Self::Cancel => "cancel",
             Self::CancelDownstream => "cancel_downstream",
+            Self::Retry => "retry",
         }
     }
 }
@@ -48,6 +52,7 @@ impl FromStr for Control {
             "resume" => Self::Resume,
             "cancel" => Self::Cancel,
             "cancel_downstream" => Self::CancelDownstream,
+            "retry" => Self::Retry,
             other => return Err(format!("unknown control: {other}")),
         })
     }
@@ -430,31 +435,47 @@ impl Store {
 
     /// Current state of the run, `None` before its first transition.
     pub fn run_state(&self, run_id: &str) -> Result<Option<RunState>, Error> {
-        let state: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT state FROM transitions WHERE run_id = ?1 AND task IS NULL
-                 ORDER BY seq DESC LIMIT 1",
-                [run_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        state.map(|s| parse(&s)).transpose()
+        run_state(&self.conn, run_id)
     }
 
     /// Queues a control request for the process executing `run_id`.
+    ///
+    /// A retry of a finished run also reopens it, so that a daemon (or
+    /// [`crate::Engine::resume`]) picks it up and applies the request.
     pub fn request(
-        &self,
+        &mut self,
         run_id: &str,
         action: Control,
         task: Option<&str>,
         actor: &str,
     ) -> Result<(), Error> {
         self.run_info(run_id)?;
-        self.conn.execute(
+        // Immediate, so two retries of the same finished run cannot both
+        // see it finished and reopen it twice.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
             "INSERT INTO controls (run_id, action, task, actor, requested_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![run_id, action.as_str(), task, actor, now_ms()],
         )?;
+        if action == Control::Retry && run_state(&tx, run_id)?.is_some_and(RunState::is_terminal) {
+            tx.execute("INSERT INTO active_runs (run_id) VALUES (?1)", [run_id])?;
+            let actor = format!("user:{actor}");
+            insert_transition(
+                &tx,
+                &Transition {
+                    run_id,
+                    task: None,
+                    attempt: 0,
+                    state: RunState::Running.as_str(),
+                    reason: Some("reopened to retry a task"),
+                    actor: &actor,
+                    output: None,
+                },
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -519,6 +540,18 @@ fn insert_run(
         },
     )?;
     Ok(id)
+}
+
+fn run_state(conn: &Connection, run_id: &str) -> Result<Option<RunState>, Error> {
+    let state: Option<String> = conn
+        .query_row(
+            "SELECT state FROM transitions WHERE run_id = ?1 AND task IS NULL
+             ORDER BY seq DESC LIMIT 1",
+            [run_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    state.map(|s| parse(&s)).transpose()
 }
 
 fn insert_transition(conn: &Connection, t: &Transition<'_>) -> Result<(), Error> {

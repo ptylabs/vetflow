@@ -142,7 +142,7 @@ async fn cancel_downstream_stops_a_running_task_and_its_branch() {
     let path = store.0.clone();
     let canceller = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let s = Store::open(&path).unwrap();
+        let mut s = Store::open(&path).unwrap();
         let run = latest_run(&s);
         s.request(&run, Control::CancelDownstream, Some("long"), "tester")
             .unwrap();
@@ -167,7 +167,7 @@ async fn pause_holds_new_tasks_until_resume() {
     let path = store.0.clone();
     let operator = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let s = Store::open(&path).unwrap();
+        let mut s = Store::open(&path).unwrap();
         let run = latest_run(&s);
         s.request(&run, Control::Pause, None, "tester").unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
