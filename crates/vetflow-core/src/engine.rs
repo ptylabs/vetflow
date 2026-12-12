@@ -405,6 +405,13 @@ impl<'f> Exec<'f> {
                         }
                     }
                 }
+                (Control::Retry, true) => {
+                    let Some(i) = target else { continue };
+                    self.retry_task(i, &actor)?;
+                }
+                // Limit: a retry needs a task; the CLI does not write one
+                // without it.
+                (Control::Retry, false) => {}
             }
         }
         Ok(())
@@ -443,6 +450,53 @@ impl<'f> Exec<'f> {
                 cancel.cancel();
             }
             Slot::Finished(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Puts a failed or cancelled task back to pending, together with every
+    /// task that was skipped because of it. Attempts continue from the last
+    /// number. Anything else is left alone, and so is a run being cancelled.
+    fn retry_task(&mut self, i: usize, actor: &str) -> Result<(), Error> {
+        let retryable = matches!(
+            self.slots[i],
+            Slot::Finished(TaskState::Failed | TaskState::Cancelled)
+        );
+        if !retryable || self.run_cancelled {
+            return Ok(());
+        }
+        let last_attempts: HashMap<String, u32> = self
+            .store
+            .task_states(&self.run_id)?
+            .into_iter()
+            .map(|t| (t.task, t.attempt))
+            .collect();
+        let last_attempt = |task: usize| {
+            let name = &self.flow.tasks[task].name;
+            last_attempts.get(name).copied().unwrap_or(0)
+        };
+
+        let mut reopened = vec![(i, last_attempt(i), "retried".to_string())];
+        let reason = format!("retry of `{}`", self.flow.tasks[i].name);
+        for d in self.plan.downstream(i) {
+            if matches!(self.slots[d], Slot::Finished(TaskState::Skipped)) {
+                reopened.push((d, last_attempt(d), reason.clone()));
+            }
+        }
+        for (task, attempt, reason) in reopened {
+            self.slots[task] = Slot::Pending {
+                next_attempt: attempt + 1,
+                failures: 0,
+                not_before: None,
+            };
+            self.record_task(
+                task,
+                attempt,
+                TaskState::Pending,
+                Some(&reason),
+                actor,
+                None,
+            )?;
         }
         Ok(())
     }
