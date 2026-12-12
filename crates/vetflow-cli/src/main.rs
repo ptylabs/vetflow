@@ -65,6 +65,12 @@ enum Command {
         #[arg(long)]
         downstream: bool,
     },
+    /// Run a failed or cancelled task again, with the tasks skipped because
+    /// of it. A finished run reopens and the daemon continues it.
+    Retry {
+        /// `<run>/<task>`; the run may be a unique prefix.
+        target: String,
+    },
 }
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -81,7 +87,7 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: &Cli) -> Result {
-    let store = open(&cli.store)?;
+    let mut store = open(&cli.store)?;
     match &cli.command {
         Command::Runs { flow, limit } => runs(&store, flow.as_deref(), *limit, cli.json),
         Command::Show { run } => show(&store, run, cli.json),
@@ -92,9 +98,11 @@ fn run(cli: &Cli) -> Result {
             } else {
                 Control::Pause
             };
-            control::request(&store, run, None, action, cli.json)
+            control::request(&mut store, run, None, action, cli.json)
         }
-        Command::Resume { run } => control::request(&store, run, None, Control::Resume, cli.json),
+        Command::Resume { run } => {
+            control::request(&mut store, run, None, Control::Resume, cli.json)
+        }
         Command::Cancel { target, downstream } => {
             let (run, task) = match target.split_once('/') {
                 Some((run, task)) => (run, Some(task)),
@@ -106,7 +114,13 @@ fn run(cli: &Cli) -> Result {
             } else {
                 Control::Cancel
             };
-            control::request(&store, run, task, action, cli.json)
+            control::request(&mut store, run, task, action, cli.json)
+        }
+        Command::Retry { target } => {
+            let (run, task) = target
+                .split_once('/')
+                .ok_or("expected <run>/<task>, for example 01JF3K8Q/summarize")?;
+            control::request(&mut store, run, Some(task), Control::Retry, cli.json)
         }
     }
 }
