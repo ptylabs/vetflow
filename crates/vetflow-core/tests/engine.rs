@@ -243,3 +243,39 @@ async fn resume_continues_an_interrupted_run_without_repeating_done_tasks() {
 fn latest_run(store: &Store) -> String {
     store.runs(1, None).unwrap().remove(0).id
 }
+
+#[tokio::test]
+async fn a_run_in_progress_cannot_be_executed_twice() {
+    let store = TempStore::new();
+    let e = engine(&store);
+    let flow = Flow::new("f").task(Task::new("slow", |_| async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        Ok(Value::Null)
+    }));
+    let intruder = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let run = latest_run(&Store::open(&store.0).unwrap());
+        e.resume(&flow, &run).await
+    };
+    let (report, second) = tokio::join!(e.run(&flow, json!({})), intruder);
+    assert!(matches!(second, Err(vetflow_core::Error::RunBusy(_))));
+    assert_eq!(report.unwrap().state, RunState::Succeeded);
+}
+
+#[tokio::test]
+async fn the_lease_is_renewed_while_a_long_task_runs() {
+    let store = TempStore::new();
+    let e = engine(&store).lease(Duration::from_millis(150));
+    let flow = Flow::new("f").task(Task::new("long", |_| async {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        Ok(Value::Null)
+    }));
+    let intruder = async {
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        let run = latest_run(&Store::open(&store.0).unwrap());
+        e.resume(&flow, &run).await
+    };
+    let (report, second) = tokio::join!(e.run(&flow, json!({})), intruder);
+    assert!(matches!(second, Err(vetflow_core::Error::RunBusy(_))));
+    assert_eq!(report.unwrap().state, RunState::Succeeded);
+}

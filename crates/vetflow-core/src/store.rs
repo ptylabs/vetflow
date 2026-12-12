@@ -126,13 +126,68 @@ impl Store {
         Ok(Self { conn })
     }
 
-    pub(crate) fn create_run(&self, flow: &str, params: &Value) -> Result<String, Error> {
-        let id = ulid::Ulid::generate().to_string();
-        self.conn.execute(
-            "INSERT INTO runs (id, flow, params, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![id, flow, params.to_string(), now_ms()],
-        )?;
+    /// Creates a run that nobody executes yet.
+    pub(crate) fn create_run(&mut self, flow: &str, params: &Value) -> Result<String, Error> {
+        let tx = self.conn.transaction()?;
+        let id = insert_run(&tx, flow, params)?;
+        tx.commit()?;
         Ok(id)
+    }
+
+    /// Takes a free run for `owner` until `ttl` from now. False when another
+    /// owner holds it or when the run has finished.
+    pub(crate) fn claim_run(
+        &self,
+        run_id: &str,
+        owner: &str,
+        ttl: Duration,
+    ) -> Result<bool, Error> {
+        let now = now_ms();
+        let taken = self.conn.execute(
+            "UPDATE active_runs SET owner = ?2, lease_until = ?3
+             WHERE run_id = ?1 AND lease_until <= ?4",
+            params![run_id, owner, now.saturating_add(millis(ttl)), now],
+        )?;
+        Ok(taken == 1)
+    }
+
+    /// Extends the lease `owner` holds. False when another owner took the run.
+    pub(crate) fn renew_run(
+        &self,
+        run_id: &str,
+        owner: &str,
+        ttl: Duration,
+    ) -> Result<bool, Error> {
+        let renewed = self.conn.execute(
+            "UPDATE active_runs SET lease_until = ?3 WHERE run_id = ?1 AND owner = ?2",
+            params![run_id, owner, now_ms().saturating_add(millis(ttl))],
+        )?;
+        Ok(renewed == 1)
+    }
+
+    /// Gives a run back so that any process can continue it at once.
+    pub(crate) fn release_run(&self, run_id: &str, owner: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE active_runs SET owner = NULL, lease_until = 0 WHERE run_id = ?1 AND owner = ?2",
+            [run_id, owner],
+        )?;
+        Ok(())
+    }
+
+    /// Records the last transition of a run and forgets its lease, both or
+    /// neither. False when `owner` no longer holds the run.
+    pub(crate) fn finish_run(&mut self, last: &Transition<'_>, owner: &str) -> Result<bool, Error> {
+        let tx = self.conn.transaction()?;
+        let closed = tx.execute(
+            "DELETE FROM active_runs WHERE run_id = ?1 AND owner = ?2",
+            [last.run_id, owner],
+        )?;
+        if closed == 0 {
+            return Ok(false);
+        }
+        insert_transition(&tx, last)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Flow name and parameters of a run.
@@ -220,21 +275,7 @@ impl Store {
     }
 
     pub(crate) fn record(&self, t: &Transition<'_>) -> Result<(), Error> {
-        self.conn.execute(
-            "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, output, at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                t.run_id,
-                t.task,
-                t.attempt,
-                t.state,
-                t.reason,
-                t.actor,
-                t.output,
-                now_ms()
-            ],
-        )?;
-        Ok(())
+        insert_transition(&self.conn, t)
     }
 
     /// Stores a value once, under the BLAKE3 hash of its JSON encoding.
@@ -369,14 +410,102 @@ impl Store {
     }
 }
 
+fn insert_run(conn: &Connection, flow: &str, params: &Value) -> Result<String, Error> {
+    let id = ulid::Ulid::generate().to_string();
+    conn.execute(
+        "INSERT INTO runs (id, flow, params, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![id, flow, params.to_string(), now_ms()],
+    )?;
+    conn.execute("INSERT INTO active_runs (run_id) VALUES (?1)", [&id])?;
+    Ok(id)
+}
+
+fn insert_transition(conn: &Connection, t: &Transition<'_>) -> Result<(), Error> {
+    conn.execute(
+        "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, output, at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            t.run_id,
+            t.task,
+            t.attempt,
+            t.state,
+            t.reason,
+            t.actor,
+            t.output,
+            now_ms()
+        ],
+    )?;
+    Ok(())
+}
+
 fn parse<T: FromStr<Err = String>>(s: &str) -> Result<T, Error> {
     s.parse().map_err(Error::Corrupt)
 }
 
-fn now_ms() -> i64 {
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    i64::try_from(ms).unwrap_or(i64::MAX)
+pub(crate) fn now_ms() -> i64 {
+    millis(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default(),
+    )
+}
+
+pub(crate) fn millis(d: Duration) -> i64 {
+    i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TTL: Duration = Duration::from_secs(60);
+
+    fn store_with_run() -> (Store, String) {
+        let mut store = Store::open(":memory:").unwrap();
+        let run = store.create_run("f", &Value::Null).unwrap();
+        (store, run)
+    }
+
+    #[test]
+    fn a_run_has_one_owner_at_a_time() {
+        let (store, run) = store_with_run();
+        assert!(store.claim_run(&run, "a", TTL).unwrap());
+        assert!(!store.claim_run(&run, "b", TTL).unwrap());
+        store.release_run(&run, "b").unwrap();
+        assert!(
+            !store.claim_run(&run, "b", TTL).unwrap(),
+            "only the owner releases"
+        );
+        store.release_run(&run, "a").unwrap();
+        assert!(store.claim_run(&run, "b", TTL).unwrap());
+    }
+
+    #[test]
+    fn an_expired_lease_can_be_taken_and_the_old_owner_notices() {
+        let (store, run) = store_with_run();
+        assert!(store.claim_run(&run, "a", Duration::ZERO).unwrap());
+        assert!(store.claim_run(&run, "b", TTL).unwrap());
+        assert!(!store.renew_run(&run, "a", TTL).unwrap());
+        assert!(store.renew_run(&run, "b", TTL).unwrap());
+    }
+
+    #[test]
+    fn only_the_owner_finishes_a_run_and_it_cannot_be_claimed_again() {
+        let (mut store, run) = store_with_run();
+        let last = Transition {
+            run_id: &run,
+            task: None,
+            attempt: 0,
+            state: "succeeded",
+            reason: None,
+            actor: "scheduler",
+            output: None,
+        };
+        assert!(store.claim_run(&run, "a", TTL).unwrap());
+        assert!(!store.finish_run(&last, "b").unwrap());
+        assert_eq!(store.run_state(&run).unwrap(), None);
+        assert!(store.finish_run(&last, "a").unwrap());
+        assert_eq!(store.run_state(&run).unwrap(), Some(RunState::Succeeded));
+        assert!(!store.claim_run(&run, "b", TTL).unwrap());
+    }
 }

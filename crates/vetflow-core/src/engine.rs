@@ -12,7 +12,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::flow::{Plan, TaskCtx};
-use crate::store::{Control, ControlRequest, Transition};
+use crate::store::{Control, ControlRequest, Transition, millis, now_ms};
 use crate::{Error, Flow, RunState, Store, TaskState};
 
 const SCHEDULER: &str = "scheduler";
@@ -22,6 +22,7 @@ const POLICY: &str = "policy";
 pub struct Engine {
     store_path: PathBuf,
     poll: Duration,
+    lease: Duration,
 }
 
 /// Result of a finished run.
@@ -39,6 +40,7 @@ impl Engine {
         Self {
             store_path: store_path.into(),
             poll: Duration::from_millis(250),
+            lease: Duration::from_secs(30),
         }
     }
 
@@ -50,12 +52,50 @@ impl Engine {
         self
     }
 
+    /// How long a run stays reserved for this process after its last sign of
+    /// life. If the process dies, another one can resume the run once this
+    /// time has passed. It is renewed while the run executes.
+    /// Limit: a task that blocks the runtime for longer than this also stops
+    /// the renewal, and the run can then be taken over.
+    pub fn lease(mut self, lease: Duration) -> Self {
+        self.lease = lease;
+        self
+    }
+
+    /// Takes the run for this execution, or fails if another process has it.
+    fn claim<'f>(
+        &self,
+        store: Store,
+        flow: &'f Flow,
+        plan: Plan,
+        run_id: &str,
+        params: Value,
+    ) -> Result<Exec<'f>, Error> {
+        let lease = Lease {
+            owner: ulid::Ulid::generate().to_string(),
+            ttl: self.lease,
+            renewed_at: now_ms(),
+        };
+        if !store.claim_run(run_id, &lease.owner, lease.ttl)? {
+            return Err(Error::RunBusy(run_id.into()));
+        }
+        Ok(Exec::new(
+            store,
+            flow,
+            plan,
+            run_id.into(),
+            params,
+            self.poll,
+            lease,
+        ))
+    }
+
     /// Starts a new run and drives it to a terminal state.
     pub async fn run(&self, flow: &Flow, params: Value) -> Result<RunReport, Error> {
         let plan = flow.plan()?;
-        let store = Store::open(&self.store_path)?;
+        let mut store = Store::open(&self.store_path)?;
         let run_id = store.create_run(&flow.name, &params)?;
-        let mut exec = Exec::new(store, flow, plan, run_id, params, self.poll);
+        let mut exec = self.claim(store, flow, plan, &run_id, params)?;
         exec.record_run(RunState::Running, None, SCHEDULER)?;
         // Every task appears in the history from the start, in topological
         // order, so readers see the whole plan before tasks are reached.
@@ -77,13 +117,13 @@ impl Engine {
                 "run {run_id} belongs to flow `{flow_name}`"
             )));
         }
-        let run_state = store.run_state(run_id)?;
-        if let Some(state) = run_state.filter(|s| s.is_terminal()) {
+        if let Some(state) = store.run_state(run_id)?.filter(|s| s.is_terminal()) {
             return Err(Error::RunFinished(run_id.into(), state));
         }
-        let snapshot = store.task_states(run_id)?;
-        let mut exec = Exec::new(store, flow, plan, run_id.into(), params, self.poll);
-        for snap in snapshot {
+        let mut exec = self.claim(store, flow, plan, run_id, params)?;
+        // Read only once the run is ours, so nobody can still be changing it.
+        let run_state = exec.store.run_state(run_id)?;
+        for snap in exec.store.task_states(run_id)? {
             let i = *exec.plan.index.get(&snap.task).ok_or_else(|| {
                 Error::InvalidFlow(format!(
                     "run {run_id} has task `{}`, not in the flow",
@@ -159,6 +199,15 @@ enum Outcome {
     Stopped,
 }
 
+/// Proof that this execution owns the run.
+struct Lease {
+    owner: String,
+    ttl: Duration,
+    /// Wall clock, because a monotonic one may stop while the machine sleeps
+    /// and other processes would see the lease expire.
+    renewed_at: i64,
+}
+
 struct Exec<'f> {
     store: Store,
     flow: &'f Flow,
@@ -172,6 +221,15 @@ struct Exec<'f> {
     running: JoinSet<Outcome>,
     ids: HashMap<Id, usize>,
     poll: Duration,
+    lease: Lease,
+}
+
+/// Covers errors and a dropped run future. The run becomes free at once
+/// instead of when the lease expires.
+impl Drop for Exec<'_> {
+    fn drop(&mut self) {
+        let _ = self.store.release_run(&self.run_id, &self.lease.owner);
+    }
 }
 
 impl<'f> Exec<'f> {
@@ -182,6 +240,7 @@ impl<'f> Exec<'f> {
         run_id: String,
         params: Value,
         poll: Duration,
+        lease: Lease,
     ) -> Self {
         let n = flow.tasks.len();
         Self {
@@ -203,7 +262,25 @@ impl<'f> Exec<'f> {
             running: JoinSet::new(),
             ids: HashMap::new(),
             poll,
+            lease,
         }
+    }
+
+    /// Renews the lease when a third of it has passed, and stops the
+    /// execution if another process took the run.
+    fn keep_lease(&mut self) -> Result<(), Error> {
+        let now = now_ms();
+        if now.saturating_sub(self.lease.renewed_at) < millis(self.lease.ttl / 3) {
+            return Ok(());
+        }
+        if !self
+            .store
+            .renew_run(&self.run_id, &self.lease.owner, self.lease.ttl)?
+        {
+            return Err(Error::LeaseLost(self.run_id.clone()));
+        }
+        self.lease.renewed_at = now;
+        Ok(())
     }
 
     async fn drive(&mut self) -> Result<RunReport, Error> {
@@ -217,11 +294,12 @@ impl<'f> Exec<'f> {
             if self.running.is_empty() && !pending {
                 break;
             }
-            let wait = self.next_wake();
+            let wait = self.next_wake().min(self.lease.ttl / 3);
             let joined = tokio::select! {
                 joined = self.running.join_next_with_id(), if !self.running.is_empty() => joined,
                 () = tokio::time::sleep(wait) => None,
             };
+            self.keep_lease()?;
             if let Some(joined) = joined {
                 self.finish(joined)?;
             }
@@ -561,7 +639,18 @@ impl<'f> Exec<'f> {
         } else {
             RunState::Succeeded
         };
-        self.record_run(state, None, SCHEDULER)?;
+        let last = Transition {
+            run_id: &self.run_id,
+            task: None,
+            attempt: 0,
+            state: state.as_str(),
+            reason: None,
+            actor: SCHEDULER,
+            output: None,
+        };
+        if !self.store.finish_run(&last, &self.lease.owner)? {
+            return Err(Error::LeaseLost(self.run_id.clone()));
+        }
         let names = self.flow.tasks.iter().map(|t| t.name.clone());
         Ok(RunReport {
             run_id: self.run_id.clone(),
