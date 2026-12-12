@@ -78,8 +78,27 @@ takes 30 seconds by default.
 vf.run(flow, store="runs.db")
 ```
 
-**Daemon.** One small binary runs the schedules of every registered flow and
-exposes status over a local API.
+**Daemon.** One long-lived process runs the schedules of every registered
+flow and exposes status over a local API. In Rust it is a library type, so the
+daemon is your own binary.
+
+```rust
+let nightly = Schedule::cron("0 3 * * *", "Europe/Madrid")?;
+Daemon::new(Engine::new("runs.db"))
+    .flow(report, [nightly])
+    .run(shutdown)
+    .await?;
+```
+
+The daemon also continues any unfinished run of its flows that nobody is
+executing, whether it was left by a crash, by a shutdown or by an embedded
+program that died. When it is asked to stop, running tasks get a grace period
+(ten seconds by default) and those still running afterwards start again in the
+next process. A schedule that came due while no daemon was running starts one
+run when the daemon starts, however many times it was missed. Runs of the same
+flow may overlap if one takes longer than the interval between them.
+
+The `vetflow serve` binary will load flows from a manifest:
 
 ```sh
 vetflow serve --store runs.db flows/

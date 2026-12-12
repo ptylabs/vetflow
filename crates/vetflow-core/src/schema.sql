@@ -54,3 +54,12 @@ CREATE TABLE IF NOT EXISTS active_runs (
     owner        TEXT,                      -- NULL while nobody executes it
     lease_until  INTEGER NOT NULL DEFAULT 0 -- unix ms, free once it has passed
 );
+
+-- When each schedule of a flow fires next. Starting a run and moving due_at
+-- forward happen in one transaction, so an occurrence starts one run at most.
+CREATE TABLE IF NOT EXISTS triggers (
+    flow    TEXT NOT NULL,
+    name    TEXT NOT NULL,                  -- the schedule and its parameters
+    due_at  INTEGER NOT NULL,               -- unix ms
+    PRIMARY KEY (flow, name)
+);
