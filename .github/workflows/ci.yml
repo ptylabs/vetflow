@@ -50,6 +50,17 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  # Known advisories, licences and sources of the Rust dependencies, set in
+  # deny.toml.
+  deny:
+    needs: detect
+    if: needs.detect.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
   python:
     needs: detect
     if: needs.detect.outputs.python == 'true'

@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/ptylabs/vetflow"
-rust-version = "1.85"
+rust-version = "1.89"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -20,7 +20,7 @@ blake3 = "1.8.9"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 croner = { version = "5.0.2", default-features = false, features = ["std", "jiff"] }
 jiff = "1.1.1"
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
@@ -29,4 +29,5 @@ tokio-util = "0.7.20"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 ulid = "3.0.0"
-vetflow-core = { path = "crates/vetflow-core" }
+# Same version as [workspace.package]. crates.io needs it to publish the CLI.
+vetflow-core = { path = "crates/vetflow-core", version = "0.1.0" }

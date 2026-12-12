@@ -114,12 +114,11 @@ fn reports_a_missing_store_without_creating_it() {
 async fn wait_for(path: &Path, what: &str, check: impl Fn(&Store, &str) -> bool) -> String {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Ok(store) = Store::open(path) {
-            if let Some(run) = store.runs(1, None).unwrap().pop() {
-                if check(&store, &run.id) {
-                    return run.id;
-                }
-            }
+        if let Ok(store) = Store::open(path)
+            && let Some(run) = store.runs(1, None).unwrap().pop()
+            && check(&store, &run.id)
+        {
+            return run.id;
         }
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         tokio::time::sleep(Duration::from_millis(20)).await;
