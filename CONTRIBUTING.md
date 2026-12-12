@@ -14,6 +14,30 @@ Thanks for helping. Bugs, ideas, docs and code are all welcome.
 - For anything bigger than a small fix, open an issue first so the approach
   can be agreed before you write the code.
 
+## Using AI tools
+
+You may use AI tools to help you write code, tests or docs, but you are the
+author of everything you submit and you answer for all of it. Vibe coding is
+strictly forbidden, and so is handing an issue to an agent and sending back
+whatever it produces without thinking it through. We would rather receive
+work done mostly by hand.
+
+Code that an AI helped write is welcome only when you have read every line,
+tested it, and understand it well enough to explain and defend it in review
+without asking the tool again. If you cannot do that, the pull request is not
+ready.
+
+Stay within what the issue asks. A pull request that comes back with fixes
+for problems nobody reported, extra features or rewrites of code the issue
+did not touch will be closed, however good it looks. If you find a real
+problem along the way, open a separate issue for it and show how to reproduce
+it.
+
+Mention in the pull request when an AI tool wrote a significant part of the
+change, so the reviewer knows where to look more carefully. Reports and
+comments follow the same rule. Do not post findings an agent claims to have
+made unless you have checked them yourself.
+
 ## Workflow
 
 1. Fork `ptylabs/vetflow` and clone your fork.
