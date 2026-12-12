@@ -279,3 +279,116 @@ async fn the_lease_is_renewed_while_a_long_task_runs() {
     assert!(matches!(second, Err(vetflow_core::Error::RunBusy(_))));
     assert_eq!(report.unwrap().state, RunState::Succeeded);
 }
+
+/// Fails on its first attempt and succeeds afterwards.
+fn fails_once(name: &str) -> Task {
+    Task::new(name, |ctx| async move {
+        if ctx.attempt == 1 {
+            return Err(TaskError::msg("first try fails"));
+        }
+        Ok(json!(ctx.attempt))
+    })
+}
+
+#[tokio::test]
+async fn retry_reopens_a_failed_run_and_runs_what_was_skipped() {
+    let store = TempStore::new();
+    let flow = Flow::new("f")
+        .task(fails_once("flaky"))
+        .task(Task::new("after", |_| async { Ok(json!("ran")) }).after(["flaky"]));
+    let e = engine(&store);
+    let first = e.run(&flow, json!({})).await.unwrap();
+    assert_eq!(first.state, RunState::Failed);
+    assert_eq!(first.tasks["after"], TaskState::Skipped);
+
+    let mut s = Store::open(&store.0).unwrap();
+    s.request(&first.run_id, Control::Retry, Some("flaky"), "tester")
+        .unwrap();
+    assert_eq!(s.run_state(&first.run_id).unwrap(), Some(RunState::Running));
+
+    let report = e.resume(&flow, &first.run_id).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    assert_eq!(
+        report.outputs["flaky"],
+        json!(2),
+        "attempts continue from 1"
+    );
+    assert_eq!(report.outputs["after"], json!("ran"));
+    let retried = s
+        .history(&first.run_id)
+        .unwrap()
+        .into_iter()
+        .find(|h| h.reason.as_deref() == Some("retried"))
+        .expect("the retry is in the history");
+    assert_eq!(retried.task.as_deref(), Some("flaky"));
+    assert_eq!(retried.actor, "user:tester");
+}
+
+#[tokio::test]
+async fn retry_applies_while_the_run_is_still_going() {
+    let store = TempStore::new();
+    // `slow` keeps the run open until the retry has been requested.
+    let requested = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::clone(&requested);
+    let flow = Flow::new("f")
+        .task(fails_once("flaky"))
+        .task(Task::new("slow", move |_| {
+            let release = Arc::clone(&release);
+            async move {
+                release.notified().await;
+                Ok(Value::Null)
+            }
+        }));
+    let path = store.0.clone();
+    let operator = tokio::spawn(async move {
+        let mut s = Store::open(&path).unwrap();
+        let run = loop {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let Some(run) = s.runs(1, None).unwrap().pop() else {
+                continue;
+            };
+            let states = s.task_states(&run.id).unwrap();
+            if states
+                .iter()
+                .any(|t| t.task == "flaky" && t.state == TaskState::Failed)
+            {
+                break run.id;
+            }
+        };
+        s.request(&run, Control::Retry, Some("flaky"), "tester")
+            .unwrap();
+        requested.notify_one();
+    });
+    let report = tokio::time::timeout(Duration::from_secs(5), engine(&store).run(&flow, json!({})))
+        .await
+        .expect("the run finishes");
+    operator.await.unwrap();
+    let report = report.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    assert_eq!(report.outputs["flaky"], json!(2));
+}
+
+#[tokio::test]
+async fn retry_leaves_a_task_that_did_not_fail_alone() {
+    let store = TempStore::new();
+    let flow = Flow::new("f").task(Task::new("ok", |_| async { Ok(json!(1)) }));
+    let e = engine(&store);
+    let first = e.run(&flow, json!({})).await.unwrap();
+    let mut s = Store::open(&store.0).unwrap();
+    s.request(&first.run_id, Control::Retry, Some("ok"), "tester")
+        .unwrap();
+    let report = e.resume(&flow, &first.run_id).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    let attempts: Vec<u32> = s
+        .history(&first.run_id)
+        .unwrap()
+        .iter()
+        .filter(|h| h.task.as_deref() == Some("ok"))
+        .map(|h| h.attempt)
+        .collect();
+    assert_eq!(
+        attempts,
+        vec![0, 1, 1],
+        "pending, running, done and nothing more"
+    );
+}
