@@ -251,10 +251,13 @@ struct Exec<'f> {
 }
 
 /// Covers errors and a dropped run future. The run becomes free at once
-/// instead of when the lease expires.
+/// instead of when the lease expires. If releasing fails the run still
+/// frees itself once the lease expires, so the error is only logged.
 impl Drop for Exec<'_> {
     fn drop(&mut self) {
-        let _ = self.store.release_run(&self.run_id, &self.lease.owner);
+        if let Err(err) = self.store.release_run(&self.run_id, &self.lease.owner) {
+            tracing::warn!(run = %self.run_id, error = %err, "could not release the run, it frees itself when the lease expires");
+        }
     }
 }
 
