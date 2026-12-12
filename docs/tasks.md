@@ -35,6 +35,10 @@ A task body must not block. Heavy synchronous work belongs on a blocking
 thread, and a helper for it is planned in
 [#34](https://github.com/ptylabs/vetflow/issues/34).
 
+A task that needs a key or a password declares it with `.secret(name,
+source)` and reads it with `ctx.secret(name)`. How secrets are kept out of
+the store and the logs is described in [Security](security.md#1-secrets).
+
 ## Options
 
 | Option | Meaning |

@@ -41,6 +41,25 @@ say so instead of implying isolation that does not exist.
 def summarize(docs: list[Doc], api_key: vf.Secret) -> Summary: ...
 ```
 
+The Rust core already has the `Secret` type with the environment and file
+providers. A task declares each secret with its source and, optionally, a
+version, and the value is read again for every attempt.
+
+```rust
+Task::new("summarize", |ctx| async move {
+    let key = ctx.secret("api_key")?;
+    call_model(key.expose()).await
+})
+.secret("api_key", SecretRef::env("OPENAI_API_KEY").version("2026-12"))
+```
+
+If a task puts a secret value in its error or its output, the value is
+replaced with `[redacted]` before anything is stored or passed to the next
+task. This only catches the value as it is. An encoded or partial copy, for
+example in base64, is not recognised, so task code should still avoid
+returning secrets at all. The OS keyring provider comes next, and `process`
+runners will receive secrets once the handshake exists.
+
 ### 2. Short-lived credentials
 
 - **Per-run keys and tokens.** Each run gets its own key pair, and each
