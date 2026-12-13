@@ -5,16 +5,48 @@ describes the module level: how a task is declared and what it can execute.
 
 ## Declaring a task
 
-In Python, a task is a decorated function. Type hints are the contract: inputs
-and outputs are validated and serialised from them.
+In Python, a task is a decorated function, and a flow is a list of them. A
+parameter named like another task of the flow receives that task's output and
+makes it a dependency. Any other parameter comes from the run parameters
+passed to `vf.run`, or keeps its default.
 
 ```python
 import vetflow as vf
 
+@dataclass
+class Row:
+    name: str
+    valid: bool
+
+@vf.task(cache=True)
+def extract(path: str) -> list[Row]:
+    return read_rows(path)
+
 @vf.task
-def clean(rows: list[Row]) -> list[Row]:
-    return [r for r in rows if r.valid]
+def clean(extract: list[Row]) -> list[Row]:
+    return [r for r in extract if r.valid]
+
+flow = vf.Flow("clean-rows", [extract, clean])
+report = vf.run(flow, store="runs.db", path="rows.csv")
 ```
+
+Values travel between tasks as JSON, and type hints are the contract. With
+pydantic, each input is checked against its hint and turned back into the
+declared type, so `clean` gets `Row` objects and not dictionaries. Each output
+is checked against the return hint before it is stored, and a mismatch fails
+the task with a `TypeError` that says where. Without hints, a task takes and
+returns plain JSON values.
+
+A missing run parameter or an unknown dependency is an error before the run
+starts. An exception inside a task fails that attempt with its type and
+message, for example `ValueError: bad row 7`, and retries apply. `vf.run`
+returns a report with the run id, the state of the run and of every task, and
+the outputs. `vf.resume(flow, run_id)` continues a run that stopped halfway,
+and Ctrl-C stops waiting and leaves the run ready to resume.
+
+Task functions are synchronous for now, and each one runs on its own thread
+while it holds the Python interpreter. Several tasks can wait on the network
+at the same time, but pure Python computation runs one task at a time.
 
 In Rust, a task is a named async closure registered on a flow. It reads the
 outputs of its dependencies from the context and returns a JSON value:
@@ -68,6 +100,11 @@ closure can take a clone of `ctx.cancel` and stop early when
 `hash(task code + input values + options + runner)`. If nothing changed, the
 stored output is returned without executing. Changing one task invalidates only
 that task and the ones downstream of it.
+
+In Python the task code is a hash of the function's source, so editing a task
+runs it again. The helpers it calls are not part of that hash, and
+`@vf.task(version="2")` replaces it when one of them changes. Rust closures
+cannot be hashed, so in Rust the version is set by hand with `.version(...)`.
 
 ## Verification
 
