@@ -392,3 +392,88 @@ async fn retry_leaves_a_task_that_did_not_fail_alone() {
         "pending, running, done and nothing more"
     );
 }
+
+/// `#[tokio::test]` runs on one thread, so blocking work done directly in a
+/// task body would stall the whole run. Inside `ctx.blocking` it waits for a
+/// signal that only another task of the run can send, while checking that the
+/// lease never lapses.
+#[tokio::test]
+async fn blocking_work_lets_other_tasks_and_the_lease_carry_on() {
+    let store = TempStore::new();
+    let path = store.0.clone();
+    let (signal, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Arc::new(std::sync::Mutex::new(Some(wait)));
+    let flow = Flow::new("f")
+        .task(Task::new("heavy", move |ctx| {
+            let (wait, path) = (wait.clone(), path.clone());
+            async move {
+                let wait = wait.lock().unwrap().take().expect("one attempt");
+                let lapsed = ctx
+                    .blocking(move || lease_lapsed_until(&path, &wait))
+                    .await?;
+                assert!(!lapsed, "the lease lapsed while blocking work ran");
+                Ok(json!("heavy done"))
+            }
+        }))
+        .task(Task::new("light", move |_| {
+            let signal = signal.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                signal.send(()).unwrap();
+                Ok(Value::Null)
+            }
+        }));
+    let report = Engine::new(&store.0)
+        .poll_interval(Duration::from_millis(10))
+        .lease(Duration::from_millis(90))
+        .run(&flow, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(report.state, RunState::Succeeded, "{:?}", report.outputs);
+    assert_eq!(report.outputs["heavy"], json!("heavy done"));
+}
+
+/// Watches the run's lease from another connection until `wait` gets a
+/// signal, which must arrive within two seconds. Returns whether the lease
+/// was ever found expired.
+fn lease_lapsed_until(path: &std::path::Path, wait: &std::sync::mpsc::Receiver<()>) -> bool {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut lapsed = false;
+    loop {
+        if wait.try_recv().is_ok() {
+            return lapsed;
+        }
+        assert!(std::time::Instant::now() < deadline, "no other task ran");
+        let lease_until: i64 = conn
+            .query_row("SELECT lease_until FROM active_runs", [], |row| row.get(0))
+            .unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        lapsed |= lease_until < now;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[tokio::test]
+async fn a_panic_in_blocking_work_fails_the_task_with_its_message() {
+    let store = TempStore::new();
+    let flow = Flow::new("f").task(Task::new("boom", |ctx| async move {
+        ctx.blocking(|| -> i64 { panic!("bad row 7") }).await?;
+        Ok(Value::Null)
+    }));
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Failed);
+    let s = Store::open(&store.0).unwrap();
+    let history = s.history(&report.run_id).unwrap();
+    let failure = history
+        .iter()
+        .find(|h| h.task.as_deref() == Some("boom") && h.state == "failed")
+        .unwrap();
+    assert_eq!(
+        failure.reason.as_deref(),
+        Some("blocking work panicked: bad row 7")
+    );
+}
