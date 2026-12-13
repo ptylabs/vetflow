@@ -106,8 +106,7 @@ vetflow --store etl.db runs
 
 1. Open a pull request that bumps `version` in `[workspace.package]` and in
    the `vetflow-core` entry of `[workspace.dependencies]`, both in the root
-   `Cargo.toml`, and runs `cargo check` and `uv lock` so both lock files
-   follow.
+   `Cargo.toml`, and runs `cargo check` so `Cargo.lock` follows.
 2. Once it is merged, run the Release workflow on `main` with "Publish the
    crates" turned on, and approve both environments.
 3. Check the new version from outside as in step 7.
