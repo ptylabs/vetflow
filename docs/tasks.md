@@ -50,6 +50,10 @@ straight away, but the thread keeps running until the closure returns. A long
 closure can take a clone of `ctx.cancel` and stop early when
 `is_cancelled()` turns true.
 
+A task that needs a key or a password declares it with `.secret(name,
+source)` and reads it with `ctx.secret(name)`. How secrets are kept out of
+the store and the logs is described in [Security](security.md#1-secrets).
+
 ## Options
 
 | Option | Meaning |

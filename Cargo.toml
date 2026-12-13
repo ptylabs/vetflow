@@ -21,6 +21,7 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 croner = { version = "5.0.2", default-features = false, features = ["std", "jiff"] }
 jiff = "1.1.1"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+secrecy = "0.10.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
@@ -29,5 +30,6 @@ tokio-util = "0.7.20"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 ulid = "3.0.0"
+zeroize = "1.9.2"
 # Same version as [workspace.package]. crates.io needs it to publish the CLI.
 vetflow-core = { path = "crates/vetflow-core", version = "0.1.0" }
