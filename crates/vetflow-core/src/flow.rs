@@ -55,6 +55,36 @@ impl TaskCtx {
             .ok_or_else(|| TaskError::msg(format!("no input from task `{task}`")))?;
         Ok(T::deserialize(value)?)
     }
+
+    /// Runs synchronous work, such as parsing a large file or heavy
+    /// computation, on a thread meant for blocking, so the other tasks of the
+    /// run and the lease renewal carry on meanwhile. A panic in `work` becomes
+    /// a task error.
+    ///
+    /// Limit: blocking code cannot be interrupted. On a timeout or a cancel
+    /// the task ends straight away, but the thread keeps running until `work`
+    /// returns. To stop early, `work` can check a clone of `ctx.cancel`.
+    pub async fn blocking<F, T>(&self, work: F) -> Result<T, TaskError>
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        match tokio::task::spawn_blocking(work).await {
+            Ok(value) => Ok(value),
+            Err(err) if err.is_panic() => {
+                let payload = err.into_panic();
+                let message = if let Some(text) = payload.downcast_ref::<&str>() {
+                    text.to_string()
+                } else if let Some(text) = payload.downcast_ref::<String>() {
+                    text.clone()
+                } else {
+                    "no message".to_string()
+                };
+                Err(TaskError::msg(format!("blocking work panicked: {message}")))
+            }
+            Err(_) => Err(TaskError::msg("blocking work was aborted")),
+        }
+    }
 }
 
 pub(crate) type TaskFuture = Pin<Box<dyn Future<Output = Result<Value, TaskError>> + Send>>;
