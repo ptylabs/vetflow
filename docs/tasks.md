@@ -31,9 +31,24 @@ let flow = Flow::new("etl")
     );
 ```
 
-A task body must not block. Heavy synchronous work belongs on a blocking
-thread, and a helper for it is planned in
-[#34](https://github.com/ptylabs/vetflow/issues/34).
+A task body must not block. While it runs synchronous work without reaching
+an `await`, it holds a runtime thread, the other tasks of the run wait, and the
+lease that marks the run as alive is renewed late. Heavy synchronous work, such
+as parsing a large file or compressing data, goes through `ctx.blocking`, which
+runs it on a thread meant for blocking and turns a panic into a task error:
+
+```rust
+Task::new("parse", |ctx| async move {
+    let bytes: Vec<u8> = ctx.input("download")?;
+    let rows = ctx.blocking(move || parse_csv(&bytes)).await?;
+    Ok(json!(rows))
+})
+```
+
+Blocking code cannot be interrupted. On a timeout or a cancel the task ends
+straight away, but the thread keeps running until the closure returns. A long
+closure can take a clone of `ctx.cancel` and stop early when
+`is_cancelled()` turns true.
 
 A task that needs a key or a password declares it with `.secret(name,
 source)` and reads it with `ctx.secret(name)`. How secrets are kept out of
