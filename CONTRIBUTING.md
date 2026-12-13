@@ -76,16 +76,18 @@ By contributing you agree that your work is released under the
 ## Versions
 
 Versions follow `X.Y.Z` (semantic versioning). The workspace version in the
-root `Cargo.toml` is the next release being prepared.
+root `Cargo.toml` is the next release being prepared, and the Python package
+takes the same version from it.
 
 | Channel | Tag | Created |
 | --- | --- | --- |
 | canary | `vX.Y.Z-canary.N` | Automatically, on every update of `main` |
 | alpha | `vX.Y.Z-alpha.N` | Manually, from the `Tag` workflow |
 | beta | `vX.Y.Z-beta.N` | Manually, from the `Tag` workflow |
-| release | `vX.Y.Z` | Manually, from the `Tag` workflow |
+| release | `vX.Y.Z` | Manually, from the `Release` workflow, which also publishes to PyPI and crates.io |
 
-After a release, a pull request bumps the workspace version.
+After a release, a pull request bumps the workspace version. The steps of a
+release are in [docs/releasing.md](docs/releasing.md).
 
 ## Checks
 
