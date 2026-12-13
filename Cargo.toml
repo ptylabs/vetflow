@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/vetflow-core", "crates/vetflow-cli"]
+members = ["crates/vetflow-core", "crates/vetflow-cli", "crates/vetflow-py"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,6 +20,7 @@ blake3 = "1.8.9"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 croner = { version = "5.0.2", default-features = false, features = ["std", "jiff"] }
 jiff = "1.1.1"
+pyo3 = { version = "0.30.1", features = ["abi3-py310"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
