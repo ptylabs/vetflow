@@ -1,0 +1,53 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "vetflow"
+description = "Durable, verifiable task orchestration. Rust core, Python API, no server."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+# The version comes from the Rust workspace in Cargo.toml.
+dynamic = ["version"]
+dependencies = ["pydantic>=2.7,<3"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: System :: Distributed Computing",
+]
+
+[project.urls]
+Repository = "https://github.com/ptylabs/vetflow"
+Issues = "https://github.com/ptylabs/vetflow/issues"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[tool.maturin]
+manifest-path = "crates/vetflow-py/Cargo.toml"
+python-source = "python"
+module-name = "vetflow._core"
+
+[tool.uv]
+# Rebuild the extension when the Rust code changes.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "crates/**/*.rs" },
+    { file = "crates/**/Cargo.toml" },
+]
+
+[tool.pytest.ini_options]
+testpaths = ["python/tests"]
+
+[tool.ruff]
+src = ["python"]
+# The Python in the docs is laid out by hand for reading.
+extend-exclude = ["*.md"]
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

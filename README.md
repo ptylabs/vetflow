@@ -3,11 +3,41 @@
 Durable, verifiable task orchestration. Rust core, Python API, no server.
 
 > **Status:** early. The Rust core (graph, executor, SQLite store, resume,
-> cache, pause and cancel) works, and the CLI can inspect and control runs
-> (`runs`, `show`, `task`, `pause`, `resume`, `cancel`, `retry`). The daemon exists as
-> a Rust library with cron schedules, but not yet as `vetflow serve`, and the
-> Python API does not exist yet. These documents describe what vetflow is
-> meant to become.
+> cache, pause, cancel and retry) works from Rust and from Python, and the CLI
+> can inspect and control runs (`runs`, `show`, `task`, `pause`, `resume`,
+> `cancel`, `retry`). The daemon exists as a Rust library with cron schedules,
+> but not yet as `vetflow serve`. Verifiers, budgets and the other ideas below
+> are still to come, and these documents describe what vetflow is meant to
+> become.
+
+## Quick start
+
+Tasks are plain functions. A parameter named like another task receives its
+output, and any other parameter comes from the run.
+
+```python
+import vetflow as vf
+
+@vf.task(cache=True, retries=2)
+def extract(source: str) -> list[float]:
+    return download(source)  # slow and flaky, so cached and retried
+
+@vf.task
+def total(extract: list[float]) -> float:
+    return sum(extract)
+
+flow = vf.Flow("etl", [extract, total])
+report = vf.run(flow, store="runs.db", source="sensors.csv")
+print(report.state, report.outputs["total"])
+```
+
+Every state change goes to `runs.db`. Run it again and `extract` comes from
+the cache, and if the process dies halfway, `vf.resume(flow, run_id)` carries
+on where it stopped. `vetflow runs` and `vetflow show <run>` show what
+happened. A full example is in [examples/etl.py](examples/etl.py).
+
+vetflow is not published yet. From a clone, `uv sync` builds it and
+`uv run python examples/etl.py` runs the example.
 
 ## Why
 
@@ -37,6 +67,8 @@ not solve well:
 - **Private by default.** Secrets never reach logs or the store, data is
   encrypted at rest with per-run keys, and labelled data cannot leave where
   it is allowed to go.
+
+Where the API is going, with verifiers, budgets and conditions:
 
 ```python
 import vetflow as vf

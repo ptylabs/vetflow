@@ -1,0 +1,233 @@
+"""Tasks, flows and runs, on top of the Rust engine in ``vetflow._core``.
+
+A task is a plain function. A parameter named like another task of the flow
+receives that task's output and makes it a dependency. Any other parameter
+comes from the run parameters given to ``run``. Values travel between tasks
+as JSON, and the type hints of each function decide how its inputs are
+converted and how its output is checked.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import inspect
+import json
+import os
+import typing
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from typing import Any
+
+import pydantic
+from pydantic_core import to_jsonable_python
+
+from vetflow import _core
+
+
+class Task:
+    """A function registered as a task. Calling it still runs the function."""
+
+    def __init__(
+        self,
+        fn: Callable[..., Any],
+        *,
+        name: str | None = None,
+        cache: bool = False,
+        retries: int = 0,
+        timeout: float | None = None,
+        version: str | None = None,
+        depends_on: Iterable[Task | str] = (),
+    ) -> None:
+        if inspect.iscoroutinefunction(fn):
+            raise TypeError(
+                f"{fn.__name__} is async, only plain functions can be tasks for now"
+            )
+        self.fn = fn
+        self.name = name or fn.__name__
+        self.cache = cache
+        self.retries = retries
+        self.timeout = timeout
+        self.version = version or _code_hash(fn)
+        self.depends_on = [d.name if isinstance(d, Task) else d for d in depends_on]
+        self.parameters = inspect.signature(fn).parameters
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self.fn(*args, **kwargs)
+
+    def __repr__(self) -> str:
+        return f"<vetflow task {self.name}>"
+
+
+def task(
+    fn: Callable[..., Any] | None = None,
+    *,
+    name: str | None = None,
+    cache: bool = False,
+    retries: int = 0,
+    timeout: float | None = None,
+    version: str | None = None,
+    depends_on: Iterable[Task | str] = (),
+) -> Any:
+    """Turns a function into a task, with ``@vf.task`` or ``@vf.task(...)``.
+
+    ``cache`` reuses a stored output when the code, the inputs and the run
+    parameters are the same. ``retries`` gives extra attempts after an
+    error or a timeout, with ``timeout`` in seconds. ``version`` replaces the
+    hash of the function's source in the cache key. ``depends_on`` adds tasks
+    that must finish first without passing their output.
+    """
+
+    def wrap(fn: Callable[..., Any]) -> Task:
+        return Task(
+            fn,
+            name=name,
+            cache=cache,
+            retries=retries,
+            timeout=timeout,
+            version=version,
+            depends_on=depends_on,
+        )
+
+    if fn is not None:
+        return wrap(fn)
+    return wrap
+
+
+@dataclass(frozen=True)
+class Report:
+    """How a run ended. ``outputs`` holds the JSON output of each finished task."""
+
+    run_id: str
+    state: str
+    tasks: dict[str, str]
+    outputs: dict[str, Any]
+
+    @property
+    def ok(self) -> bool:
+        return self.state == "succeeded"
+
+
+class Flow:
+    """A named set of tasks. Up to ``max_parallel`` of them run at once."""
+
+    def __init__(
+        self, name: str, tasks: Iterable[Task], *, max_parallel: int = 4
+    ) -> None:
+        self.name = name
+        self.tasks = list(tasks)
+        self.max_parallel = max_parallel
+        for t in self.tasks:
+            if not isinstance(t, Task):
+                raise TypeError(f"{t!r} is not a task, decorate it with @vf.task")
+        names = {t.name for t in self.tasks}
+        self._specs = [_Spec(t, names) for t in self.tasks]
+
+    def missing_params(self, params: dict[str, Any]) -> list[str]:
+        """Run parameters some task needs that ``params`` does not give."""
+        missing = []
+        for spec in self._specs:
+            for p in spec.from_params:
+                needed = spec.task.parameters[p].default is inspect.Parameter.empty
+                if needed and p not in params and p not in missing:
+                    missing.append(p)
+        return missing
+
+
+def run(
+    flow: Flow, *, store: str | os.PathLike[str] = "vetflow.db", **params: Any
+) -> Report:
+    """Runs the flow until it ends and returns how it went.
+
+    Keyword arguments other than ``store`` are the run parameters. They are
+    stored with the run, so they must be convertible to JSON.
+    """
+    missing = flow.missing_params(params)
+    if missing:
+        raise TypeError(
+            f"flow {flow.name} needs the run parameters {', '.join(missing)}"
+        )
+    return _run(flow, store, json.dumps(to_jsonable_python(params)), None)
+
+
+def resume(
+    flow: Flow, run_id: str, *, store: str | os.PathLike[str] = "vetflow.db"
+) -> Report:
+    """Continues a run that stopped halfway, with the parameters it started with."""
+    return _run(flow, store, "{}", run_id)
+
+
+def _run(flow: Flow, store: Any, params: str, run_id: str | None) -> Report:
+    run_id, state, tasks, outputs = _core.run(
+        flow.name, flow.max_parallel, flow._specs, params, store, run_id
+    )
+    return Report(run_id, state, dict(tasks), json.loads(outputs))
+
+
+class _Spec:
+    """What the Rust side reads from a task: its options and ``call``."""
+
+    def __init__(self, task: Task, flow_tasks: set[str]) -> None:
+        self.task = task
+        self.name = task.name
+        self.retries = task.retries
+        self.timeout = task.timeout
+        self.cache = task.cache
+        self.version = task.version
+        self.from_tasks = [
+            p for p in task.parameters if p in flow_tasks and p != task.name
+        ]
+        self.from_params = [p for p in task.parameters if p not in self.from_tasks]
+        self.after = self.from_tasks + [
+            d for d in task.depends_on if d not in self.from_tasks
+        ]
+        hints = typing.get_type_hints(task.fn)
+        self.inputs = {p: _adapter(hints.get(p)) for p in task.parameters}
+        self.output = _adapter(hints.get("return"))
+
+    def call(self, inputs: str, params: str) -> str:
+        """Runs the task body. Called by the engine with JSON text."""
+        values = {**json.loads(params), **json.loads(inputs)}
+        kwargs = {}
+        for p, adapter in self.inputs.items():
+            if p not in values:
+                continue  # the function's default applies
+            try:
+                kwargs[p] = adapter.validate_python(values[p]) if adapter else values[p]
+            except pydantic.ValidationError as err:
+                raise TypeError(f"input `{p}` {_first_error(err)}") from None
+        result = self.task.fn(**kwargs)
+        if self.output is not None:
+            try:
+                result = self.output.dump_python(
+                    self.output.validate_python(result), mode="json"
+                )
+            except pydantic.ValidationError as err:
+                raise TypeError(f"output {_first_error(err)}") from None
+        return json.dumps(to_jsonable_python(result))
+
+
+def _adapter(hint: Any) -> pydantic.TypeAdapter[Any] | None:
+    if hint is None or hint is Any:
+        return None
+    return pydantic.TypeAdapter(hint)
+
+
+def _first_error(err: pydantic.ValidationError) -> str:
+    first = err.errors(include_url=False)[0]
+    where = ".".join(str(part) for part in first["loc"])
+    more = err.error_count() - 1
+    text = f"at {where}: {first['msg']}" if where else first["msg"]
+    return text + (f" (and {more} more)" if more else "")
+
+
+def _code_hash(fn: Callable[..., Any]) -> str:
+    """Hash of the function's source, so editing a task invalidates its cache.
+
+    Limit: only the function itself is hashed, not the helpers it calls. Pass
+    ``version`` to invalidate the cache when one of those changes.
+    """
+    try:
+        code = inspect.getsource(fn).encode()
+    except (OSError, TypeError):
+        code = fn.__code__.co_code
+    return hashlib.sha256(code).hexdigest()[:16]
