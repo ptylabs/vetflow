@@ -1,0 +1,127 @@
+# Python quick start
+
+This page builds a small flow, runs it, breaks it and fixes it, which covers
+most of what vetflow does today. It takes about ten minutes.
+
+## Install
+
+vetflow needs Python 3.10 or newer.
+
+```sh
+pip install vetflow
+```
+
+The `vetflow` command that inspects runs is a separate Rust program for now.
+Install it with `cargo install vetflow-cli` if you have
+[Rust](https://rustup.rs), or skip the steps that use it.
+
+## A first flow
+
+Save this as `flow.py`.
+
+```python
+import os
+import sys
+import time
+
+import vetflow as vf
+
+
+@vf.task(cache=True)
+def fetch(city: str) -> list[float]:
+    print(f"fetching {city}...")
+    time.sleep(2)  # pretend this is a slow API
+    return [12.5, 14.0, 9.5, 11.0]
+
+
+@vf.task(retries=2)
+def average(fetch: list[float]) -> float:
+    return sum(fetch) / len(fetch)
+
+
+@vf.task
+def report(city: str, average: float) -> str:
+    if os.environ.get("BREAK_REPORT"):
+        raise RuntimeError("the report service is down")
+    return f"{city}: {average:.1f} degrees on average"
+
+
+flow = vf.Flow("weather", [fetch, average, report])
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        result = vf.resume(flow, sys.argv[1], store="weather.db")
+    else:
+        result = vf.run(flow, store="weather.db", city="Madrid")
+    print(result.run_id, result.state, result.outputs.get("report"))
+```
+
+Each task is a plain function. `average` has a parameter called `fetch`, so it
+receives the output of the `fetch` task and runs after it. `city` is not the
+name of a task, so it comes from the run, from `vf.run(..., city="Madrid")`.
+The type hints are checked, so if `fetch` returned a string instead of a list
+of numbers the task would fail right there, with a message that says so.
+
+## Run it
+
+```sh
+python flow.py
+```
+
+```text
+fetching Madrid...
+01M9QQ73X6ASTNCWZFTEVRAEYC succeeded Madrid: 11.8 degrees on average
+```
+
+Run it again. It finishes at once and does not print `fetching`, because
+`fetch` is cached and nothing it depends on changed. Pass another city, or
+edit the body of `fetch`, and it runs again.
+
+## Look at what happened
+
+```sh
+vetflow --store weather.db runs
+vetflow --store weather.db show 01M9QQ73
+```
+
+`runs` lists the runs, newest first. `show` takes a run id, or any prefix of
+it that is not ambiguous, and lists the tasks with their state, the state
+before it, the attempt and the timing. `vetflow task <run>/<task>` shows the
+full history of one task. Every command accepts `--json`.
+
+## Break it and fix it
+
+Make `report` fail.
+
+```sh
+BREAK_REPORT=1 python flow.py
+```
+
+```text
+01M9QQ7600WE62G7YGN0552WNR failed None
+```
+
+`fetch` and `average` are done and keep their outputs. `report` failed, and
+`vetflow task 01M9QQ76/report` shows why, `RuntimeError: the report service
+is down`. Once the cause is fixed, ask for a retry and resume the run.
+
+```sh
+vetflow --store weather.db retry 01M9QQ76/report
+python flow.py 01M9QQ7600WE62G7YGN0552WNR
+```
+
+```text
+01M9QQ7600WE62G7YGN0552WNR succeeded Madrid: 11.8 degrees on average
+```
+
+Only `report` ran again. The same happens if the process dies or you press
+Ctrl-C halfway through a run. `vf.resume` with its id carries on from the last
+state that was stored.
+
+## What next
+
+- [Tasks](tasks.md) has every option of `@vf.task`, how type hints are used
+  and how the cache key is built.
+- [Scheduler](scheduler.md) explains how tasks are ordered and how runs
+  survive crashes.
+- [CLI](cli.md) covers pausing and cancelling runs from another terminal.

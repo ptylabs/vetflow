@@ -1,0 +1,15 @@
+# The documentation site, built with mdBook from the Markdown in docs/ and
+# published to GitHub Pages by .github/workflows/docs.yml.
+[book]
+title = "vetflow"
+description = "Durable, verifiable task orchestration. Rust core, Python API, no server."
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "target/book"
+
+[output.html]
+git-repository-url = "https://github.com/ptylabs/vetflow"
+edit-url-template = "https://github.com/ptylabs/vetflow/edit/main/docs/{path}"
+site-url = "/vetflow/"

@@ -20,6 +20,7 @@ classifiers = [
 ]
 
 [project.urls]
+Documentation = "https://ptylabs.github.io/vetflow/"
 Repository = "https://github.com/ptylabs/vetflow"
 Issues = "https://github.com/ptylabs/vetflow/issues"
 
