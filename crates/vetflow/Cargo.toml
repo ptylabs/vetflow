@@ -1,0 +1,22 @@
+[package]
+name = "vetflow"
+description = "Durable, verifiable task orchestration. Rust core, Python API, no server."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/vetflow"
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+vetflow-core.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
