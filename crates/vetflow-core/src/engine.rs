@@ -11,9 +11,10 @@ use tokio::task::{Id, JoinError, JoinSet};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::flow::{Plan, TaskCtx};
+use crate::flow::{Plan, Task, TaskCtx, TaskError, TaskFuture};
+use crate::secret::{redact_text, redact_value};
 use crate::store::{Control, ControlRequest, Transition, millis, now_ms};
-use crate::{Error, Flow, RunState, Store, TaskState};
+use crate::{Error, Flow, RunState, Secret, Store, TaskState};
 
 const SCHEDULER: &str = "scheduler";
 const POLICY: &str = "policy";
@@ -209,6 +210,8 @@ enum Slot {
         cancel: CancellationToken,
         stop: Option<Stop>,
         cache_key: Option<String>,
+        /// Values to remove from what the attempt returns.
+        secrets: Vec<Arc<Secret>>,
     },
     Finished(TaskState),
 }
@@ -563,7 +566,19 @@ impl<'f> Exec<'f> {
                 .collect();
 
             let cache_key = task.cache.then(|| {
-                let material = json!([flow.name, task.name, task.version, inputs, *self.params]);
+                let secret_refs: BTreeMap<&str, String> = task
+                    .secrets
+                    .iter()
+                    .map(|(name, source)| (name.as_str(), source.cache_material()))
+                    .collect();
+                let material = json!([
+                    flow.name,
+                    task.name,
+                    task.version,
+                    inputs,
+                    *self.params,
+                    secret_refs
+                ]);
                 blake3::hash(material.to_string().as_bytes())
                     .to_hex()
                     .to_string()
@@ -585,15 +600,23 @@ impl<'f> Exec<'f> {
             }
 
             let cancel = CancellationToken::new();
-            let ctx = TaskCtx {
-                run_id: self.run_id.clone(),
-                task: task.name.clone(),
-                attempt: next_attempt,
-                params: Arc::clone(&self.params),
-                inputs,
-                cancel: cancel.clone(),
+            // A secret that cannot be read fails the attempt like an error in
+            // the body, so retries apply to it too.
+            let (work, secrets): (TaskFuture, _) = match resolve_secrets(task) {
+                Ok(secrets) => {
+                    let ctx = TaskCtx {
+                        run_id: self.run_id.clone(),
+                        task: task.name.clone(),
+                        attempt: next_attempt,
+                        params: Arc::clone(&self.params),
+                        inputs,
+                        cancel: cancel.clone(),
+                        secrets: secrets.clone(),
+                    };
+                    ((task.body)(ctx), secrets.into_values().collect())
+                }
+                Err(message) => (Box::pin(async { Err(TaskError::msg(message)) }), Vec::new()),
             };
-            let work = (task.body)(ctx);
             let timeout = task.timeout;
             let token = cancel.clone();
             let handle = self.running.spawn(async move {
@@ -623,6 +646,7 @@ impl<'f> Exec<'f> {
                 cancel,
                 stop: None,
                 cache_key,
+                secrets,
             };
             self.record_task(i, next_attempt, TaskState::Running, None, SCHEDULER, None)?;
         }
@@ -650,10 +674,17 @@ impl<'f> Exec<'f> {
             failures,
             stop,
             cache_key,
+            secrets,
             ..
         } = std::mem::replace(&mut self.slots[i], Slot::Finished(TaskState::Failed))
         else {
             return Err(Error::Corrupt("finished task was not running".into()));
+        };
+        let secrets: Vec<&Secret> = secrets.iter().map(Arc::as_ref).collect();
+        let outcome = match outcome {
+            Outcome::Ok(value) => Outcome::Ok(redact_value(value, &secrets)),
+            Outcome::Err(message) => Outcome::Err(redact_text(&message, &secrets)),
+            Outcome::Stopped => Outcome::Stopped,
         };
         match outcome {
             Outcome::Ok(value) => {
@@ -808,6 +839,18 @@ impl<'f> Exec<'f> {
             output,
         })
     }
+}
+
+/// Reads every secret the task declares, for one attempt.
+fn resolve_secrets(task: &Task) -> Result<BTreeMap<String, Arc<Secret>>, String> {
+    let mut secrets = BTreeMap::new();
+    for (name, source) in &task.secrets {
+        let secret = source
+            .resolve()
+            .map_err(|err| format!("secret `{name}`: {err}"))?;
+        secrets.insert(name.clone(), Arc::new(secret));
+    }
+    Ok(secrets)
 }
 
 /// 200 ms, doubling per failure, capped at 30 s.

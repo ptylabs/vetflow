@@ -22,6 +22,7 @@ mod daemon;
 mod engine;
 mod flow;
 mod schedule;
+mod secret;
 mod state;
 mod store;
 
@@ -29,6 +30,7 @@ pub use daemon::Daemon;
 pub use engine::{Engine, RunReport};
 pub use flow::{Flow, Task, TaskCtx, TaskError};
 pub use schedule::Schedule;
+pub use secret::{Secret, SecretRef};
 pub use state::{RunState, TaskState};
 pub use store::{Control, HistoryEntry, RunSummary, Store, TaskSnapshot};
 pub use tokio_util::sync::CancellationToken;
