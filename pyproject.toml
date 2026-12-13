@@ -19,6 +19,9 @@ classifiers = [
     "Topic :: System :: Distributed Computing",
 ]
 
+[project.scripts]
+vetflow = "vetflow._cli:main"
+
 [project.urls]
 Documentation = "https://ptylabs.github.io/vetflow/"
 Repository = "https://github.com/ptylabs/vetflow"

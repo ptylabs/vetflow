@@ -938,6 +938,7 @@ dependencies = [
  "pyo3",
  "serde_json",
  "tokio",
+ "vetflow-cli",
  "vetflow-core",
 ]
 

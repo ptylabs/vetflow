@@ -57,7 +57,7 @@ being reused.
 ## Resume, inspect and control
 
 `Engine::resume(&flow, run_id)` continues a run that stopped halfway, and the
-`vetflow` command (`cargo install vetflow-cli`) lists, shows, pauses, cancels
+`vetflow` command (`cargo install vetflow-cli`, or `pip install vetflow`) lists, shows, pauses, cancels
 and retries runs, as in the [Python quick start](quickstart-python.md#look-at-what-happened).
 
 For flows that run on a schedule, the `Daemon` type runs cron schedules and

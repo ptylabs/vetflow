@@ -22,7 +22,7 @@ Each layer is usable without the ones above it.
 | --- | --- |
 | `crates/vetflow-core` | Graph, executor, store, verifiers, runners, scheduler |
 | `crates/vetflow-py` | PyO3 bindings, built with maturin |
-| `crates/vetflow-cli` | `vetflow` binary: commands, terminal UI (ratatui), daemon |
+| `crates/vetflow-cli` | `vetflow` command as a library and a binary, also run by the Python package, and later the terminal UI (ratatui) |
 | `python/vetflow` | Pure Python layer: decorators, typing, helpers |
 | `examples/` | Runnable flows used as documentation and smoke tests |
 | `docs/` | These documents |

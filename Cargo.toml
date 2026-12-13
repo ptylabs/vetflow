@@ -35,5 +35,6 @@ tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 ulid = "3.0.0"
 zeroize = "1.9.2"
-# Same version as [workspace.package]. crates.io needs it to publish the CLI.
+# Same version as [workspace.package]. crates.io needs it to publish the crates.
 vetflow-core = { path = "crates/vetflow-core", version = "0.0.0" }
+vetflow-cli = { path = "crates/vetflow-cli", version = "0.0.0" }

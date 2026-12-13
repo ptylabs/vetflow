@@ -11,9 +11,8 @@ vetflow needs Python 3.10 or newer.
 pip install vetflow
 ```
 
-The `vetflow` command that inspects runs is a separate Rust program for now.
-Install it with `cargo install vetflow-cli` if you have
-[Rust](https://rustup.rs), or skip the steps that use it.
+This also installs the `vetflow` command, which inspects and controls runs.
+If it is not on your path, `python -m vetflow` runs the same command.
 
 ## A first flow
 
