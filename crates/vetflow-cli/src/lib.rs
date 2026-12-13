@@ -1,0 +1,279 @@
+//! `vetflow`: inspect and control runs stored in a vetflow store.
+//!
+//! The command lives in this library so that the same code runs as the Rust
+//! binary and as the `vetflow` command installed with the Python package.
+
+mod control;
+mod output;
+mod view;
+
+use std::error::Error;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use clap::{Parser, Subcommand};
+use vetflow_core::{Control, Store};
+
+#[derive(Parser)]
+#[command(name = "vetflow", version, about = "Inspect and control vetflow runs")]
+struct Cli {
+    /// Store file.
+    #[arg(
+        long,
+        global = true,
+        env = "VETFLOW_STORE",
+        default_value = "vetflow.db"
+    )]
+    store: PathBuf,
+    /// Print JSON instead of tables.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// List runs, newest first.
+    Runs {
+        /// Only runs of this flow.
+        #[arg(long)]
+        flow: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
+    /// Tasks of a run with their states and times.
+    Show {
+        /// Run id or a unique prefix of it.
+        run: String,
+    },
+    /// One task: its full history, attempts and output.
+    Task {
+        /// `<run>/<task>`; the run may be a unique prefix.
+        target: String,
+    },
+    /// Start no new task in a run; running tasks finish.
+    Pause {
+        run: String,
+        /// Also stop running tasks; they return to pending.
+        #[arg(long)]
+        hard: bool,
+    },
+    /// Continue a paused run.
+    Resume { run: String },
+    /// Cancel a whole run (`<run>`) or one task (`<run>/<task>`).
+    Cancel {
+        target: String,
+        /// With a task: also cancel every task that depends on it.
+        #[arg(long)]
+        downstream: bool,
+    },
+    /// Run a failed or cancelled task again, with the tasks skipped because
+    /// of it. A finished run reopens and the daemon continues it.
+    Retry {
+        /// `<run>/<task>`; the run may be a unique prefix.
+        target: String,
+    },
+}
+
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+
+/// Runs the command with `args`, the first being the program name, and
+/// returns the exit code. Help, version and usage errors are printed here,
+/// so the caller only has to exit with the code.
+pub fn main_with_args<I, T>(args: I) -> u8
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(err) => {
+            // `--help` and `--version` also arrive here, with exit code 0.
+            // If even printing fails there is nowhere left to report it.
+            let _ = err.print();
+            return u8::try_from(err.exit_code()).unwrap_or(2);
+        }
+    };
+    match run(&cli) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("error: {err}");
+            1
+        }
+    }
+}
+
+fn run(cli: &Cli) -> Result {
+    let mut store = open(&cli.store)?;
+    match &cli.command {
+        Command::Runs { flow, limit } => runs(&store, flow.as_deref(), *limit, cli.json),
+        Command::Show { run } => show(&store, run, cli.json),
+        Command::Task { target } => task(&store, target, cli.json),
+        Command::Pause { run, hard } => {
+            let action = if *hard {
+                Control::PauseHard
+            } else {
+                Control::Pause
+            };
+            control::request(&mut store, run, None, action, cli.json)
+        }
+        Command::Resume { run } => {
+            control::request(&mut store, run, None, Control::Resume, cli.json)
+        }
+        Command::Cancel { target, downstream } => {
+            let (run, task) = match target.split_once('/') {
+                Some((run, task)) => (run, Some(task)),
+                None if *downstream => return Err("--downstream needs <run>/<task>".into()),
+                None => (target.as_str(), None),
+            };
+            let action = if *downstream {
+                Control::CancelDownstream
+            } else {
+                Control::Cancel
+            };
+            control::request(&mut store, run, task, action, cli.json)
+        }
+        Command::Retry { target } => {
+            let (run, task) = target
+                .split_once('/')
+                .ok_or("expected <run>/<task>, for example 01JF3K8Q/summarize")?;
+            control::request(&mut store, run, Some(task), Control::Retry, cli.json)
+        }
+    }
+}
+
+/// Opening a missing path would create an empty store; for inspection that
+/// is always a mistake, so it is an error instead.
+fn open(path: &Path) -> Result<Store> {
+    if !path.is_file() {
+        return Err(format!(
+            "store not found: {} (set --store or VETFLOW_STORE)",
+            path.display()
+        )
+        .into());
+    }
+    Ok(Store::open(path)?)
+}
+
+fn runs(store: &Store, flow: Option<&str>, limit: u32, json: bool) -> Result {
+    let runs = store.runs(limit, flow)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&runs)?);
+        return Ok(());
+    }
+    let rows: Vec<Vec<String>> = runs
+        .iter()
+        .map(|r| {
+            vec![
+                r.id.clone(),
+                r.flow.clone(),
+                output::or_dash(r.state.map(|s| s.to_string())),
+                output::time(r.created_at),
+            ]
+        })
+        .collect();
+    print!(
+        "{}",
+        output::table(&["RUN", "FLOW", "STATE", "STARTED"], &rows)
+    );
+    Ok(())
+}
+
+fn show(store: &Store, run: &str, json: bool) -> Result {
+    let run_id = store.resolve_run(run)?;
+    let (flow, params) = store.run_info(&run_id)?;
+    let history = store.history(&run_id)?;
+    let now = now_ms();
+    let run_row = view::run(&history, now);
+    let tasks = view::tasks(&history, now);
+    if json {
+        let out = serde_json::json!({
+            "id": run_id, "flow": flow, "params": params, "run": run_row, "tasks": tasks,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+    println!(
+        "{run_id}  {flow}  {}  started {}  duration {}\n",
+        output::or_dash(run_row.state),
+        output::or_dash(run_row.started_at.map(output::time)),
+        output::or_dash(run_row.duration_ms.map(output::duration)),
+    );
+    let rows: Vec<Vec<String>> = tasks
+        .into_iter()
+        .map(|t| {
+            vec![
+                t.task,
+                t.state,
+                output::or_dash(t.previous),
+                t.attempt.to_string(),
+                output::or_dash(t.started_at.map(output::time)),
+                output::or_dash(t.duration_ms.map(output::duration)),
+            ]
+        })
+        .collect();
+    print!(
+        "{}",
+        output::table(
+            &["TASK", "STATE", "PREV", "ATTEMPT", "STARTED", "DURATION"],
+            &rows
+        )
+    );
+    Ok(())
+}
+
+fn task(store: &Store, target: &str, json: bool) -> Result {
+    let (run, name) = target
+        .split_once('/')
+        .ok_or("expected <run>/<task>, for example 01JF3K8Q/summarize")?;
+    let run_id = store.resolve_run(run)?;
+    let history: Vec<_> = store
+        .history(&run_id)?
+        .into_iter()
+        .filter(|e| e.task.as_deref() == Some(name))
+        .collect();
+    let row = view::tasks(&history, now_ms())
+        .pop()
+        .ok_or_else(|| format!("run {run_id} has no task `{name}`"))?;
+    let output = match history.iter().rev().find_map(|e| e.output.as_deref()) {
+        Some(hash) if row.state == "done" => Some(store.get_blob(hash)?),
+        _ => None,
+    };
+    if json {
+        let out =
+            serde_json::json!({ "run": run_id, "task": row, "history": history, "output": output });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+    println!(
+        "{run_id}/{name}  {}  attempt {}  duration {}\n",
+        row.state,
+        row.attempt,
+        output::or_dash(row.duration_ms.map(output::duration)),
+    );
+    let rows: Vec<Vec<String>> = history
+        .into_iter()
+        .map(|e| {
+            vec![
+                output::time(e.at),
+                e.attempt.to_string(),
+                e.state,
+                e.actor,
+                e.reason.unwrap_or_default(),
+            ]
+        })
+        .collect();
+    print!(
+        "{}",
+        output::table(&["AT", "ATTEMPT", "STATE", "ACTOR", "REASON"], &rows)
+    );
+    if let Some(value) = output {
+        println!("\noutput\n{}", serde_json::to_string_pretty(&value)?);
+    }
+    Ok(())
+}
+
+fn now_ms() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
