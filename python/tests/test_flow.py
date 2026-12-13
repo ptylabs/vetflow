@@ -1,0 +1,228 @@
+"""End-to-end behaviour of the Python API against a real store file."""
+
+import json
+import signal
+import sqlite3
+import subprocess
+import sys
+import textwrap
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+import vetflow as vf
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Path:
+    return tmp_path / "runs.db"
+
+
+@vf.task
+def extract(limit: int) -> list[int]:
+    return list(range(limit))
+
+
+@vf.task
+def evens(extract: list[int]) -> list[int]:
+    return [n for n in extract if n % 2 == 0]
+
+
+@vf.task
+def total(evens: list[int], extract: list[int]) -> dict[str, int]:
+    return {"evens": sum(evens), "all": sum(extract)}
+
+
+def test_passes_outputs_by_parameter_name_and_params_by_keyword(store: Path) -> None:
+    flow = vf.Flow("numbers", [extract, evens, total])
+    report = vf.run(flow, store=store, limit=5)
+    assert report.ok
+    assert report.outputs["total"] == {"evens": 6, "all": 10}
+    assert report.tasks == {"extract": "done", "evens": "done", "total": "done"}
+
+
+def test_a_task_is_still_a_plain_function() -> None:
+    assert evens([1, 2, 3, 4]) == [2, 4]
+
+
+@dataclass
+class Row:
+    name: str
+    score: float
+
+
+@vf.task
+def rows() -> list[Row]:
+    return [Row("ana", 7.5), Row("bo", 3.0)]
+
+
+@vf.task
+def best(rows: list[Row]) -> str:
+    # The input arrives as JSON and is turned back into Row objects.
+    return max(rows, key=lambda r: r.score).name
+
+
+def test_type_hints_turn_json_back_into_objects(store: Path) -> None:
+    report = vf.run(vf.Flow("rows", [rows, best]), store=store)
+    assert report.outputs["rows"] == [
+        {"name": "ana", "score": 7.5},
+        {"name": "bo", "score": 3.0},
+    ]
+    assert report.outputs["best"] == "ana"
+
+
+def failure_reason(store: Path, run_id: str, task: str) -> str:
+    with sqlite3.connect(store) as conn:
+        (reason,) = conn.execute(
+            "SELECT reason FROM transitions"
+            " WHERE run_id = ? AND task = ? AND state = 'failed'"
+            " ORDER BY seq DESC LIMIT 1",
+            (run_id, task),
+        ).fetchone()
+    return reason
+
+
+@vf.task
+def explode() -> int:
+    raise ValueError("bad row 7")
+
+
+@vf.task
+def after_explode(explode: int) -> int:
+    return explode
+
+
+def test_an_exception_fails_the_task_and_skips_what_depends_on_it(store: Path) -> None:
+    report = vf.run(vf.Flow("boom", [explode, after_explode]), store=store)
+    assert report.state == "failed"
+    assert report.tasks == {"explode": "failed", "after_explode": "skipped"}
+    assert failure_reason(store, report.run_id, "explode") == "ValueError: bad row 7"
+
+
+@vf.task
+def lies() -> int:
+    return "not a number"  # type: ignore[return-value]
+
+
+def test_an_output_that_breaks_its_type_hint_fails_the_task(store: Path) -> None:
+    report = vf.run(vf.Flow("lies", [lies]), store=store)
+    assert report.tasks == {"lies": "failed"}
+    reason = failure_reason(store, report.run_id, "lies")
+    assert reason.startswith("TypeError: output"), reason
+
+
+attempts: list[int] = []
+
+
+@vf.task(retries=2)
+def flaky() -> str:
+    attempts.append(1)
+    if len(attempts) < 3:
+        raise ConnectionError("try again")
+    return "ok"
+
+
+def test_retries_until_the_task_succeeds(store: Path) -> None:
+    attempts.clear()
+    report = vf.run(vf.Flow("flaky", [flaky]), store=store)
+    assert report.ok
+    assert len(attempts) == 3
+
+
+calls: list[int] = []
+
+
+@vf.task(cache=True)
+def expensive(n: int) -> int:
+    calls.append(n)
+    return n * n
+
+
+def test_cache_reuses_an_output_until_the_params_or_the_version_change(
+    store: Path,
+) -> None:
+    calls.clear()
+    flow = vf.Flow("cached", [expensive])
+    assert vf.run(flow, store=store, n=3).outputs["expensive"] == 9
+    assert vf.run(flow, store=store, n=3).outputs["expensive"] == 9
+    assert calls == [3]
+    vf.run(flow, store=store, n=4)
+    assert calls == [3, 4]
+    bumped = vf.task(expensive.fn, cache=True, version="2")
+    vf.run(vf.Flow("cached", [bumped]), store=store, n=3)
+    assert calls == [3, 4, 3]
+
+
+def test_a_missing_run_parameter_is_reported_before_the_run(store: Path) -> None:
+    with pytest.raises(TypeError, match="limit"):
+        vf.run(vf.Flow("numbers", [extract, evens, total]), store=store)
+    assert not store.exists()
+
+
+def test_an_unknown_dependency_is_rejected(store: Path) -> None:
+    lonely = vf.task(lambda: 1, name="lonely", depends_on=["nobody"])
+    with pytest.raises(ValueError, match="unknown `nobody`"):
+        vf.run(vf.Flow("lonely", [lonely]), store=store)
+
+
+def test_async_functions_are_rejected() -> None:
+    async def later() -> None: ...
+
+    with pytest.raises(TypeError, match="async"):
+        vf.task(later)
+
+
+INTERRUPTED_FLOW = textwrap.dedent(
+    """
+    import sys, time
+    import vetflow as vf
+
+    @vf.task
+    def first() -> int:
+        return 41
+
+    @vf.task
+    def second(first: int) -> int:
+        if sys.argv[2] == "stall":
+            print("second started", flush=True)
+            time.sleep(60)
+        return first + 1
+
+    flow = vf.Flow("interrupted", [first, second])
+    """
+)
+
+
+def test_ctrl_c_leaves_the_run_ready_to_resume(tmp_path: Path, store: Path) -> None:
+    script = tmp_path / "flow.py"
+    script.write_text(INTERRUPTED_FLOW + "vf.run(flow, store=sys.argv[1])\n")
+    child = subprocess.Popen(
+        [sys.executable, str(script), str(store), "stall"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert child.stdout is not None
+    assert child.stdout.readline().strip() == "second started"
+    child.send_signal(signal.SIGINT)
+    _, stderr = child.communicate(timeout=10)
+    assert "KeyboardInterrupt" in stderr
+
+    with sqlite3.connect(store) as conn:
+        (run_id,) = conn.execute("SELECT id FROM runs").fetchone()
+    resume = textwrap.dedent(
+        f"""
+        report = vf.resume(flow, {run_id!r}, store=sys.argv[1])
+        print(json.dumps([report.state, report.outputs]))
+        """
+    )
+    script.write_text(INTERRUPTED_FLOW + "import json\n" + resume)
+    done = subprocess.run(
+        [sys.executable, str(script), str(store), "quick"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    assert json.loads(done.stdout) == ["succeeded", {"first": 41, "second": 42}]
