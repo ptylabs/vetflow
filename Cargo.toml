@@ -1,12 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/vetflow-core", "crates/vetflow-cli", "crates/vetflow-py"]
+members = ["crates/vetflow", "crates/vetflow-core", "crates/vetflow-cli", "crates/vetflow-py"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/ptylabs/vetflow"
+homepage = "https://ptylabs.github.io/vetflow/"
+keywords = ["orchestration", "workflow", "pipeline", "durable", "dag"]
+categories = ["asynchronous", "concurrency"]
 rust-version = "1.89"
 
 [workspace.lints.rust]
@@ -31,4 +34,4 @@ tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 ulid = "3.0.0"
 # Same version as [workspace.package]. crates.io needs it to publish the CLI.
-vetflow-core = { path = "crates/vetflow-core", version = "0.1.0" }
+vetflow-core = { path = "crates/vetflow-core", version = "0.0.0" }
