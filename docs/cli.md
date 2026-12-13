@@ -1,6 +1,7 @@
 # CLI
 
-One binary, `vetflow`, with two faces over the same store:
+One command, `vetflow`, installed with `pip install vetflow` or
+`cargo install vetflow-cli`. It has two faces over the same store:
 
 - **Commands** for scripts, CI and agents. Every command accepts `--json`.
 - **A terminal UI** (`vetflow ui`) to watch and control runs live.
