@@ -98,6 +98,12 @@ vf.run(publish, url="https://example.com", store="runs.db")
 
 ## Documentation
 
+The guides are published at
+[ptylabs.github.io/vetflow](https://ptylabs.github.io/vetflow/), built from
+the [docs](docs/) folder. Start with the
+[Python quick start](docs/quickstart-python.md) or the
+[Rust quick start](docs/quickstart-rust.md).
+
 - [Tasks](docs/tasks.md): what a task is and what it can run.
 - [Scheduler](docs/scheduler.md): how flows are ordered, triggered and resumed.
 - [CLI](docs/cli.md): inspecting, evaluating, pausing and cancelling runs.
