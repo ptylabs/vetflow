@@ -1,6 +1,6 @@
 [package]
 name = "vetflow"
-description = "Durable, verifiable task orchestration. Rust core, Python API, no server."
+description = "Durable, verifiable task orchestration for Rust and Python, with no server."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

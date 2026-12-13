@@ -2,7 +2,7 @@
 # published to GitHub Pages by .github/workflows/docs.yml.
 [book]
 title = "vetflow"
-description = "Durable, verifiable task orchestration. Rust core, Python API, no server."
+description = "Durable, verifiable task orchestration for Rust and Python, with no server."
 language = "en"
 src = "docs"
 

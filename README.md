@@ -1,6 +1,6 @@
 # vetflow
 
-Durable, verifiable task orchestration. Rust core, Python API, no server.
+Durable, verifiable task orchestration for Rust and Python, with no server.
 
 > **Status:** early. The Rust core (graph, executor, SQLite store, resume,
 > cache, pause, cancel and retry) works from Rust and from Python, and the CLI

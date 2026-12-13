@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "vetflow"
-description = "Durable, verifiable task orchestration. Rust core, Python API, no server."
+description = "Durable, verifiable task orchestration for Rust and Python, with no server."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
