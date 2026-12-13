@@ -141,6 +141,14 @@ async fn call_python(call: Arc<Py<PyAny>>, ctx: TaskCtx) -> Result<Value, TaskEr
     Ok(serde_json::from_str(&output)?)
 }
 
+/// Runs the `vetflow` command with `args`, the first being the program name,
+/// and returns its exit code. It is what the `vetflow` script installed with
+/// the Python package calls.
+#[pyfunction]
+fn cli(py: Python<'_>, args: Vec<String>) -> u8 {
+    py.detach(|| vetflow_cli::main_with_args(args))
+}
+
 fn to_py_err(err: Error) -> PyErr {
     match err {
         Error::InvalidFlow(_) | Error::InvalidSchedule(_) => PyValueError::new_err(err.to_string()),
@@ -152,6 +160,7 @@ fn to_py_err(err: Error) -> PyErr {
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run, m)?)?;
+    m.add_function(wrap_pyfunction!(cli, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }
