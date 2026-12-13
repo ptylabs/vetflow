@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::Error;
+use crate::{Error, Secret, SecretRef};
 
 /// Error returned by a task body. Any `std::error::Error` converts into it, so
 /// task bodies can use `?`.
@@ -36,7 +36,8 @@ impl fmt::Display for TaskError {
 }
 
 /// What a task body receives: run parameters, the outputs of its
-/// dependencies, and a token that fires when the attempt must stop.
+/// dependencies, its secrets, and a token that fires when the attempt must
+/// stop.
 pub struct TaskCtx {
     pub run_id: String,
     pub task: String,
@@ -44,6 +45,7 @@ pub struct TaskCtx {
     pub params: Arc<Value>,
     pub inputs: BTreeMap<String, Value>,
     pub cancel: CancellationToken,
+    pub(crate) secrets: BTreeMap<String, Arc<Secret>>,
 }
 
 impl TaskCtx {
@@ -85,6 +87,14 @@ impl TaskCtx {
             Err(_) => Err(TaskError::msg("blocking work was aborted")),
         }
     }
+
+    /// The secret the task declared under `name`.
+    pub fn secret(&self, name: &str) -> Result<&Secret, TaskError> {
+        self.secrets
+            .get(name)
+            .map(|secret| secret.as_ref())
+            .ok_or_else(|| TaskError::msg(format!("no secret `{name}` declared")))
+    }
 }
 
 pub(crate) type TaskFuture = Pin<Box<dyn Future<Output = Result<Value, TaskError>> + Send>>;
@@ -99,6 +109,7 @@ pub struct Task {
     pub(crate) timeout: Option<Duration>,
     pub(crate) cache: bool,
     pub(crate) version: String,
+    pub(crate) secrets: BTreeMap<String, SecretRef>,
     pub(crate) body: TaskFn,
 }
 
@@ -115,6 +126,7 @@ impl Task {
             timeout: None,
             cache: false,
             version: "1".into(),
+            secrets: BTreeMap::new(),
             body: Arc::new(move |ctx| Box::pin(body(ctx))),
         }
     }
@@ -144,6 +156,14 @@ impl Task {
     /// Reuse a stored output when name, version, inputs and params match.
     pub fn cache(mut self, cache: bool) -> Self {
         self.cache = cache;
+        self
+    }
+
+    /// A secret the task reads with `ctx.secret(name)`. It is read again for
+    /// every attempt, and its value is removed from the task's errors and
+    /// outputs before they are stored.
+    pub fn secret(mut self, name: impl Into<String>, source: SecretRef) -> Self {
+        self.secrets.insert(name.into(), source);
         self
     }
 
