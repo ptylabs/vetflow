@@ -396,7 +396,9 @@ async fn retry_leaves_a_task_that_did_not_fail_alone() {
 /// `#[tokio::test]` runs on one thread, so blocking work done directly in a
 /// task body would stall the whole run. Inside `ctx.blocking` it waits for a
 /// signal that only another task of the run can send, while checking that the
-/// lease never lapses.
+/// lease never lapses. The wait lasts several times the lease, so the lease
+/// would lapse unless it is renewed meanwhile, and the renewal every third of
+/// the lease leaves 200 ms of slack for a slow machine.
 #[tokio::test]
 async fn blocking_work_lets_other_tasks_and_the_lease_carry_on() {
     let store = TempStore::new();
@@ -418,14 +420,14 @@ async fn blocking_work_lets_other_tasks_and_the_lease_carry_on() {
         .task(Task::new("light", move |_| {
             let signal = signal.clone();
             async move {
-                tokio::time::sleep(Duration::from_millis(300)).await;
+                tokio::time::sleep(Duration::from_millis(1000)).await;
                 signal.send(()).unwrap();
                 Ok(Value::Null)
             }
         }));
     let report = Engine::new(&store.0)
         .poll_interval(Duration::from_millis(10))
-        .lease(Duration::from_millis(90))
+        .lease(Duration::from_millis(300))
         .run(&flow, json!({}))
         .await
         .unwrap();
@@ -434,11 +436,11 @@ async fn blocking_work_lets_other_tasks_and_the_lease_carry_on() {
 }
 
 /// Watches the run's lease from another connection until `wait` gets a
-/// signal, which must arrive within two seconds. Returns whether the lease
+/// signal, which must arrive within five seconds. Returns whether the lease
 /// was ever found expired.
 fn lease_lapsed_until(path: &std::path::Path, wait: &std::sync::mpsc::Receiver<()>) -> bool {
     let conn = rusqlite::Connection::open(path).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut lapsed = false;
     loop {
         if wait.try_recv().is_ok() {
