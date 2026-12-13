@@ -86,6 +86,8 @@ impl TaskCtx {
             }
             Err(_) => Err(TaskError::msg("blocking work was aborted")),
         }
+    }
+
     /// The secret the task declared under `name`.
     pub fn secret(&self, name: &str) -> Result<&Secret, TaskError> {
         self.secrets
