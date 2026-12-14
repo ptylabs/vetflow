@@ -89,6 +89,16 @@ takes the same version from it.
 After a release, a pull request bumps the workspace version. The steps of a
 release are in [docs/releasing.md](docs/releasing.md).
 
+## Changing the store
+
+The store file is what users keep between upgrades, so its format only moves
+forward through migrations. To add a table or a column, add the next numbered
+file in `crates/vetflow-core/src/migrations/` and list it in `MIGRATIONS` in
+`crates/vetflow-core/src/schema.rs`. Never edit a migration that is already on
+`main`, since stores out there have applied it. The tests in
+`crates/vetflow-core/tests/schema.rs` open a store saved by vetflow 0.0.0, and
+a new migration should keep them passing and add a check of its own.
+
 ## Checks
 
 The same checks as CI, before opening a pull request:

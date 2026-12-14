@@ -22,6 +22,7 @@ mod daemon;
 mod engine;
 mod flow;
 mod schedule;
+mod schema;
 mod secret;
 mod state;
 mod store;
@@ -30,6 +31,7 @@ pub use daemon::Daemon;
 pub use engine::{Engine, RunReport};
 pub use flow::{Flow, Task, TaskCtx, TaskError};
 pub use schedule::Schedule;
+pub use schema::STORE_VERSION;
 pub use secret::{Secret, SecretRef};
 pub use state::{RunState, TaskState};
 pub use store::{Control, HistoryEntry, RunSummary, Store, TaskSnapshot};
@@ -59,4 +61,8 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("corrupt store: {0}")]
     Corrupt(String),
+    #[error(
+        "the store is at version {found} but this vetflow only knows up to version {supported}, upgrade vetflow to use it"
+    )]
+    StoreTooNew { found: u32, supported: u32 },
 }
