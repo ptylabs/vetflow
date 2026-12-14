@@ -110,7 +110,7 @@ In Python the project is the `name` in the nearest `pyproject.toml` above the
 file that creates the flow, and `vf.Flow("etl", tasks, project="weather")`
 sets it by hand. In Rust it is the name of the running program, and
 `Flow::new("etl").in_project(env!("CARGO_PKG_NAME"))` names it after the crate
-instead. Runs made before projects existed show `-`.
+instead.
 
 ## Cache key
 
