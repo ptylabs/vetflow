@@ -46,7 +46,7 @@ Every command takes `--store <file>` (or `VETFLOW_STORE`; default
 `vetflow.db`) and `--json`. A missing store is an error, never created.
 
 ```sh
-vetflow runs [--flow F] [--state running]   # list runs
+vetflow runs [--project P] [--flow F] [--state S]  # list runs
 vetflow show <run>                          # tasks of a run with states and times
 vetflow task <run>/<task>                   # one task: history, attempts, checks, cost
 vetflow logs <run>/<task> [--attempt N] [--follow]
