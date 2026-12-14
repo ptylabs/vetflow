@@ -132,7 +132,8 @@ if __name__ == "__main__":
 `vf.serve` blocks. It starts a run whenever a schedule comes due, and it also
 finishes any run of these flows that was left halfway, for example by a
 process that was killed. Ctrl-C or SIGTERM stops it cleanly, giving running
-tasks up to ten seconds to end. To have it started at boot and restarted if it
+tasks up to ten seconds to end. It prints what it does to stderr, such as each
+schedule that fires and each run it continues. To have it started at boot and restarted if it
 dies, register it once with `vetflow register -- python flow.py` and see
 [CLI](cli.md) for `vetflow service install`.
 
