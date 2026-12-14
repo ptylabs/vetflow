@@ -496,3 +496,37 @@ fn the_supervisor_starts_restarts_and_stops_projects() {
     supervisor.wait().unwrap();
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_service_dry_run_shows_a_unit_for_this_store() {
+    let config = std::env::temp_dir().join(format!("vetflow-config-{}", ulid::Ulid::generate()));
+    let store = config.join("my store.db");
+    let out = Command::new(env!("CARGO_BIN_EXE_vetflow"))
+        .args(["service", "install", "--dry-run"])
+        .env("XDG_CONFIG_HOME", &config)
+        .env("VETFLOW_STORE", &store)
+        .env_remove("VETFLOW_PYTHON")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.starts_with(&format!(
+        "# {}\n",
+        config.join("systemd/user/vetflow.service").display()
+    )));
+    assert!(stdout.contains(&format!(
+        "ExecStart=\"{}\" \"supervise\"\n",
+        env!("CARGO_BIN_EXE_vetflow")
+    )));
+    assert!(stdout.contains(&format!(
+        "Environment=\"VETFLOW_STORE={}\"\n",
+        store.display()
+    )));
+    assert!(stdout.ends_with("systemctl --user enable --now vetflow.service\n"));
+    assert!(!config.exists(), "a dry run writes nothing");
+}

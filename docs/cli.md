@@ -76,6 +76,7 @@ vetflow register [--name N] -- <command>    # let the supervisor start this proj
 vetflow unregister <project>
 vetflow ps                                  # registered projects, their process and next run
 vetflow supervise                           # start every registered project and keep it running
+vetflow service install | uninstall         # run the supervisor as a service of this user
 
 vetflow identity init                       # create the user key in the OS keyring
 vetflow peer add <name> <public key>        # trust another daemon
@@ -93,9 +94,9 @@ supervisor does not depend on the environment it starts with. Registering is
 the only command that creates the store when it does not exist yet.
 
 ```sh
+vetflow service install          # once per machine
 cd ~/src/weather
 vetflow register -- ./target/release/weather-daemon
-vetflow supervise &
 vetflow ps
 ```
 
@@ -117,6 +118,19 @@ alone is killed, its projects keep running and have to be stopped by hand.
 
 `vetflow unregister <project>` stops its process and removes the record, and
 leaves its runs in the store.
+
+`vetflow service install` runs the supervisor as a service of the user, a
+systemd user unit on Linux and a launchd agent on macOS, started at login and
+restarted if it stops. The service gets the store and the `PATH` of the shell
+that installed it, and installed from the Python package it starts
+`python -m vetflow`. `--dry-run` prints the service file and the commands
+instead of running them, which also helps to write a system-wide unit by hand.
+On Linux a user service stops at logout unless lingering is enabled with
+`loginctl enable-linger`, and the command says so when it is not. Its output
+goes to `journalctl --user -u vetflow` on Linux and to
+`~/Library/Logs/vetflow.log` on macOS. On Windows, start `vetflow supervise`
+from Task Scheduler for now. `vetflow service uninstall` stops the service and
+removes it, and registered projects stay.
 
 ## Control semantics
 
