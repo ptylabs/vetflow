@@ -74,7 +74,8 @@ vetflow audit verify <run>                  # check the hash-chained history
 
 vetflow register [--name N] -- <command>    # let the supervisor start this project
 vetflow unregister <project>
-vetflow ps                                  # registered projects and their next run
+vetflow ps                                  # registered projects, their process and next run
+vetflow supervise                           # start every registered project and keep it running
 
 vetflow identity init                       # create the user key in the OS keyring
 vetflow peer add <name> <public key>        # trust another daemon
@@ -94,16 +95,28 @@ the only command that creates the store when it does not exist yet.
 ```sh
 cd ~/src/weather
 vetflow register -- ./target/release/weather-daemon
+vetflow supervise &
 vetflow ps
 ```
 
 ```text
-PROJECT  NEXT RUN             FOLDER                COMMAND
-weather  2026-12-15 06:00:00  /home/me/src/weather  /home/me/src/weather/target/release/weather-daemon
+PROJECT  STATE    PID    SINCE                NEXT RUN             FOLDER
+weather  running  41872  2026-12-14 18:02:11  2026-12-15 06:00:00  /home/me/src/weather
 ```
 
-`vetflow unregister <project>` removes the record and leaves its runs in the
-store.
+`vetflow supervise` starts the command of every registered project in its
+folder, with `VETFLOW_STORE` pointing to its own store so their runs land
+where `vetflow ps` looks. A process that exits is started again after a pause
+that doubles from one second up to a minute, and `ps` shows it as
+`restarting` with the reason. Registering, changing or unregistering a
+project takes effect within a second. Only one supervisor works on a store,
+and a second one waits until the first stops. Stopping the supervisor with
+Ctrl-C, or through the service that runs it, stops the projects with it, and
+their unfinished runs continue the next time they start. If the supervisor
+alone is killed, its projects keep running and have to be stopped by hand.
+
+`vetflow unregister <project>` stops its process and removes the record, and
+leaves its runs in the store.
 
 ## Control semantics
 
