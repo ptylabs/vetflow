@@ -5,8 +5,9 @@ Durable, verifiable task orchestration for Rust and Python, with no server.
 > **Status:** early. The Rust core (graph, executor, SQLite store, resume,
 > cache, pause, cancel and retry) works from Rust and from Python, and the CLI
 > can inspect and control runs (`runs`, `show`, `task`, `pause`, `resume`,
-> `cancel`, `retry`). The daemon exists as a Rust library with cron schedules,
-> but not yet as `vetflow serve`. Verifiers, budgets and the other ideas below
+> `cancel`, `retry`). The daemon runs cron schedules from Rust and from Python
+> (`vf.serve`), and `vetflow supervise` keeps the projects of a machine
+> running. Verifiers, budgets and the other ideas below
 > are still to come, and these documents describe what vetflow is meant to
 > become.
 

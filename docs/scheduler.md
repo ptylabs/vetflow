@@ -52,13 +52,14 @@ and retrying are described in [CLI](cli.md#control-semantics).
 ## Triggers
 
 ```python
-flow.schedule(cron="0 3 * * *", tz="Europe/Madrid")
+flow.schedule("0 3 * * *", tz="Europe/Madrid", params={"city": "Madrid"})
 flow.on_change("data/*.csv")          # file or directory changed
 flow.on_event("invoice.created")      # event pushed through the API or CLI
 vf.run(flow, date="2026-12-01")       # manual, from code
 ```
 
-Each run gets parameters (for example a date). `vetflow backfill` creates one
+Schedules work today, the other triggers are planned. Each run gets
+parameters (for example a date). `vetflow backfill` creates one
 run per missing parameter value in a range, respecting `max_parallel`.
 
 ## Durability
@@ -81,9 +82,14 @@ takes 30 seconds by default.
 vf.run(flow)
 ```
 
-**Daemon.** One long-lived process runs the schedules of every registered
-flow and exposes status over a local API. In Rust it is a library type, so the
-daemon is your own binary.
+**Daemon.** One long-lived process runs the schedules of its flows. In
+Python it is `vf.serve`, which blocks until Ctrl-C or SIGTERM.
+
+```python
+vf.serve([report, cleanup])
+```
+
+In Rust it is a library type, so the daemon is your own binary.
 
 ```rust
 let nightly = Schedule::cron("0 3 * * *", "Europe/Madrid")?;

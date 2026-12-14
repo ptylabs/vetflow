@@ -83,8 +83,10 @@ closure can take a clone of `ctx.cancel` and stop early when
 `is_cancelled()` turns true.
 
 A task that needs a key or a password declares it with `.secret(name,
-source)` and reads it with `ctx.secret(name)`. How secrets are kept out of
-the store and the logs is described in [Security](security.md#1-secrets).
+source)` and reads it with `ctx.secret(name)`. In Python it is
+`@vf.task(secrets={"api_key": vf.secret.env("API_KEY")})`, and the task gets a
+`vf.Secret` in its `api_key` parameter. How secrets are kept out of the store
+and the logs is described in [Security](security.md#1-secrets).
 
 ## Options
 
