@@ -6,6 +6,7 @@
 mod control;
 mod output;
 mod projects;
+mod supervise;
 mod view;
 
 use std::error::Error;
@@ -90,8 +91,12 @@ enum Command {
     },
     /// Stop supervising a project. Its runs stay in the store.
     Unregister { name: String },
-    /// Registered projects and when each runs a schedule next.
+    /// Registered projects, whether their process is running and when each
+    /// runs a schedule next.
     Ps,
+    /// Start every registered project and keep it running. This is what the
+    /// service runs, and it can also run in a terminal.
+    Supervise,
 }
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -127,22 +132,25 @@ fn run(cli: &Cli) -> Result {
         Some(path) => path.clone(),
         None => vetflow_core::default_store()?,
     };
-    // Registering is how a machine starts using vetflow, so it is the one
-    // command that creates the store when it is missing.
-    if let Command::Register {
-        name,
-        folder,
-        command,
-    } = &cli.command
-    {
-        let store = Store::open(&path)?;
-        return projects::register(
-            &store,
-            name.as_deref(),
-            folder.as_deref(),
+    // Registering and supervising are how a machine starts using vetflow,
+    // so they are the commands that create the store when it is missing.
+    match &cli.command {
+        Command::Register {
+            name,
+            folder,
             command,
-            cli.json,
-        );
+        } => {
+            let store = Store::open(&path)?;
+            return projects::register(
+                &store,
+                name.as_deref(),
+                folder.as_deref(),
+                command,
+                cli.json,
+            );
+        }
+        Command::Supervise => return supervise::supervise(&path),
+        _ => {}
     }
     let mut store = open(&path)?;
     match &cli.command {
@@ -189,7 +197,9 @@ fn run(cli: &Cli) -> Result {
                 .ok_or("expected <run>/<task>, for example 01JF3K8Q/summarize")?;
             control::request(&mut store, run, Some(task), Control::Retry, cli.json)
         }
-        Command::Register { .. } => unreachable!("handled before opening the store"),
+        Command::Register { .. } | Command::Supervise => {
+            unreachable!("handled before opening the store")
+        }
         Command::Unregister { name } => projects::unregister(&store, name, cli.json),
         Command::Ps => projects::ps(&store, cli.json),
     }
