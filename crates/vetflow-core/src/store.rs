@@ -2,7 +2,7 @@
 //! outputs, the cache and control requests. The format and its versions are
 //! in `schema.rs`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -84,6 +84,18 @@ pub struct RunInfo {
     pub project: String,
     pub flow: String,
     pub params: Value,
+}
+
+/// A project registered to be started by the supervisor: the program that
+/// serves its flows, run in its folder.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct RegisteredProject {
+    pub name: String,
+    pub folder: PathBuf,
+    /// The program and its arguments.
+    pub command: Vec<String>,
+    /// Unix milliseconds.
+    pub registered_at: i64,
 }
 
 /// A run as listed by [`Store::runs`].
@@ -381,6 +393,68 @@ impl Store {
             })
         })
         .collect()
+    }
+
+    /// Registers a project, or replaces how an already registered one starts.
+    pub fn register_project(
+        &self,
+        name: &str,
+        folder: &Path,
+        command: &[String],
+    ) -> Result<(), Error> {
+        let folder = folder
+            .to_str()
+            .ok_or_else(|| Error::Corrupt(format!("folder is not UTF-8: {}", folder.display())))?;
+        self.conn.execute(
+            "INSERT INTO registered_projects (name, folder, command, registered_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (name) DO UPDATE
+             SET folder = ?2, command = ?3, registered_at = ?4",
+            params![name, folder, serde_json::to_string(command)?, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets a registered project. False when it was not registered.
+    pub fn unregister_project(&self, name: &str) -> Result<bool, Error> {
+        let removed = self
+            .conn
+            .execute("DELETE FROM registered_projects WHERE name = ?1", [name])?;
+        Ok(removed == 1)
+    }
+
+    /// Registered projects by name.
+    pub fn registered_projects(&self) -> Result<Vec<RegisteredProject>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name, folder, command, registered_at FROM registered_projects ORDER BY name",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get(3)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (name, folder, command, registered_at) = row?;
+            Ok(RegisteredProject {
+                name,
+                folder: PathBuf::from(folder),
+                command: serde_json::from_str(&command)?,
+                registered_at,
+            })
+        })
+        .collect()
+    }
+
+    /// When the next schedule of a project fires, if it has any.
+    pub fn next_schedule(&self, project: &str) -> Result<Option<i64>, Error> {
+        Ok(self.conn.query_row(
+            "SELECT MIN(due_at) FROM triggers WHERE project = ?1",
+            [project],
+            |r| r.get(0),
+        )?)
     }
 
     /// Every transition of a run, in the order it happened.
@@ -695,6 +769,22 @@ mod tests {
 
         store.sync_triggers("p", "f", &[]).unwrap();
         assert_eq!(store.trigger_due("p", "f", &name).unwrap(), None);
+    }
+
+    #[test]
+    fn the_next_schedule_of_a_project_is_its_earliest_trigger() {
+        let mut store = Store::open(":memory:").unwrap();
+        assert_eq!(store.next_schedule("p").unwrap(), None);
+        store
+            .sync_triggers("p", "f", &[("a".into(), 5_000), ("b".into(), 2_000)])
+            .unwrap();
+        store
+            .sync_triggers("p", "g", &[("c".into(), 3_000)])
+            .unwrap();
+        store
+            .sync_triggers("other", "f", &[("d".into(), 1_000)])
+            .unwrap();
+        assert_eq!(store.next_schedule("p").unwrap(), Some(2_000));
     }
 
     #[test]

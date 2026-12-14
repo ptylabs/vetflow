@@ -72,10 +72,38 @@ vetflow replay <run> [--from <task>]        # re-execute with the recorded journ
 vetflow stats <flow> [--since 30d]          # evaluation over many runs
 vetflow audit verify <run>                  # check the hash-chained history
 
+vetflow register [--name N] -- <command>    # let the supervisor start this project
+vetflow unregister <project>
+vetflow ps                                  # registered projects and their next run
+
 vetflow identity init                       # create the user key in the OS keyring
 vetflow peer add <name> <public key>        # trust another daemon
 vetflow peer list | remove <name>
 ```
+
+## Projects on one machine
+
+`vetflow register` records a project, its folder and the command that serves
+its flows, such as a Rust binary with a `Daemon`, so that one supervisor per
+machine can start it and keep it running. The name comes from `pyproject.toml`
+or `Cargo.toml` in the folder, the same name its flows carry, and `--name`
+sets another one. The program is looked up in `PATH` when registering, so the
+supervisor does not depend on the environment it starts with. Registering is
+the only command that creates the store when it does not exist yet.
+
+```sh
+cd ~/src/weather
+vetflow register -- ./target/release/weather-daemon
+vetflow ps
+```
+
+```text
+PROJECT  NEXT RUN             FOLDER                COMMAND
+weather  2026-12-15 06:00:00  /home/me/src/weather  /home/me/src/weather/target/release/weather-daemon
+```
+
+`vetflow unregister <project>` removes the record and leaves its runs in the
+store.
 
 ## Control semantics
 
