@@ -241,7 +241,7 @@ async fn resume_continues_an_interrupted_run_without_repeating_done_tasks() {
 
 /// Most recent run id in a store (ULIDs sort by creation time).
 fn latest_run(store: &Store) -> String {
-    store.runs(1, None).unwrap().remove(0).id
+    store.runs(1, None, None).unwrap().remove(0).id
 }
 
 #[tokio::test]
@@ -344,7 +344,7 @@ async fn retry_applies_while_the_run_is_still_going() {
         let mut s = Store::open(&path).unwrap();
         let run = loop {
             tokio::time::sleep(Duration::from_millis(10)).await;
-            let Some(run) = s.runs(1, None).unwrap().pop() else {
+            let Some(run) = s.runs(1, None, None).unwrap().pop() else {
                 continue;
             };
             let states = s.task_states(&run.id).unwrap();

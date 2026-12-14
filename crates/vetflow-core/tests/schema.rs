@@ -35,10 +35,11 @@ async fn a_store_from_0_0_0_keeps_its_runs_and_takes_new_ones() {
 
     let opened = Store::open(&store.0).unwrap();
     assert_eq!(version_of(&store.0), STORE_VERSION);
-    let runs = opened.runs(10, None).unwrap();
+    let runs = opened.runs(10, None, None).unwrap();
     assert_eq!(runs.len(), 2);
     for run in &runs {
         assert_eq!(run.flow, "etl");
+        assert_eq!(run.project, "", "runs from 0.0.0 belong to no project");
         assert_eq!(run.state, Some(RunState::Succeeded));
         assert!(!opened.history(&run.id).unwrap().is_empty());
     }
@@ -48,7 +49,11 @@ async fn a_store_from_0_0_0_keeps_its_runs_and_takes_new_ones() {
     let report = Engine::new(&store.0).run(&flow, json!({})).await.unwrap();
     assert_eq!(report.state, RunState::Succeeded);
     assert_eq!(
-        Store::open(&store.0).unwrap().runs(10, None).unwrap().len(),
+        Store::open(&store.0)
+            .unwrap()
+            .runs(10, None, None)
+            .unwrap()
+            .len(),
         3
     );
 }

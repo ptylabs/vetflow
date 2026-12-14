@@ -35,7 +35,7 @@ async fn wait_for(store: &TempStore, what: &str, done: impl Fn(&Store) -> bool) 
 }
 
 fn finished_runs(s: &Store) -> Vec<String> {
-    s.runs(100, None)
+    s.runs(100, None, None)
         .unwrap()
         .into_iter()
         .filter(|r| r.state == Some(RunState::Succeeded))
@@ -74,8 +74,7 @@ async fn starts_runs_on_schedule_and_records_why() {
         first.reason.as_deref(),
         Some(r#"cron * * * * * * UTC {"region":"eu"}"#)
     );
-    let (_, params) = s.run_info(&run).unwrap();
-    assert_eq!(params, json!({ "region": "eu" }));
+    assert_eq!(s.run_info(&run).unwrap().params, json!({ "region": "eu" }));
 }
 
 #[tokio::test]
@@ -151,7 +150,7 @@ async fn a_shutdown_leaves_the_run_for_the_next_daemon() {
             .run(shutdown.clone()),
     );
     let started = |s: &Store| {
-        s.runs(100, None).unwrap().into_iter().find_map(|r| {
+        s.runs(100, None, None).unwrap().into_iter().find_map(|r| {
             let running = s.task_states(&r.id).unwrap()[0].state == TaskState::Running;
             running.then_some(r.id)
         })

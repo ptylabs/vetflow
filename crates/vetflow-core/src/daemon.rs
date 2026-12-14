@@ -1,7 +1,7 @@
 //! A long-lived process that starts flows on their schedules and continues
 //! runs left unfinished, by itself or by any other process.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -76,10 +76,11 @@ impl Daemon {
         let mut flows = BTreeMap::new();
         for (flow, schedules) in &self.flows {
             flow.plan()?;
-            if flows.insert(flow.name.clone(), Arc::clone(flow)).is_some() {
+            let key = (flow.project.clone(), flow.name.clone());
+            if flows.insert(key, Arc::clone(flow)).is_some() {
                 return Err(Error::InvalidFlow(format!(
-                    "{} is registered twice",
-                    flow.name
+                    "{} of project {} is registered twice",
+                    flow.name, flow.project
                 )));
             }
             let now = Timestamp::now();
@@ -97,9 +98,13 @@ impl Daemon {
                     due.push((name, next.as_millisecond()));
                 }
             }
-            store.sync_triggers(&flow.name, &due)?;
+            store.sync_triggers(&flow.project, &flow.name, &due)?;
         }
-        let names: Vec<&str> = flows.keys().map(String::as_str).collect();
+        let projects: BTreeSet<String> = flows.keys().map(|(project, _)| project.clone()).collect();
+        let names: Vec<String> = flows
+            .keys()
+            .map(|(project, flow)| format!("{project}/{flow}"))
+            .collect();
         tracing::info!(flows = ?names, "daemon started");
 
         let stop = Shutdown {
@@ -113,12 +118,16 @@ impl Daemon {
         let mut broken = HashSet::new();
         while !shutdown.is_cancelled() {
             self.fire_due(&mut store)?;
-            for (run_id, flow) in store.free_runs(&names)? {
+            for (project, run_id, flow) in free_runs(&store, &projects)? {
                 if mine.contains(&run_id) || broken.contains(&run_id) {
                     continue;
                 }
-                let (engine, flow, stop) =
-                    (self.engine.clone(), Arc::clone(&flows[&flow]), stop.clone());
+                // A run of a flow this daemon does not have, from the same
+                // project, is left for a process that has it.
+                let Some(flow) = flows.get(&(project, flow)) else {
+                    continue;
+                };
+                let (engine, flow, stop) = (self.engine.clone(), Arc::clone(flow), stop.clone());
                 mine.insert(run_id.clone());
                 tracing::info!(run = %run_id, flow = %flow.name, "executing run");
                 running.spawn(async move {
@@ -148,15 +157,21 @@ impl Daemon {
         for (flow, schedules) in &self.flows {
             for schedule in schedules {
                 let name = trigger_name(schedule);
-                let Some(due) = store.trigger_due(&flow.name, &name)? else {
+                let Some(due) = store.trigger_due(&flow.project, &flow.name, &name)? else {
                     continue;
                 };
                 if due > now.as_millisecond() {
                     continue;
                 }
                 let next = schedule.next_after(now).map(|t| t.as_millisecond());
-                let fired =
-                    store.fire_trigger(&flow.name, &name, due, next, schedule.run_params())?;
+                let fired = store.fire_trigger(
+                    &flow.project,
+                    &flow.name,
+                    &name,
+                    due,
+                    next,
+                    schedule.run_params(),
+                )?;
                 if let Some(run_id) = fired {
                     tracing::info!(run = %run_id, flow = %flow.name, schedule = schedule.name(), "schedule fired");
                 }
@@ -170,7 +185,9 @@ impl Daemon {
         let mut wait = self.tick;
         for (flow, schedules) in &self.flows {
             for schedule in schedules {
-                if let Some(due) = store.trigger_due(&flow.name, &trigger_name(schedule))? {
+                if let Some(due) =
+                    store.trigger_due(&flow.project, &flow.name, &trigger_name(schedule))?
+                {
                     let ms = u64::try_from(due.saturating_sub(now_ms())).unwrap_or(0);
                     wait = wait.min(Duration::from_millis(ms));
                 }
@@ -178,6 +195,21 @@ impl Daemon {
         }
         Ok(wait)
     }
+}
+
+/// Unfinished runs nobody is executing in any of `projects`, as project,
+/// run id and flow.
+fn free_runs(
+    store: &Store,
+    projects: &BTreeSet<String>,
+) -> Result<Vec<(String, String, String)>, Error> {
+    let mut runs = Vec::new();
+    for project in projects {
+        for (run_id, flow) in store.free_runs(project)? {
+            runs.push((project.clone(), run_id, flow));
+        }
+    }
+    Ok(runs)
 }
 
 /// Key of a schedule in the store. The parameters are part of it, so one

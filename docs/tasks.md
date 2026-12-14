@@ -99,11 +99,24 @@ the store and the logs is described in [Security](security.md#1-secrets).
 | `secrets`, `allow`, `labels` | Secrets, granted network and files, data labels; see [Security](security.md). |
 | `depends_on` | Extra dependencies; see [Scheduler](scheduler.md). |
 
+## Projects
+
+Every flow belongs to a project, so several projects can share one store
+without mixing their runs. `vetflow runs` shows the project of each run and
+`--project` filters by it, and two projects never share cached outputs, even
+when both have a flow called `etl`.
+
+In Python the project is the `name` in the nearest `pyproject.toml` above the
+file that creates the flow, and `vf.Flow("etl", tasks, project="weather")`
+sets it by hand. In Rust it is the name of the running program, and
+`Flow::new("etl").in_project(env!("CARGO_PKG_NAME"))` names it after the crate
+instead. Runs made before projects existed show `-`.
+
 ## Cache key
 
-`hash(task code + input values + options + runner)`. If nothing changed, the
-stored output is returned without executing. Changing one task invalidates only
-that task and the ones downstream of it.
+`hash(project + flow + task code + input values + options + runner)`. If
+nothing changed, the stored output is returned without executing. Changing one
+task invalidates only that task and the ones downstream of it.
 
 In Python the task code is a hash of the function's source, so editing a task
 runs it again. The helpers it calls are not part of that hash, and

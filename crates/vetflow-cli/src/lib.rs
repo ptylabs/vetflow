@@ -36,7 +36,10 @@ struct Cli {
 enum Command {
     /// List runs, newest first.
     Runs {
-        /// Only runs of this flow.
+        /// Only runs of this project.
+        #[arg(long)]
+        project: Option<String>,
+        /// Only runs of flows with this name.
         #[arg(long)]
         flow: Option<String>,
         #[arg(long, default_value_t = 20)]
@@ -107,7 +110,17 @@ where
 fn run(cli: &Cli) -> Result {
     let mut store = open(&cli.store)?;
     match &cli.command {
-        Command::Runs { flow, limit } => runs(&store, flow.as_deref(), *limit, cli.json),
+        Command::Runs {
+            project,
+            flow,
+            limit,
+        } => runs(
+            &store,
+            project.as_deref(),
+            flow.as_deref(),
+            *limit,
+            cli.json,
+        ),
         Command::Show { run } => show(&store, run, cli.json),
         Command::Task { target } => task(&store, target, cli.json),
         Command::Pause { run, hard } => {
@@ -156,8 +169,14 @@ fn open(path: &Path) -> Result<Store> {
     Ok(Store::open(path)?)
 }
 
-fn runs(store: &Store, flow: Option<&str>, limit: u32, json: bool) -> Result {
-    let runs = store.runs(limit, flow)?;
+fn runs(
+    store: &Store,
+    project: Option<&str>,
+    flow: Option<&str>,
+    limit: u32,
+    json: bool,
+) -> Result {
+    let runs = store.runs(limit, project, flow)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&runs)?);
         return Ok(());
@@ -167,6 +186,7 @@ fn runs(store: &Store, flow: Option<&str>, limit: u32, json: bool) -> Result {
         .map(|r| {
             vec![
                 r.id.clone(),
+                project_or_dash(&r.project),
                 r.flow.clone(),
                 output::or_dash(r.state.map(|s| s.to_string())),
                 output::time(r.created_at),
@@ -175,27 +195,39 @@ fn runs(store: &Store, flow: Option<&str>, limit: u32, json: bool) -> Result {
         .collect();
     print!(
         "{}",
-        output::table(&["RUN", "FLOW", "STATE", "STARTED"], &rows)
+        output::table(&["RUN", "PROJECT", "FLOW", "STATE", "STARTED"], &rows)
     );
     Ok(())
 }
 
+/// Runs made before stores knew about projects have an empty one.
+fn project_or_dash(project: &str) -> String {
+    if project.is_empty() {
+        "-".into()
+    } else {
+        project.into()
+    }
+}
+
 fn show(store: &Store, run: &str, json: bool) -> Result {
     let run_id = store.resolve_run(run)?;
-    let (flow, params) = store.run_info(&run_id)?;
+    let info = store.run_info(&run_id)?;
     let history = store.history(&run_id)?;
     let now = now_ms();
     let run_row = view::run(&history, now);
     let tasks = view::tasks(&history, now);
     if json {
         let out = serde_json::json!({
-            "id": run_id, "flow": flow, "params": params, "run": run_row, "tasks": tasks,
+            "id": run_id, "project": info.project, "flow": info.flow, "params": info.params,
+            "run": run_row, "tasks": tasks,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
     }
     println!(
-        "{run_id}  {flow}  {}  started {}  duration {}\n",
+        "{run_id}  {}  {}  {}  started {}  duration {}\n",
+        project_or_dash(&info.project),
+        info.flow,
         output::or_dash(run_row.state),
         output::or_dash(run_row.started_at.map(output::time)),
         output::or_dash(run_row.duration_ms.map(output::duration)),

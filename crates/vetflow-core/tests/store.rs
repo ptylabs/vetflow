@@ -107,12 +107,15 @@ async fn runs_lists_newest_first_and_filters_by_flow() {
 
     let ids =
         |runs: Vec<vetflow_core::RunSummary>| runs.into_iter().map(|r| r.id).collect::<Vec<_>>();
-    assert_eq!(ids(s.runs(10, None).unwrap()), [a2.clone(), b1, a1.clone()]);
-    assert_eq!(ids(s.runs(10, Some("a")).unwrap()), [a2.clone(), a1]);
-    assert_eq!(ids(s.runs(1, Some("a")).unwrap()), [a2]);
-    assert!(s.runs(10, Some("missing")).unwrap().is_empty());
+    assert_eq!(
+        ids(s.runs(10, None, None).unwrap()),
+        [a2.clone(), b1, a1.clone()]
+    );
+    assert_eq!(ids(s.runs(10, None, Some("a")).unwrap()), [a2.clone(), a1]);
+    assert_eq!(ids(s.runs(1, None, Some("a")).unwrap()), [a2]);
+    assert!(s.runs(10, None, Some("missing")).unwrap().is_empty());
     assert!(
-        s.runs(10, None)
+        s.runs(10, None, None)
             .unwrap()
             .iter()
             .all(|r| r.state == Some(vetflow_core::RunState::Succeeded))

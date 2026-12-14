@@ -374,6 +374,7 @@ name = "vetflow"
 source = { editable = "." }
 dependencies = [
     { name = "pydantic" },
+    { name = "tomli", marker = "python_full_version < '3.11'" },
 ]
 
 [package.dev-dependencies]
@@ -383,7 +384,10 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pydantic", specifier = ">=2.7,<3" }]
+requires-dist = [
+    { name = "pydantic", specifier = ">=2.7,<3" },
+    { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=1.1" },
+]
 
 [package.metadata.requires-dev]
 dev = [

@@ -13,6 +13,7 @@ class _TaskSpec(Protocol):
     def call(self, inputs: str, params: str) -> str: ...
 
 def run(
+    project: str,
     name: str,
     max_parallel: int,
     tasks: list[_TaskSpec],

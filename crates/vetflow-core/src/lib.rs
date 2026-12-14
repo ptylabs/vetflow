@@ -34,7 +34,7 @@ pub use schedule::Schedule;
 pub use schema::STORE_VERSION;
 pub use secret::{Secret, SecretRef};
 pub use state::{RunState, TaskState};
-pub use store::{Control, HistoryEntry, RunSummary, Store, TaskSnapshot};
+pub use store::{Control, HistoryEntry, RunInfo, RunSummary, Store, TaskSnapshot};
 pub use tokio_util::sync::CancellationToken;
 
 /// Errors of the engine and the store. Task failures are not errors: they are
