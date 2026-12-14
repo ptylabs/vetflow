@@ -8,7 +8,7 @@ stopped, and the `vetflow` command (crate `vetflow-cli`) inspects, pauses,
 cancels and retries runs from any process.
 
 ```rust
-use vetflow::{Engine, Flow, Task};
+use vetflow::{Engine, Flow, Task, default_store};
 use serde_json::json;
 
 let flow = Flow::new("etl")
@@ -18,7 +18,7 @@ let flow = Flow::new("etl")
         Ok(json!(rows.iter().sum::<i64>()))
     }).after(["extract"]));
 
-let report = Engine::new("runs.db").run(&flow, json!({})).await?;
+let report = Engine::new(default_store()?).run(&flow, json!({})).await?;
 ```
 
 vetflow is at an early stage and its API and store format still change

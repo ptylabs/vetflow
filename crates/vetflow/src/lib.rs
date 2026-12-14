@@ -6,7 +6,7 @@
 //! [`vetflow_core`] and is re-exported here.
 //!
 //! ```no_run
-//! use vetflow::{Engine, Flow, Task};
+//! use vetflow::{Engine, Flow, Task, default_store};
 //! use serde_json::json;
 //!
 //! # async fn demo() -> Result<(), vetflow::Error> {
@@ -17,7 +17,7 @@
 //!         Ok(json!(rows.iter().sum::<i64>()))
 //!     }).after(["extract"]));
 //!
-//! let report = Engine::new("runs.db").run(&flow, json!({})).await?;
+//! let report = Engine::new(default_store()?).run(&flow, json!({})).await?;
 //! println!("{} {}", report.run_id, report.state);
 //! # Ok(()) }
 //! ```

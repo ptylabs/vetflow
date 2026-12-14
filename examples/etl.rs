@@ -2,16 +2,21 @@
 //!
 //! cargo run -p vetflow-core --example etl [store.db]
 //!
+//! Without a store it uses the default one, which `vetflow runs` reads.
 //! Run it twice: the cached `extract` is not executed the second time.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::json;
-use vetflow_core::{Engine, Flow, Task, TaskError};
+use vetflow_core::{Engine, Flow, Task, TaskError, default_store};
 
 #[tokio::main]
 async fn main() -> Result<(), vetflow_core::Error> {
-    let store = std::env::args().nth(1).unwrap_or_else(|| "etl.db".into());
+    let store = match std::env::args_os().nth(1) {
+        Some(path) => PathBuf::from(path),
+        None => default_store()?,
+    };
 
     let flow = Flow::new("etl")
         .max_parallel(2)

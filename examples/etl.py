@@ -2,7 +2,8 @@
 
     uv run python examples/etl.py [store.db]
 
-Run it twice: the cached ``extract`` is not executed the second time. Then
+Without a store it uses the default one, which ``vetflow runs`` reads. Run it
+twice: the cached ``extract`` is not executed the second time. Then
 look at the run with ``vetflow runs`` and ``vetflow show``.
 """
 
@@ -44,7 +45,7 @@ def load(total: float, peak: Reading) -> str:
 flow = vf.Flow("etl", [extract, total, peak, load], max_parallel=2)
 
 if __name__ == "__main__":
-    store = sys.argv[1] if len(sys.argv) > 1 else "etl.db"
+    store = sys.argv[1] if len(sys.argv) > 1 else None
     report = vf.run(flow, store=store, source="sensors.csv")
     print(report.run_id, report.state)
     print(report.outputs["load"])

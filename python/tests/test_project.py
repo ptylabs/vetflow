@@ -1,10 +1,13 @@
 """Flows belong to a project, so that projects can share one store."""
 
+import os
 import sqlite3
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+
+import pytest
 
 import vetflow as vf
 from vetflow._flow import _default_project
@@ -67,3 +70,34 @@ def test_two_projects_with_the_same_flow_keep_their_own_cache(tmp_path: Path) ->
     with sqlite3.connect(store) as db:
         projects = [row[0] for row in db.execute("SELECT project FROM runs")]
     assert sorted(projects) == ["sales", "weather", "weather"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="checks the Linux data folder")
+def test_without_a_store_runs_go_to_the_user_data_folder(tmp_path: Path) -> None:
+    script = tmp_path / "flows.py"
+    script.write_text(
+        textwrap.dedent(
+            """
+            import vetflow as vf
+
+            @vf.task
+            def one() -> int:
+                return 1
+
+            assert vf.run(vf.Flow("etl", [one], project="home")).ok
+            """
+        )
+    )
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("VETFLOW_STORE", "XDG_DATA_HOME")
+    }
+    env["HOME"] = str(tmp_path)
+    subprocess.run([sys.executable, str(script)], env=env, check=True)
+
+    store = tmp_path / ".local" / "share" / "vetflow" / "vetflow.db"
+    with sqlite3.connect(store) as db:
+        assert db.execute("SELECT project, flow FROM runs").fetchall() == [
+            ("home", "etl")
+        ]

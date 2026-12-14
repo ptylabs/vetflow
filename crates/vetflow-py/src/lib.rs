@@ -34,6 +34,7 @@ type Report = (String, String, Vec<(String, String)>, String);
 
 /// Starts a new run of the flow, or continues `run_id` when given, and blocks
 /// until it ends. Ctrl-C stops waiting and leaves the run to be resumed.
+/// Without `store` it uses the default store of the machine.
 #[pyfunction]
 #[pyo3(signature = (project, name, max_parallel, tasks, params, store, run_id=None))]
 #[allow(clippy::too_many_arguments)]
@@ -44,9 +45,13 @@ fn run(
     max_parallel: usize,
     tasks: Vec<TaskSpec>,
     params: String,
-    store: PathBuf,
+    store: Option<PathBuf>,
     run_id: Option<String>,
 ) -> PyResult<Report> {
+    let store = match store {
+        Some(store) => store,
+        None => vetflow_core::default_store().map_err(to_py_err)?,
+    };
     let mut flow = Flow::new(name)
         .in_project(project)
         .max_parallel(max_parallel);

@@ -78,7 +78,7 @@ takes 30 seconds by default.
 **Embedded.** Your program owns the process. Nothing else to deploy.
 
 ```python
-vf.run(flow, store="runs.db")
+vf.run(flow)
 ```
 
 **Daemon.** One long-lived process runs the schedules of every registered
@@ -87,7 +87,7 @@ daemon is your own binary.
 
 ```rust
 let nightly = Schedule::cron("0 3 * * *", "Europe/Madrid")?;
-Daemon::new(Engine::new("runs.db"))
+Daemon::new(Engine::new(default_store()?))
     .flow(report, [nightly])
     .run(shutdown)
     .await?;
@@ -104,7 +104,7 @@ flow may overlap if one takes longer than the interval between them.
 The `vetflow serve` binary will load flows from a manifest:
 
 ```sh
-vetflow serve --store runs.db flows/
+vetflow serve flows/
 vetflow runs --flow daily-report
 vetflow ui
 vetflow replay <run> --from summarize

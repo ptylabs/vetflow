@@ -27,14 +27,16 @@ def total(extract: list[float]) -> float:
     return sum(extract)
 
 flow = vf.Flow("etl", [extract, total])
-report = vf.run(flow, store="runs.db", source="sensors.csv")
+report = vf.run(flow, source="sensors.csv")
 print(report.state, report.outputs["total"])
 ```
 
-Every state change goes to `runs.db`. Run it again and `extract` comes from
-the cache, and if the process dies halfway, `vf.resume(flow, run_id)` carries
-on where it stopped. `vetflow runs` and `vetflow show <run>` show what
-happened. A full example is in [examples/etl.py](examples/etl.py).
+Every state change goes to one store per user, kept in the system's data
+folder and shared by every vetflow program on the machine, so nothing is
+written into the repository. Run it again and `extract` comes from the cache,
+and if the process dies halfway, `vf.resume(flow, run_id)` carries on where it
+stopped. `vetflow runs` and `vetflow show <run>` show what happened, from any
+folder, much like `docker ps`. A full example is in [examples/etl.py](examples/etl.py).
 
 vetflow is not published yet. From a clone, `uv sync` builds it and
 `uv run python examples/etl.py` runs the example.
@@ -86,7 +88,7 @@ def summarize(docs: list[Doc]) -> Summary: ...
 @vf.task(depends_on=vf.when(summarize.verified))
 def publish(summary: Summary): ...
 
-vf.run(publish, url="https://example.com", store="runs.db")
+vf.run(publish, url="https://example.com")
 ```
 
 ## What it is not

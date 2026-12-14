@@ -155,12 +155,14 @@ class Flow:
 
 
 def run(
-    flow: Flow, *, store: str | os.PathLike[str] = "vetflow.db", **params: Any
+    flow: Flow, *, store: str | os.PathLike[str] | None = None, **params: Any
 ) -> Report:
     """Runs the flow until it ends and returns how it went.
 
     Keyword arguments other than ``store`` are the run parameters. They are
-    stored with the run, so they must be convertible to JSON.
+    stored with the run, so they must be convertible to JSON. Without a
+    ``store``, the run goes to the store every vetflow program on this machine
+    shares, given by ``VETFLOW_STORE`` or kept in the user's data folder.
     """
     missing = flow.missing_params(params)
     if missing:
@@ -171,7 +173,7 @@ def run(
 
 
 def resume(
-    flow: Flow, run_id: str, *, store: str | os.PathLike[str] = "vetflow.db"
+    flow: Flow, run_id: str, *, store: str | os.PathLike[str] | None = None
 ) -> Report:
     """Continues a run that stopped halfway, with the parameters it started with."""
     return _run(flow, store, "{}", run_id)

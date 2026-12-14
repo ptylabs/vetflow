@@ -2,20 +2,24 @@
 //!
 //! cargo run -p vetflow-core --example daemon [store.db]
 //!
+//! Without a store it uses the default one, which `vetflow runs` reads.
+//!
 //! Stop it with Ctrl-C. A run it leaves unfinished is continued the next time
 //! it starts, and so is one left behind by a daemon that was killed.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::json;
-use vetflow_core::{CancellationToken, Daemon, Engine, Flow, Schedule, Task};
+use vetflow_core::{CancellationToken, Daemon, Engine, Flow, Schedule, Task, default_store};
 
 #[tokio::main]
 async fn main() -> Result<(), vetflow_core::Error> {
     tracing_subscriber::fmt().with_target(false).init();
-    let store = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "daemon.db".into());
+    let store = match std::env::args_os().nth(1) {
+        Some(path) => PathBuf::from(path),
+        None => default_store()?,
+    };
 
     let flow = Flow::new("heartbeat")
         .task(Task::new("measure", |_| async {

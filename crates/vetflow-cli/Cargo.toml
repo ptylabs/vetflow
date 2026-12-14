@@ -26,4 +26,5 @@ serde_json.workspace = true
 vetflow-core.workspace = true
 
 [dev-dependencies]
+ulid.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
