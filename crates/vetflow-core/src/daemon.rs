@@ -16,12 +16,12 @@ use crate::{Engine, Error, Flow, RunReport, Schedule, Store};
 /// Runs registered flows on their schedules.
 ///
 /// ```no_run
-/// use vetflow_core::{CancellationToken, Daemon, Engine, Flow, Schedule, Task};
+/// use vetflow_core::{CancellationToken, Daemon, Engine, Flow, Schedule, Task, default_store};
 ///
 /// # async fn demo() -> Result<(), vetflow_core::Error> {
 /// let flow = Flow::new("report").task(Task::new("build", |_| async { Ok(1.into()) }));
 /// let nightly = Schedule::cron("0 3 * * *", "Europe/Madrid")?;
-/// Daemon::new(Engine::new("runs.db"))
+/// Daemon::new(Engine::new(default_store()?))
 ///     .flow(flow, [nightly])
 ///     .run(CancellationToken::new())
 ///     .await
