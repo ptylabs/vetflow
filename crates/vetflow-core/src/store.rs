@@ -3,7 +3,7 @@
 
 use std::path::Path;
 use std::str::FromStr;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -11,6 +11,9 @@ use serde_json::Value;
 use crate::{Error, RunState, TaskState};
 
 const SCHEMA: &str = include_str!("schema.sql");
+
+/// How long a connection waits for another one to finish writing.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A pause, resume, cancel or retry request for a run, written by any process (CLI,
 /// daemon) and applied by the process that executes the run.
@@ -124,8 +127,8 @@ impl Store {
     /// WAL lets readers work while one writer commits.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        conn.pragma_update(None, "journal_mode", "wal")?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        enable_wal(&conn)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self { conn })
@@ -570,6 +573,26 @@ fn insert_transition(conn: &Connection, t: &Transition<'_>) -> Result<(), Error>
         ],
     )?;
     Ok(())
+}
+
+/// Switches the store to WAL. On a new file SQLite answers `database is
+/// locked` straight away, without waiting for the busy timeout, when another
+/// connection is switching it at the same moment, so this retries for as long
+/// as the busy timeout would have waited.
+fn enable_wal(conn: &Connection) -> Result<(), Error> {
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        match conn.pragma_update(None, "journal_mode", "wal") {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
 }
 
 fn parse<T: FromStr<Err = String>>(s: &str) -> Result<T, Error> {
