@@ -58,36 +58,67 @@ pub fn unregister(store: &Store, name: &str, json: bool) -> Result {
     Ok(())
 }
 
-/// Registered projects, with when each one runs a schedule next.
+/// Registered projects, what their process is doing and when each one runs a
+/// schedule next. Without a live supervisor no process is running, whatever
+/// the store last recorded.
 pub fn ps(store: &Store, json: bool) -> Result {
     let projects = store.registered_projects()?;
+    let supervised = store.supervised()?;
     let mut rows = Vec::new();
     let mut out = Vec::new();
     for project in &projects {
         let next = store.next_schedule(&project.name)?;
+        let process = match store.project_process(&project.name)? {
+            Some(process) if supervised => Some(process),
+            _ => None,
+        };
+        let state = match &process {
+            Some(process) => process.state.clone(),
+            None if supervised => "starting".into(),
+            None => "not supervised".into(),
+        };
         rows.push(vec![
             project.name.clone(),
+            state.clone(),
+            output::or_dash(
+                process
+                    .as_ref()
+                    .and_then(|p| p.pid)
+                    .map(|pid| pid.to_string()),
+            ),
+            output::or_dash(process.as_ref().map(|p| output::time(p.since))),
             output::or_dash(next.map(output::time)),
             project.folder.display().to_string(),
-            project.command.join(" "),
         ]);
         out.push(serde_json::json!({
             "name": project.name,
             "folder": project.folder,
             "command": project.command,
             "registered_at": project.registered_at,
+            "state": state,
+            "pid": process.as_ref().and_then(|p| p.pid),
+            "since": process.as_ref().map(|p| p.since),
+            "detail": process.as_ref().and_then(|p| p.detail.clone()),
             "next_schedule": next,
         }));
     }
     if json {
         println!("{}", serde_json::to_string_pretty(&out)?);
-    } else if projects.is_empty() {
+        return Ok(());
+    }
+    if projects.is_empty() {
         println!("no projects registered, add one with vetflow register");
-    } else {
-        print!(
-            "{}",
-            output::table(&["PROJECT", "NEXT RUN", "FOLDER", "COMMAND"], &rows)
-        );
+        return Ok(());
+    }
+    print!(
+        "{}",
+        output::table(
+            &["PROJECT", "STATE", "PID", "SINCE", "NEXT RUN", "FOLDER"],
+            &rows
+        )
+    );
+    if !supervised {
+        println!("\nno supervisor is running, start one with vetflow supervise");
     }
     Ok(())
 }
