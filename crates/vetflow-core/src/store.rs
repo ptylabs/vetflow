@@ -80,7 +80,6 @@ pub struct TaskSnapshot {
 /// What a run is, as read by [`Store::run_info`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunInfo {
-    /// Empty for runs made before stores knew about projects.
     pub project: String,
     pub flow: String,
     pub params: Value,
@@ -115,7 +114,6 @@ pub struct ProjectProcess {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct RunSummary {
     pub id: String,
-    /// Empty for runs made before stores knew about projects.
     pub project: String,
     pub flow: String,
     /// Unix milliseconds.
@@ -159,15 +157,17 @@ pub struct Store {
 
 impl Store {
     /// Opens or creates a store. Several processes may open the same file:
-    /// WAL lets readers work while one writer commits. A store written by
-    /// an earlier vetflow is migrated, one written by a later vetflow is
-    /// refused with [`Error::StoreTooNew`].
+    /// WAL lets readers work while one writer commits. A store of another
+    /// format than [`crate::STORE_FORMAT`] is refused with
+    /// [`Error::StoreFormat`] and left as it is.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        // The format is checked first, so that a store this build refuses is
+        // not even switched to WAL.
+        schema::prepare(&mut conn)?;
         enable_wal(&conn)?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        schema::migrate(&mut conn)?;
         Ok(Self { conn })
     }
 

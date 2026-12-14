@@ -91,13 +91,13 @@ release are in [docs/releasing.md](docs/releasing.md).
 
 ## Changing the store
 
-The store file is what users keep between upgrades, so its format only moves
-forward through migrations. To add a table or a column, add the next numbered
-file in `crates/vetflow-core/src/migrations/` and list it in `MIGRATIONS` in
-`crates/vetflow-core/src/schema.rs`. Never edit a migration that is already on
-`main`, since stores out there have applied it. The tests in
-`crates/vetflow-core/tests/schema.rs` open a store saved by vetflow 0.0.0, and
-a new migration should keep them passing and add a check of its own.
+The whole store is described in `crates/vetflow-core/src/schema.sql`, and
+there are no migrations. A store file holds one format and is never rewritten
+by an upgrade. To add a table or a column, edit `schema.sql` and raise
+`STORE_FORMAT` in `crates/vetflow-core/src/schema.rs` in the same commit. The
+default store's file name carries the format, so a vetflow with the new format
+starts its own file and older ones keep theirs. Raise it once per release at
+most, even if `schema.sql` changes several times before it.
 
 ## Checks
 

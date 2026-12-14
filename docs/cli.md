@@ -49,9 +49,13 @@ folder. A missing store is an error, never created.
 
 | System | Default store |
 | --- | --- |
-| Linux | `$XDG_DATA_HOME/vetflow/vetflow.db`, or `~/.local/share/vetflow/vetflow.db` |
-| macOS | `~/Library/Application Support/vetflow/vetflow.db` |
-| Windows | `%LOCALAPPDATA%\vetflow\vetflow.db` |
+| Linux | `$XDG_DATA_HOME/vetflow/store-v1.db`, or `~/.local/share/vetflow/store-v1.db` |
+| macOS | `~/Library/Application Support/vetflow/store-v1.db` |
+| Windows | `%LOCALAPPDATA%\vetflow\store-v1.db` |
+
+The number in the file name is the store format. A vetflow with a new format
+starts a new file, and `vetflow runs` and `vetflow ps` mention the files of
+earlier formats left in the folder, whose runs only the older vetflow reads.
 
 ```sh
 vetflow runs [--project P] [--flow F] [--state S]  # list runs

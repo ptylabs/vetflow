@@ -96,7 +96,7 @@ def test_without_a_store_runs_go_to_the_user_data_folder(tmp_path: Path) -> None
     env["HOME"] = str(tmp_path)
     subprocess.run([sys.executable, str(script)], env=env, check=True)
 
-    store = tmp_path / ".local" / "share" / "vetflow" / "vetflow.db"
+    store = tmp_path / ".local" / "share" / "vetflow" / "store-v1.db"
     with sqlite3.connect(store) as db:
         assert db.execute("SELECT project, flow FROM runs").fetchall() == [
             ("home", "etl")

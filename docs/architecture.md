@@ -34,11 +34,13 @@ Each layer is usable without the ones above it.
   behaviour is identical from both languages.
 - **One file of state.** SQLite in WAL mode by default. The store is a trait,
   so Postgres can be added without touching the executor.
-- **The store carries its version.** Opening a store written by an earlier
-  vetflow migrates it in place, so upgrading never loses runs or cache.
-  A store written by a later vetflow is refused rather than guessed at.
-  Migrations live in `crates/vetflow-core/src/migrations/`, one file per
-  version, and are never edited once released.
+- **A store has one format and is never migrated.** The format number is
+  part of the default store's file name, as in `store-v1.db`, so a vetflow
+  with a new format starts a new file and an older vetflow on the same
+  machine keeps working with its own. A store of another format is refused
+  and left untouched. Runs and cache do not move to a new format, which is
+  acceptable while the format still changes. Once it settles it will be
+  frozen, and any later change will follow a documented upgrade path.
 - **Content addressing.** Outputs are stored by hash; a task result is a
   pointer, which makes caching and replay the same mechanism.
 - **Process boundary as the polyglot contract.** JSON messages over a
