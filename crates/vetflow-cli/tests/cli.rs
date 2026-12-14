@@ -249,3 +249,54 @@ async fn retries_a_failed_task_and_the_daemon_finishes_the_run() {
         .unwrap();
     assert_eq!((flaky.state.as_str(), flaky.attempt), ("done", 2));
 }
+
+#[cfg(target_os = "linux")]
+/// `vetflow` run with no `--store`, with `env` and nothing else that could
+/// point it to a store.
+fn vetflow_default(env: &[(&str, &Path)], args: &[&str]) -> (bool, String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vetflow"));
+    command
+        .args(args)
+        .env_remove("VETFLOW_STORE")
+        .env_remove("XDG_DATA_HOME");
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let out = command.output().expect("run vetflow");
+    let text = |b: Vec<u8>| String::from_utf8(b).expect("utf-8 output");
+    (out.status.success(), text(out.stdout), text(out.stderr))
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn without_a_store_it_reads_the_one_in_the_user_data_folder() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = std::env::temp_dir().join(format!("vetflow-home-{}", ulid::Ulid::generate()));
+    let env = [("HOME", home.as_path())];
+    let expected = home.join(".local/share/vetflow/vetflow.db");
+
+    let (ok, _, stderr) = vetflow_default(&env, &["runs"]);
+    assert!(!ok);
+    assert!(stderr.contains(&expected.display().to_string()), "{stderr}");
+    let folder = std::fs::metadata(expected.parent().unwrap()).unwrap();
+    assert_eq!(folder.permissions().mode() & 0o777, 0o700);
+
+    let flow = Flow::new("demo")
+        .in_project("home")
+        .task(Task::new("one", |_| async { Ok(json!(1)) }));
+    Engine::new(&expected).run(&flow, json!({})).await.unwrap();
+    let (ok, stdout, stderr) = vetflow_default(&env, &["runs"]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("home"), "{stdout}");
+
+    let elsewhere = home.join("elsewhere.db");
+    let (_, _, stderr) =
+        vetflow_default(&[("HOME", &home), ("VETFLOW_STORE", &elsewhere)], &["runs"]);
+    assert!(
+        stderr.contains("elsewhere.db"),
+        "VETFLOW_STORE wins: {stderr}"
+    );
+
+    std::fs::remove_dir_all(&home).ok();
+}

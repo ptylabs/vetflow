@@ -17,14 +17,10 @@ use vetflow_core::{Control, Store};
 #[derive(Parser)]
 #[command(name = "vetflow", version, about = "Inspect and control vetflow runs")]
 struct Cli {
-    /// Store file.
-    #[arg(
-        long,
-        global = true,
-        env = "VETFLOW_STORE",
-        default_value = "vetflow.db"
-    )]
-    store: PathBuf,
+    /// Store file. Without it, `VETFLOW_STORE` or the store every vetflow
+    /// program on this machine uses by default, in the user's data folder.
+    #[arg(long, global = true)]
+    store: Option<PathBuf>,
     /// Print JSON instead of tables.
     #[arg(long, global = true)]
     json: bool,
@@ -108,7 +104,11 @@ where
 }
 
 fn run(cli: &Cli) -> Result {
-    let mut store = open(&cli.store)?;
+    let path = match &cli.store {
+        Some(path) => path.clone(),
+        None => vetflow_core::default_store()?,
+    };
+    let mut store = open(&path)?;
     match &cli.command {
         Command::Runs {
             project,
