@@ -27,7 +27,7 @@ def clean(extract: list[Row]) -> list[Row]:
     return [r for r in extract if r.valid]
 
 flow = vf.Flow("clean-rows", [extract, clean])
-report = vf.run(flow, store="runs.db", path="rows.csv")
+report = vf.run(flow, path="rows.csv")
 ```
 
 Values travel between tasks as JSON, and type hints are the contract. With

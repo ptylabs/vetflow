@@ -49,9 +49,9 @@ flow = vf.Flow("weather", [fetch, average, report])
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
-        result = vf.resume(flow, sys.argv[1], store="weather.db")
+        result = vf.resume(flow, sys.argv[1])
     else:
-        result = vf.run(flow, store="weather.db", city="Madrid")
+        result = vf.run(flow, city="Madrid")
     print(result.run_id, result.state, result.outputs.get("report"))
 ```
 
@@ -79,8 +79,8 @@ edit the body of `fetch`, and it runs again.
 ## Look at what happened
 
 ```sh
-vetflow --store weather.db runs
-vetflow --store weather.db show 01M9QQ73
+vetflow runs
+vetflow show 01M9QQ73
 ```
 
 `runs` lists the runs, newest first. `show` takes a run id, or any prefix of
@@ -105,7 +105,7 @@ BREAK_REPORT=1 python flow.py
 is down`. Once the cause is fixed, ask for a retry and resume the run.
 
 ```sh
-vetflow --store weather.db retry 01M9QQ76/report
+vetflow retry 01M9QQ76/report
 python flow.py 01M9QQ7600WE62G7YGN0552WNR
 ```
 

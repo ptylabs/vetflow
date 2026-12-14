@@ -99,7 +99,7 @@ uv venv && uv pip install vetflow
 curl -O https://raw.githubusercontent.com/ptylabs/vetflow/main/examples/etl.py
 uv run python etl.py
 cargo install vetflow-cli
-vetflow --store etl.db runs
+vetflow runs
 ```
 
 ## Every release after that

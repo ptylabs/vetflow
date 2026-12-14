@@ -16,7 +16,7 @@ cargo add tokio --features macros,rt-multi-thread,time
 use std::time::Duration;
 
 use serde_json::json;
-use vetflow::{Engine, Flow, Task};
+use vetflow::{Engine, Flow, Task, default_store};
 
 #[tokio::main]
 async fn main() -> Result<(), vetflow::Error> {
@@ -38,7 +38,7 @@ async fn main() -> Result<(), vetflow::Error> {
             .retries(2),
         );
 
-    let report = Engine::new("weather.db").run(&flow, json!({})).await?;
+    let report = Engine::new(default_store()?).run(&flow, json!({})).await?;
     println!("{} {} {}", report.run_id, report.state, report.outputs["average"]);
     Ok(())
 }

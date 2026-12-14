@@ -42,8 +42,16 @@ Secrets are always shown redacted.
 
 ## Commands
 
-Every command takes `--store <file>` (or `VETFLOW_STORE`; default
-`vetflow.db`) and `--json`. A missing store is an error, never created.
+Every command takes `--json`, and `--store <file>` to read another store.
+Without it the command reads `VETFLOW_STORE` when set, and otherwise the store
+every vetflow program on the machine uses by default, so it works from any
+folder. A missing store is an error, never created.
+
+| System | Default store |
+| --- | --- |
+| Linux | `$XDG_DATA_HOME/vetflow/vetflow.db`, or `~/.local/share/vetflow/vetflow.db` |
+| macOS | `~/Library/Application Support/vetflow/vetflow.db` |
+| Windows | `%LOCALAPPDATA%\vetflow\vetflow.db` |
 
 ```sh
 vetflow runs [--project P] [--flow F] [--state S]  # list runs
