@@ -35,9 +35,11 @@ type Report = (String, String, Vec<(String, String)>, String);
 /// Starts a new run of the flow, or continues `run_id` when given, and blocks
 /// until it ends. Ctrl-C stops waiting and leaves the run to be resumed.
 #[pyfunction]
-#[pyo3(signature = (name, max_parallel, tasks, params, store, run_id=None))]
+#[pyo3(signature = (project, name, max_parallel, tasks, params, store, run_id=None))]
+#[allow(clippy::too_many_arguments)]
 fn run(
     py: Python<'_>,
+    project: String,
     name: String,
     max_parallel: usize,
     tasks: Vec<TaskSpec>,
@@ -45,7 +47,9 @@ fn run(
     store: PathBuf,
     run_id: Option<String>,
 ) -> PyResult<Report> {
-    let mut flow = Flow::new(name).max_parallel(max_parallel);
+    let mut flow = Flow::new(name)
+        .in_project(project)
+        .max_parallel(max_parallel);
     for spec in tasks {
         flow = flow.task(task(spec)?);
     }

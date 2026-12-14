@@ -13,15 +13,22 @@ import hashlib
 import inspect
 import json
 import os
+import sys
 import typing
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pydantic
 from pydantic_core import to_jsonable_python
 
 from vetflow import _core
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
 
 class Task:
@@ -108,11 +115,25 @@ class Report:
 
 
 class Flow:
-    """A named set of tasks. Up to ``max_parallel`` of them run at once."""
+    """A named set of tasks. Up to ``max_parallel`` of them run at once.
+
+    The flow belongs to ``project``. Runs are listed by project, and two
+    projects never share cached outputs, even with flows of the same name.
+    By default it is the name in the nearest ``pyproject.toml`` above the file
+    that creates the flow.
+    """
 
     def __init__(
-        self, name: str, tasks: Iterable[Task], *, max_parallel: int = 4
+        self,
+        name: str,
+        tasks: Iterable[Task],
+        *,
+        max_parallel: int = 4,
+        project: str | None = None,
     ) -> None:
+        if project is None:
+            project = _default_project(_caller_folder())
+        self.project = project
         self.name = name
         self.tasks = list(tasks)
         self.max_parallel = max_parallel
@@ -158,9 +179,29 @@ def resume(
 
 def _run(flow: Flow, store: Any, params: str, run_id: str | None) -> Report:
     run_id, state, tasks, outputs = _core.run(
-        flow.name, flow.max_parallel, flow._specs, params, store, run_id
+        flow.project, flow.name, flow.max_parallel, flow._specs, params, store, run_id
     )
     return Report(run_id, state, dict(tasks), json.loads(outputs))
+
+
+def _caller_folder() -> Path:
+    """Folder of the file that created the flow, or the current folder when
+    there is no file, as in an interactive session."""
+    caller = sys._getframe(2).f_globals.get("__file__")
+    return Path(caller).resolve().parent if caller else Path.cwd()
+
+
+def _default_project(start: Path) -> str:
+    """The ``[project] name`` of the nearest ``pyproject.toml`` in ``start`` or
+    above it, the folder holding that file when it has no name, or the name
+    of ``start`` itself when there is no such file."""
+    for folder in [start, *start.parents]:
+        pyproject = folder / "pyproject.toml"
+        if pyproject.is_file():
+            with pyproject.open("rb") as f:
+                name = tomllib.load(f).get("project", {}).get("name")
+            return name or folder.name
+    return start.name or "default"
 
 
 class _Spec:
