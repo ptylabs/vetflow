@@ -118,7 +118,9 @@ pub fn ps(store: &Store, json: bool) -> Result {
         )
     );
     if !supervised {
-        println!("\nno supervisor is running, start one with vetflow supervise");
+        println!(
+            "\nno supervisor is running, start one with vetflow supervise or vetflow service install"
+        );
     }
     Ok(())
 }
