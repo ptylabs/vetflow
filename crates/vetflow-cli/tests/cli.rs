@@ -383,3 +383,116 @@ fn registers_lists_and_unregisters_projects() {
 
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// Polls `vetflow ps --json` until `done` holds for it, failing after 20s.
+#[cfg(target_os = "linux")]
+fn wait_for_ps(store: &Path, what: &str, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let listed = json_of(store, &["ps"]);
+        let projects = listed.as_array().unwrap().clone();
+        if done(&projects) {
+            return projects;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {what}: {projects:?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn project<'a>(projects: &'a [Value], name: &str) -> Option<&'a Value> {
+    projects.iter().find(|p| p["name"] == name)
+}
+
+#[cfg(target_os = "linux")]
+fn alive(pid: u64) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_supervisor_starts_restarts_and_stops_projects() {
+    let root = std::env::temp_dir().join(format!("vetflow-supervise-{}", ulid::Ulid::generate()));
+    std::fs::create_dir_all(&root).unwrap();
+    let store = TempStore(root.join("store.db"));
+    let folder = root.to_str().unwrap();
+    let register = |name: &str, script: &str| {
+        let (ok, _, stderr) = vetflow(
+            &store.0,
+            &[
+                "register", "--name", name, "--folder", folder, "--", "sh", "-c", script,
+            ],
+        );
+        assert!(ok, "{stderr}");
+    };
+    register(
+        "steady",
+        "echo \"$VETFLOW_STORE\" >> steady.log; exec sleep 60",
+    );
+    register("crashing", "exit 3");
+
+    let (_, stdout, _) = vetflow(&store.0, &["ps"]);
+    assert!(stdout.contains("not supervised"), "{stdout}");
+
+    let mut supervisor = Command::new(env!("CARGO_BIN_EXE_vetflow"))
+        .arg("--store")
+        .arg(&store.0)
+        .arg("supervise")
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let projects = wait_for_ps(&store.0, "both projects seen", |ps| {
+        project(ps, "steady").is_some_and(|p| p["state"] == "running")
+            && project(ps, "crashing").is_some_and(|p| p["state"] == "restarting")
+    });
+    let crashing = project(&projects, "crashing").unwrap();
+    assert!(
+        crashing["detail"]
+            .as_str()
+            .unwrap()
+            .contains("exit status: 3"),
+        "{crashing}"
+    );
+    let steady_pid = project(&projects, "steady").unwrap()["pid"]
+        .as_u64()
+        .unwrap();
+    assert!(alive(steady_pid));
+    let log = std::fs::read_to_string(root.join("steady.log")).unwrap();
+    assert_eq!(
+        log.trim(),
+        store.0.to_str().unwrap(),
+        "the project gets the supervisor's store"
+    );
+
+    // A second supervisor waits instead of starting the projects again.
+    let mut second = Command::new(env!("CARGO_BIN_EXE_vetflow"))
+        .arg("--store")
+        .arg(&store.0)
+        .arg("supervise")
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let log = std::fs::read_to_string(root.join("steady.log")).unwrap();
+    assert_eq!(log.lines().count(), 1, "steady was started once");
+    second.kill().unwrap();
+    second.wait().unwrap();
+
+    assert!(vetflow(&store.0, &["unregister", "steady"]).0);
+    wait_for_ps(&store.0, "steady gone", |ps| {
+        project(ps, "steady").is_none()
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(steady_pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!alive(steady_pid), "an unregistered project is stopped");
+
+    supervisor.kill().unwrap();
+    supervisor.wait().unwrap();
+    std::fs::remove_dir_all(&root).ok();
+}

@@ -1,9 +1,12 @@
 """The ``vetflow`` command that comes with the Python package."""
 
 import json
+import signal
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 import vetflow as vf
 
@@ -42,3 +45,23 @@ def test_exit_codes_match_the_rust_binary(tmp_path: Path) -> None:
     missing = vetflow("--store", str(tmp_path / "missing.db"), "runs")
     assert missing.returncode == 1
     assert "store not found" in missing.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT")
+def test_ctrl_c_stops_the_supervisor(tmp_path: Path) -> None:
+    supervisor = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "vetflow",
+            "--store",
+            str(tmp_path / "s.db"),
+            "supervise",
+        ],
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert supervisor.stderr is not None
+    assert "supervising" in supervisor.stderr.readline()
+    supervisor.send_signal(signal.SIGINT)
+    assert supervisor.wait(timeout=5) != 0

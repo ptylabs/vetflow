@@ -98,6 +98,19 @@ pub struct RegisteredProject {
     pub registered_at: i64,
 }
 
+/// What the supervisor last recorded about the process of a project.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ProjectProcess {
+    pub project: String,
+    /// `running` or `restarting`.
+    pub state: String,
+    pub pid: Option<u32>,
+    /// Unix milliseconds.
+    pub since: i64,
+    /// Why it is restarting, such as `exited with status 1`.
+    pub detail: Option<String>,
+}
+
 /// A run as listed by [`Store::runs`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct RunSummary {
@@ -448,6 +461,83 @@ impl Store {
         .collect()
     }
 
+    /// Becomes the supervisor of this store, or stays it, until `ttl` from
+    /// now. False while another owner holds an unexpired lease.
+    pub fn claim_supervisor(&self, owner: &str, ttl: Duration) -> Result<bool, Error> {
+        let now = now_ms();
+        let taken = self.conn.execute(
+            "INSERT INTO supervisor (id, owner, lease_until) VALUES (1, ?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET owner = ?1, lease_until = ?2
+             WHERE supervisor.owner = ?1 OR supervisor.lease_until <= ?3",
+            params![owner, now.saturating_add(millis(ttl)), now],
+        )?;
+        Ok(taken == 1)
+    }
+
+    /// Gives up the supervisor lease so another one can take over at once.
+    pub fn release_supervisor(&self, owner: &str) -> Result<(), Error> {
+        self.conn
+            .execute("DELETE FROM supervisor WHERE owner = ?1", [owner])?;
+        Ok(())
+    }
+
+    /// Whether some supervisor holds an unexpired lease on this store.
+    pub fn supervised(&self) -> Result<bool, Error> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM supervisor WHERE lease_until > ?1)",
+            [now_ms()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Records what the process of a project is doing now.
+    pub fn set_project_process(
+        &self,
+        project: &str,
+        state: &str,
+        pid: Option<u32>,
+        detail: Option<&str>,
+    ) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO project_processes (project, state, pid, since, detail)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (project) DO UPDATE
+             SET state = ?2, pid = ?3, since = ?4, detail = ?5",
+            params![project, state, pid, now_ms(), detail],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets the process of a project, once it is no longer supervised.
+    pub fn clear_project_process(&self, project: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "DELETE FROM project_processes WHERE project = ?1",
+            [project],
+        )?;
+        Ok(())
+    }
+
+    /// The recorded process of a project, if any.
+    pub fn project_process(&self, project: &str) -> Result<Option<ProjectProcess>, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT project, state, pid, since, detail FROM project_processes
+                 WHERE project = ?1",
+                [project],
+                |r| {
+                    Ok(ProjectProcess {
+                        project: r.get(0)?,
+                        state: r.get(1)?,
+                        pid: r.get(2)?,
+                        since: r.get(3)?,
+                        detail: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     /// When the next schedule of a project fires, if it has any.
     pub fn next_schedule(&self, project: &str) -> Result<Option<i64>, Error> {
         Ok(self.conn.query_row(
@@ -769,6 +859,31 @@ mod tests {
 
         store.sync_triggers("p", "f", &[]).unwrap();
         assert_eq!(store.trigger_due("p", "f", &name).unwrap(), None);
+    }
+
+    #[test]
+    fn one_supervisor_at_a_time_and_a_lapsed_one_is_replaced() {
+        let store = Store::open(":memory:").unwrap();
+        assert!(!store.supervised().unwrap());
+        assert!(store.claim_supervisor("a", TTL).unwrap());
+        assert!(
+            store.claim_supervisor("a", TTL).unwrap(),
+            "the owner renews"
+        );
+        assert!(!store.claim_supervisor("b", TTL).unwrap());
+        assert!(store.supervised().unwrap());
+
+        assert!(store.claim_supervisor("a", Duration::ZERO).unwrap());
+        assert!(
+            !store.supervised().unwrap(),
+            "a lapsed lease supervises nothing"
+        );
+        assert!(store.claim_supervisor("b", TTL).unwrap());
+
+        store.release_supervisor("a").unwrap();
+        assert!(store.supervised().unwrap(), "only the owner releases");
+        store.release_supervisor("b").unwrap();
+        assert!(store.claim_supervisor("c", TTL).unwrap());
     }
 
     #[test]
