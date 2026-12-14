@@ -37,7 +37,8 @@ pub use schema::STORE_VERSION;
 pub use secret::{Secret, SecretRef};
 pub use state::{RunState, TaskState};
 pub use store::{
-    Control, HistoryEntry, RegisteredProject, RunInfo, RunSummary, Store, TaskSnapshot,
+    Control, HistoryEntry, ProjectProcess, RegisteredProject, RunInfo, RunSummary, Store,
+    TaskSnapshot,
 };
 pub use tokio_util::sync::CancellationToken;
 
