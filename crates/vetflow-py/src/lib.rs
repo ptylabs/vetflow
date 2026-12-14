@@ -8,6 +8,7 @@
 //! they reach a task body as a `Secret` object and never become JSON.
 
 use std::future::Future;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -134,6 +135,7 @@ fn run(
 #[pyfunction]
 #[pyo3(signature = (flows, store))]
 fn serve(py: Python<'_>, flows: Vec<FlowSpec>, store: Option<PathBuf>) -> PyResult<()> {
+    log_to_stderr();
     let mut daemon = Daemon::new(Engine::new(store_or_default(store)?));
     for spec in flows {
         let schedules = spec
@@ -156,6 +158,18 @@ fn serve(py: Python<'_>, flows: Vec<FlowSpec>, store: Option<PathBuf>) -> PyResu
             }
         }
     })
+}
+
+/// Prints what the daemon does, such as a schedule that fired or was skipped
+/// and a run it continues, to stderr. Nothing else in the process listens to
+/// these events, so without it a served project says nothing. A second call,
+/// or one after the program installed its own subscriber, changes nothing.
+fn log_to_stderr() {
+    let _ = tracing_subscriber::fmt()
+        .with_target(false)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .try_init();
 }
 
 /// Runs `work` on a new tokio runtime. Task bodies need the Python
