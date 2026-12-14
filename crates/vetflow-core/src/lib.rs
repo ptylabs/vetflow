@@ -31,9 +31,9 @@ mod store;
 pub use daemon::Daemon;
 pub use engine::{Engine, RunReport};
 pub use flow::{Flow, Task, TaskCtx, TaskError};
-pub use location::default_store;
+pub use location::{default_store, older_default_stores};
 pub use schedule::Schedule;
-pub use schema::STORE_VERSION;
+pub use schema::STORE_FORMAT;
 pub use secret::{Secret, SecretRef};
 pub use state::{RunState, TaskState};
 pub use store::{
@@ -67,9 +67,9 @@ pub enum Error {
     #[error("corrupt store: {0}")]
     Corrupt(String),
     #[error(
-        "the store is at version {found} but this vetflow only knows up to version {supported}, upgrade vetflow to use it"
+        "the store has format {found} and this vetflow uses format {expected}, open it with the vetflow that wrote it or use another store"
     )]
-    StoreTooNew { found: u32, supported: u32 },
+    StoreFormat { found: u32, expected: u32 },
     #[error("store location: {0}")]
     StoreLocation(String),
 }

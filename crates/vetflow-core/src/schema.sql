@@ -1,0 +1,96 @@
+-- The store, written whole into every new store file. Its format number is
+-- STORE_FORMAT in schema.rs: change this file and raise that number in the
+-- same commit. A store of another format is never changed, see schema.rs.
+
+CREATE TABLE runs (
+    id          TEXT PRIMARY KEY,           -- ULID
+    project     TEXT NOT NULL,
+    flow        TEXT NOT NULL,
+    params      TEXT NOT NULL,              -- JSON
+    created_at  INTEGER NOT NULL            -- unix ms
+);
+
+-- Content-addressed values: hash is the BLAKE3 of data.
+CREATE TABLE blobs (
+    hash  TEXT PRIMARY KEY,
+    data  BLOB NOT NULL
+);
+
+-- Append-only history. The current state of a task (or of the run, when
+-- task IS NULL) is its last row; rows are never updated.
+CREATE TABLE transitions (
+    seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id   TEXT NOT NULL REFERENCES runs(id),
+    task     TEXT,
+    attempt  INTEGER NOT NULL DEFAULT 0,
+    state    TEXT NOT NULL,
+    reason   TEXT,
+    actor    TEXT NOT NULL,                 -- scheduler | policy | user:<name>
+    output   TEXT REFERENCES blobs(hash),
+    at       INTEGER NOT NULL
+);
+CREATE INDEX transitions_by_task ON transitions(run_id, task, seq);
+
+CREATE TABLE cache (
+    key     TEXT PRIMARY KEY,
+    output  TEXT NOT NULL REFERENCES blobs(hash),
+    at      INTEGER NOT NULL
+);
+
+-- Pause, resume and cancel requests, applied by the process running the run.
+CREATE TABLE controls (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id        TEXT NOT NULL REFERENCES runs(id),
+    action        TEXT NOT NULL,
+    task          TEXT,
+    actor         TEXT NOT NULL,
+    requested_at  INTEGER NOT NULL,
+    applied_at    INTEGER
+);
+CREATE INDEX controls_pending ON controls(run_id) WHERE applied_at IS NULL;
+
+-- Runs that have not finished, with the process executing each one. The row
+-- appears with the run and is deleted when the run ends.
+CREATE TABLE active_runs (
+    run_id       TEXT PRIMARY KEY REFERENCES runs(id),
+    owner        TEXT,                      -- NULL while nobody executes it
+    lease_until  INTEGER NOT NULL DEFAULT 0 -- unix ms, free once it has passed
+);
+
+-- When each schedule of a flow fires next. Starting a run and moving due_at
+-- forward happen in one transaction, so an occurrence starts one run at most.
+CREATE TABLE triggers (
+    project  TEXT NOT NULL,
+    flow     TEXT NOT NULL,
+    name     TEXT NOT NULL,                 -- the schedule and its parameters
+    due_at   INTEGER NOT NULL,              -- unix ms
+    PRIMARY KEY (project, flow, name)
+);
+
+-- Projects registered with `vetflow register`, so that one supervisor per
+-- machine can start the process of each of them in its own folder.
+CREATE TABLE registered_projects (
+    name           TEXT PRIMARY KEY,
+    folder         TEXT NOT NULL,           -- absolute path
+    command        TEXT NOT NULL,           -- JSON array of the program and its arguments
+    registered_at  INTEGER NOT NULL         -- unix ms
+);
+
+-- The supervisor that starts registered projects. There is one row at most,
+-- whoever holds its lease is the supervisor, and a second one waits until
+-- the lease lapses.
+CREATE TABLE supervisor (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    owner        TEXT NOT NULL,
+    lease_until  INTEGER NOT NULL           -- unix ms
+);
+
+-- What the supervisor last saw of each project's process. Only meaningful
+-- while the supervisor lease is alive.
+CREATE TABLE project_processes (
+    project  TEXT PRIMARY KEY,
+    state    TEXT NOT NULL,                 -- running | restarting
+    pid      INTEGER,
+    since    INTEGER NOT NULL,              -- unix ms
+    detail   TEXT                           -- why it is restarting
+);

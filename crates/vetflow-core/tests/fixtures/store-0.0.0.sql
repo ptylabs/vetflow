@@ -1,5 +1,5 @@
 -- A store written by vetflow 0.0.0 (examples/etl.rs run twice), as dumped
--- by sqlite3 .dump. Tests load it to check that old stores still open.
+-- by sqlite3 .dump. Tests load it to check that old stores are refused untouched.
 PRAGMA foreign_keys=OFF;
 BEGIN TRANSACTION;
 CREATE TABLE runs (

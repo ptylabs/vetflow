@@ -6,16 +6,18 @@
 
 use std::path::PathBuf;
 
-use crate::Error;
+use crate::{Error, STORE_FORMAT};
 
 /// The store to use when none is given. It is `VETFLOW_STORE` when that is
-/// set, and otherwise `vetflow.db` in the per-user data folder of the system.
+/// set, and otherwise a file in the per-user data folder of the system whose
+/// name carries the store format, so that a vetflow with another format
+/// keeps its own file next to this one.
 ///
 /// | System | Store |
 /// | --- | --- |
-/// | Linux and other Unix | `$XDG_DATA_HOME/vetflow/vetflow.db`, or `~/.local/share/vetflow/vetflow.db` |
-/// | macOS | `~/Library/Application Support/vetflow/vetflow.db` |
-/// | Windows | `%LOCALAPPDATA%\vetflow\vetflow.db` |
+/// | Linux and other Unix | `$XDG_DATA_HOME/vetflow/store-v1.db`, or `~/.local/share/vetflow/store-v1.db` |
+/// | macOS | `~/Library/Application Support/vetflow/store-v1.db` |
+/// | Windows | `%LOCALAPPDATA%\vetflow\store-v1.db` |
 ///
 /// The `vetflow` folder is created if it is missing, readable only by the
 /// user on Unix. The store file itself is created when it is first opened.
@@ -27,7 +29,27 @@ pub fn default_store() -> Result<PathBuf, Error> {
     create_private_folder(&folder).map_err(|err| {
         Error::StoreLocation(format!("cannot create {}: {err}", folder.display()))
     })?;
-    Ok(folder.join("vetflow.db"))
+    Ok(folder.join(store_file_name(STORE_FORMAT)))
+}
+
+/// Default stores of earlier formats still in the data folder, oldest first.
+/// They belong to an older vetflow and this one does not read them, so the
+/// CLI mentions them instead of letting their runs look lost. Empty when
+/// `VETFLOW_STORE` is set, since then the default folder is not in use.
+pub fn older_default_stores() -> Result<Vec<PathBuf>, Error> {
+    if std::env::var_os("VETFLOW_STORE").is_some_and(|p| !p.is_empty()) {
+        return Ok(Vec::new());
+    }
+    let folder = data_folder()?.join("vetflow");
+    Ok((0..STORE_FORMAT)
+        .map(|format| folder.join(store_file_name(format)))
+        .filter(|path| path.is_file())
+        .collect())
+}
+
+/// `store-v1.db` for format 1.
+fn store_file_name(format: u32) -> String {
+    format!("store-v{format}.db")
 }
 
 /// The folder where the system keeps data of each user's programs.
