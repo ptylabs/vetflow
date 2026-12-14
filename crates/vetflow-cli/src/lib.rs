@@ -5,6 +5,7 @@
 
 mod control;
 mod output;
+mod projects;
 mod view;
 
 use std::error::Error;
@@ -73,6 +74,24 @@ enum Command {
         /// `<run>/<task>`; the run may be a unique prefix.
         target: String,
     },
+    /// Register a project, so that the supervisor starts it: the command that
+    /// serves its flows, run in its folder. Registering again replaces it.
+    Register {
+        /// Project name. By default the one in `pyproject.toml` or
+        /// `Cargo.toml`, or the name of the folder.
+        #[arg(long)]
+        name: Option<String>,
+        /// Folder of the project. By default the current one.
+        #[arg(long)]
+        folder: Option<PathBuf>,
+        /// The command, after `--`, such as `-- uv run python flows.py`.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Stop supervising a project. Its runs stay in the store.
+    Unregister { name: String },
+    /// Registered projects and when each runs a schedule next.
+    Ps,
 }
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -108,6 +127,23 @@ fn run(cli: &Cli) -> Result {
         Some(path) => path.clone(),
         None => vetflow_core::default_store()?,
     };
+    // Registering is how a machine starts using vetflow, so it is the one
+    // command that creates the store when it is missing.
+    if let Command::Register {
+        name,
+        folder,
+        command,
+    } = &cli.command
+    {
+        let store = Store::open(&path)?;
+        return projects::register(
+            &store,
+            name.as_deref(),
+            folder.as_deref(),
+            command,
+            cli.json,
+        );
+    }
     let mut store = open(&path)?;
     match &cli.command {
         Command::Runs {
@@ -153,6 +189,9 @@ fn run(cli: &Cli) -> Result {
                 .ok_or("expected <run>/<task>, for example 01JF3K8Q/summarize")?;
             control::request(&mut store, run, Some(task), Control::Retry, cli.json)
         }
+        Command::Register { .. } => unreachable!("handled before opening the store"),
+        Command::Unregister { name } => projects::unregister(&store, name, cli.json),
+        Command::Ps => projects::ps(&store, cli.json),
     }
 }
 

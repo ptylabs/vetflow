@@ -23,6 +23,7 @@ clap.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 vetflow-core.workspace = true
 
 [dev-dependencies]
