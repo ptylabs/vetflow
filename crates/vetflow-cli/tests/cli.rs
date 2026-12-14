@@ -300,3 +300,86 @@ async fn without_a_store_it_reads_the_one_in_the_user_data_folder() {
 
     std::fs::remove_dir_all(&home).ok();
 }
+
+#[cfg(unix)]
+#[test]
+fn registers_lists_and_unregisters_projects() {
+    let root = std::env::temp_dir().join(format!("vetflow-register-{}", ulid::Ulid::generate()));
+    let weather = root.join("weather");
+    let sales = root.join("sales-repo");
+    std::fs::create_dir_all(&weather).unwrap();
+    std::fs::create_dir_all(&sales).unwrap();
+    std::fs::write(
+        weather.join("pyproject.toml"),
+        "[project]\nname = \"weather\"\n",
+    )
+    .unwrap();
+    std::fs::write(sales.join("Cargo.toml"), "[package]\nname = \"sales\"\n").unwrap();
+    let store = TempStore(root.join("store.db"));
+    let folder = |path: &Path| path.to_str().unwrap().to_string();
+
+    // Registering creates the store, unlike every other command.
+    let (ok, _, stderr) = vetflow(
+        &store.0,
+        &[
+            "register",
+            "--folder",
+            &folder(&weather),
+            "--",
+            "sh",
+            "-c",
+            "sleep 1",
+        ],
+    );
+    assert!(ok, "{stderr}");
+    let (ok, _, stderr) = vetflow(
+        &store.0,
+        &[
+            "register",
+            "--folder",
+            &folder(&sales),
+            "--",
+            "sh",
+            "serve.sh",
+        ],
+    );
+    assert!(ok, "{stderr}");
+
+    let listed = json_of(&store.0, &["ps"]);
+    let names: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["sales", "weather"],
+        "named from Cargo.toml and pyproject.toml"
+    );
+    let command = listed[1]["command"].as_array().unwrap();
+    assert!(
+        Path::new(command[0].as_str().unwrap()).is_absolute(),
+        "the program is looked up in PATH when registering"
+    );
+    assert_eq!(command[1..], [json!("-c"), json!("sleep 1")]);
+
+    let (ok, stdout, _) = vetflow(&store.0, &["ps"]);
+    assert!(ok);
+    assert!(stdout.starts_with("PROJECT"), "{stdout}");
+
+    let (ok, _, stderr) = vetflow(
+        &store.0,
+        &["register", "--name", "other", "--", "no-such-program-here"],
+    );
+    assert!(!ok);
+    assert!(stderr.contains("no-such-program-here"), "{stderr}");
+
+    assert!(vetflow(&store.0, &["unregister", "weather"]).0);
+    let (ok, _, stderr) = vetflow(&store.0, &["unregister", "weather"]);
+    assert!(!ok);
+    assert!(stderr.contains("not registered"), "{stderr}");
+    assert_eq!(json_of(&store.0, &["ps"]).as_array().unwrap().len(), 1);
+
+    std::fs::remove_dir_all(&root).ok();
+}
