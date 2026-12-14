@@ -1,5 +1,6 @@
--- Store schema. Single source of truth for the on-disk format.
--- Before the first release it changes freely; afterwards only by migration.
+-- The store as vetflow 0.0.0 created it, before stores carried a version.
+-- Every statement checks IF NOT EXISTS, so applying it to a 0.0.0 store
+-- changes nothing. Never edit this file, add a new migration instead.
 
 CREATE TABLE IF NOT EXISTS runs (
     id          TEXT PRIMARY KEY,           -- ULID

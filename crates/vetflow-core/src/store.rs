@@ -1,5 +1,6 @@
 //! SQLite store: runs, the append-only transition history, content-addressed
-//! outputs, the cache and control requests. Schema in `schema.sql`.
+//! outputs, the cache and control requests. The format and its versions are
+//! in `schema.rs`.
 
 use std::path::Path;
 use std::str::FromStr;
@@ -8,9 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
-use crate::{Error, RunState, TaskState};
-
-const SCHEMA: &str = include_str!("schema.sql");
+use crate::{Error, RunState, TaskState, schema};
 
 /// How long a connection waits for another one to finish writing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -124,13 +123,15 @@ pub struct Store {
 
 impl Store {
     /// Opens or creates a store. Several processes may open the same file:
-    /// WAL lets readers work while one writer commits.
+    /// WAL lets readers work while one writer commits. A store written by
+    /// an earlier vetflow is migrated, one written by a later vetflow is
+    /// refused with [`Error::StoreTooNew`].
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         enable_wal(&conn)?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        conn.execute_batch(SCHEMA)?;
+        schema::migrate(&mut conn)?;
         Ok(Self { conn })
     }
 
