@@ -2,7 +2,7 @@
 //! SQLite store, and control them (pause, resume, cancel) from any process.
 //!
 //! ```no_run
-//! use vetflow_core::{Engine, Flow, Task};
+//! use vetflow_core::{Engine, Flow, Task, default_store};
 //! use serde_json::json;
 //!
 //! # async fn demo() -> Result<(), vetflow_core::Error> {
@@ -13,7 +13,7 @@
 //!         Ok(json!(rows.iter().sum::<i64>()))
 //!     }).after(["extract"]));
 //!
-//! let report = Engine::new("runs.db").run(&flow, json!({})).await?;
+//! let report = Engine::new(default_store()?).run(&flow, json!({})).await?;
 //! println!("{} {}", report.run_id, report.state);
 //! # Ok(()) }
 //! ```
@@ -21,6 +21,7 @@
 mod daemon;
 mod engine;
 mod flow;
+mod location;
 mod schedule;
 mod schema;
 mod secret;
@@ -30,6 +31,7 @@ mod store;
 pub use daemon::Daemon;
 pub use engine::{Engine, RunReport};
 pub use flow::{Flow, Task, TaskCtx, TaskError};
+pub use location::default_store;
 pub use schedule::Schedule;
 pub use schema::STORE_VERSION;
 pub use secret::{Secret, SecretRef};
@@ -65,4 +67,6 @@ pub enum Error {
         "the store is at version {found} but this vetflow only knows up to version {supported}, upgrade vetflow to use it"
     )]
     StoreTooNew { found: u32, supported: u32 },
+    #[error("store location: {0}")]
+    StoreLocation(String),
 }
