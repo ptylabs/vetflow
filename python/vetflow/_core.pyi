@@ -18,7 +18,7 @@ def run(
     max_parallel: int,
     tasks: list[_TaskSpec],
     params: str,
-    store: str | PathLike[str],
+    store: str | PathLike[str] | None,
     run_id: str | None = None,
 ) -> tuple[str, str, list[tuple[str, str]], str]: ...
 def cli(args: list[str]) -> int: ...
