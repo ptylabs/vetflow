@@ -438,7 +438,9 @@ fn the_supervisor_starts_restarts_and_stops_projects() {
     };
     register(
         "steady",
-        "echo \"$VETFLOW_STORE\" >> steady.log; exec sleep 60",
+        "echo \"$VETFLOW_STORE\" >> steady.log; \
+         trap 'echo stopped >> steady.log; exit 0' TERM; \
+         while true; do sleep 0.1; done",
     );
     register("crashing", "exit 3");
 
@@ -499,6 +501,11 @@ fn the_supervisor_starts_restarts_and_stops_projects() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(!alive(steady_pid), "an unregistered project is stopped");
+    let log = std::fs::read_to_string(root.join("steady.log")).unwrap();
+    assert!(
+        log.ends_with("stopped\n"),
+        "it is asked to stop with SIGTERM before being killed"
+    );
 
     supervisor.kill().unwrap();
     supervisor.wait().unwrap();
