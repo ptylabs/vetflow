@@ -1,0 +1,93 @@
+-- A store written by vetflow 0.0.0 (examples/etl.rs run twice), as dumped
+-- by sqlite3 .dump. Tests load it to check that old stores still open.
+PRAGMA foreign_keys=OFF;
+BEGIN TRANSACTION;
+CREATE TABLE runs (
+    id          TEXT PRIMARY KEY,           -- ULID
+    flow        TEXT NOT NULL,
+    params      TEXT NOT NULL,              -- JSON
+    created_at  INTEGER NOT NULL            -- unix ms
+);
+INSERT INTO runs VALUES('01M9T7GAGSPGJECQW6JTKVQHYM','etl','{}',1797250361881);
+INSERT INTO runs VALUES('01M9T7GB2NRJEBCRBKTKQPA5Z9','etl','{}',1797250362453);
+CREATE TABLE blobs (
+    hash  TEXT PRIMARY KEY,
+    data  BLOB NOT NULL
+);
+INSERT INTO blobs VALUES('bc4620bd682a39f05933b076e81d4e309ef34bd592d733050a72b338c66932d3',X'5b342c382c31352c31362c32332c34325d');
+INSERT INTO blobs VALUES('3db9d7578f9bf60d946a7c2343c597d85d03b70122e424c3f271cfb3323a5b6c',X'313038');
+INSERT INTO blobs VALUES('da136474d7575c325f702bb7aa75f1123864033cc488bf7d9c074eadaf9bd0d3',X'3432');
+INSERT INTO blobs VALUES('2f550e972fee48fce8544ff8a9f0a1e9fac12751e4687eb333b7c2522a27ef52',X'7b226d6178223a34322c2273756d223a3130387d');
+CREATE TABLE transitions (
+    seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id   TEXT NOT NULL REFERENCES runs(id),
+    task     TEXT,
+    attempt  INTEGER NOT NULL DEFAULT 0,
+    state    TEXT NOT NULL,
+    reason   TEXT,
+    actor    TEXT NOT NULL,                 -- scheduler | policy | user:<name>
+    output   TEXT REFERENCES blobs(hash),
+    at       INTEGER NOT NULL
+);
+INSERT INTO transitions VALUES(1,'01M9T7GAGSPGJECQW6JTKVQHYM',NULL,0,'running',NULL,'scheduler',NULL,1797250361881);
+INSERT INTO transitions VALUES(2,'01M9T7GAGSPGJECQW6JTKVQHYM','extract',0,'pending',NULL,'scheduler',NULL,1797250361882);
+INSERT INTO transitions VALUES(3,'01M9T7GAGSPGJECQW6JTKVQHYM','sum',0,'pending',NULL,'scheduler',NULL,1797250361882);
+INSERT INTO transitions VALUES(4,'01M9T7GAGSPGJECQW6JTKVQHYM','max',0,'pending',NULL,'scheduler',NULL,1797250361882);
+INSERT INTO transitions VALUES(5,'01M9T7GAGSPGJECQW6JTKVQHYM','load',0,'pending',NULL,'scheduler',NULL,1797250361882);
+INSERT INTO transitions VALUES(6,'01M9T7GAGSPGJECQW6JTKVQHYM','extract',1,'running',NULL,'scheduler',NULL,1797250361882);
+INSERT INTO transitions VALUES(7,'01M9T7GAGSPGJECQW6JTKVQHYM','extract',1,'done',NULL,'scheduler','bc4620bd682a39f05933b076e81d4e309ef34bd592d733050a72b338c66932d3',1797250362185);
+INSERT INTO transitions VALUES(8,'01M9T7GAGSPGJECQW6JTKVQHYM','sum',1,'running',NULL,'scheduler',NULL,1797250362185);
+INSERT INTO transitions VALUES(9,'01M9T7GAGSPGJECQW6JTKVQHYM','max',1,'running',NULL,'scheduler',NULL,1797250362185);
+INSERT INTO transitions VALUES(10,'01M9T7GAGSPGJECQW6JTKVQHYM','sum',1,'done',NULL,'scheduler','3db9d7578f9bf60d946a7c2343c597d85d03b70122e424c3f271cfb3323a5b6c',1797250362185);
+INSERT INTO transitions VALUES(11,'01M9T7GAGSPGJECQW6JTKVQHYM','max',1,'pending','retry in 200ms: flaky source','policy',NULL,1797250362186);
+INSERT INTO transitions VALUES(12,'01M9T7GAGSPGJECQW6JTKVQHYM','max',2,'running',NULL,'scheduler',NULL,1797250362387);
+INSERT INTO transitions VALUES(13,'01M9T7GAGSPGJECQW6JTKVQHYM','max',2,'done',NULL,'scheduler','da136474d7575c325f702bb7aa75f1123864033cc488bf7d9c074eadaf9bd0d3',1797250362388);
+INSERT INTO transitions VALUES(14,'01M9T7GAGSPGJECQW6JTKVQHYM','load',1,'running',NULL,'scheduler',NULL,1797250362388);
+INSERT INTO transitions VALUES(15,'01M9T7GAGSPGJECQW6JTKVQHYM','load',1,'done',NULL,'scheduler','2f550e972fee48fce8544ff8a9f0a1e9fac12751e4687eb333b7c2522a27ef52',1797250362388);
+INSERT INTO transitions VALUES(16,'01M9T7GAGSPGJECQW6JTKVQHYM',NULL,0,'succeeded',NULL,'scheduler',NULL,1797250362388);
+INSERT INTO transitions VALUES(17,'01M9T7GB2NRJEBCRBKTKQPA5Z9',NULL,0,'running',NULL,'scheduler',NULL,1797250362453);
+INSERT INTO transitions VALUES(18,'01M9T7GB2NRJEBCRBKTKQPA5Z9','extract',0,'pending',NULL,'scheduler',NULL,1797250362454);
+INSERT INTO transitions VALUES(19,'01M9T7GB2NRJEBCRBKTKQPA5Z9','sum',0,'pending',NULL,'scheduler',NULL,1797250362454);
+INSERT INTO transitions VALUES(20,'01M9T7GB2NRJEBCRBKTKQPA5Z9','max',0,'pending',NULL,'scheduler',NULL,1797250362454);
+INSERT INTO transitions VALUES(21,'01M9T7GB2NRJEBCRBKTKQPA5Z9','load',0,'pending',NULL,'scheduler',NULL,1797250362454);
+INSERT INTO transitions VALUES(22,'01M9T7GB2NRJEBCRBKTKQPA5Z9','extract',0,'done','cache hit','scheduler','bc4620bd682a39f05933b076e81d4e309ef34bd592d733050a72b338c66932d3',1797250362454);
+INSERT INTO transitions VALUES(23,'01M9T7GB2NRJEBCRBKTKQPA5Z9','sum',1,'running',NULL,'scheduler',NULL,1797250362454);
+INSERT INTO transitions VALUES(24,'01M9T7GB2NRJEBCRBKTKQPA5Z9','max',1,'running',NULL,'scheduler',NULL,1797250362454);
+INSERT INTO transitions VALUES(25,'01M9T7GB2NRJEBCRBKTKQPA5Z9','sum',1,'done',NULL,'scheduler','3db9d7578f9bf60d946a7c2343c597d85d03b70122e424c3f271cfb3323a5b6c',1797250362454);
+INSERT INTO transitions VALUES(26,'01M9T7GB2NRJEBCRBKTKQPA5Z9','max',1,'pending','retry in 200ms: flaky source','policy',NULL,1797250362454);
+INSERT INTO transitions VALUES(27,'01M9T7GB2NRJEBCRBKTKQPA5Z9','max',2,'running',NULL,'scheduler',NULL,1797250362656);
+INSERT INTO transitions VALUES(28,'01M9T7GB2NRJEBCRBKTKQPA5Z9','max',2,'done',NULL,'scheduler','da136474d7575c325f702bb7aa75f1123864033cc488bf7d9c074eadaf9bd0d3',1797250362657);
+INSERT INTO transitions VALUES(29,'01M9T7GB2NRJEBCRBKTKQPA5Z9','load',1,'running',NULL,'scheduler',NULL,1797250362657);
+INSERT INTO transitions VALUES(30,'01M9T7GB2NRJEBCRBKTKQPA5Z9','load',1,'done',NULL,'scheduler','2f550e972fee48fce8544ff8a9f0a1e9fac12751e4687eb333b7c2522a27ef52',1797250362657);
+INSERT INTO transitions VALUES(31,'01M9T7GB2NRJEBCRBKTKQPA5Z9',NULL,0,'succeeded',NULL,'scheduler',NULL,1797250362657);
+CREATE TABLE cache (
+    key     TEXT PRIMARY KEY,
+    output  TEXT NOT NULL REFERENCES blobs(hash),
+    at      INTEGER NOT NULL
+);
+INSERT INTO cache VALUES('b633b5b4985096bab1459568237f441f04c1a80bc296403df0cef6cddc122c4a','bc4620bd682a39f05933b076e81d4e309ef34bd592d733050a72b338c66932d3',1797250362185);
+CREATE TABLE controls (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id        TEXT NOT NULL REFERENCES runs(id),
+    action        TEXT NOT NULL,
+    task          TEXT,
+    actor         TEXT NOT NULL,
+    requested_at  INTEGER NOT NULL,
+    applied_at    INTEGER
+);
+CREATE TABLE active_runs (
+    run_id       TEXT PRIMARY KEY REFERENCES runs(id),
+    owner        TEXT,                      -- NULL while nobody executes it
+    lease_until  INTEGER NOT NULL DEFAULT 0 -- unix ms, free once it has passed
+);
+CREATE TABLE triggers (
+    flow    TEXT NOT NULL,
+    name    TEXT NOT NULL,                  -- the schedule and its parameters
+    due_at  INTEGER NOT NULL,               -- unix ms
+    PRIMARY KEY (flow, name)
+);
+DELETE FROM sqlite_sequence;
+INSERT INTO sqlite_sequence VALUES('transitions',31);
+CREATE INDEX transitions_by_task ON transitions(run_id, task, seq);
+CREATE INDEX controls_pending ON controls(run_id) WHERE applied_at IS NULL;
+COMMIT;
