@@ -16,6 +16,7 @@ use crate::Error;
 const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_initial.sql"),
     include_str!("migrations/0002_projects.sql"),
+    include_str!("migrations/0003_registered_projects.sql"),
 ];
 
 /// The version of a store this build creates and writes.
