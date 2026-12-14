@@ -6,6 +6,7 @@
 
 - [Python](quickstart-python.md)
 - [Rust](quickstart-rust.md)
+- [Rust or Python](rust-or-python.md)
 
 ## Guides
 

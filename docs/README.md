@@ -22,8 +22,9 @@ opt-in per task, and a flow can be plain code from start to end.
 
 ## Where to start
 
-- [Python quick start](quickstart-python.md), the usual way in.
-- [Rust quick start](quickstart-rust.md), to use the engine from Rust.
+- [Python quick start](quickstart-python.md) or
+  [Rust quick start](quickstart-rust.md). Both are first-class, and
+  [Rust or Python](rust-or-python.md) helps you choose.
 - [Tasks](tasks.md) and [Scheduler](scheduler.md) for how tasks and flows
   behave, and [CLI](cli.md) for the command line.
 

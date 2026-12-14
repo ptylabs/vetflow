@@ -1,6 +1,6 @@
 # vetflow
 
-Durable, verifiable task orchestration. Rust core, Python API, no server.
+Durable, verifiable task orchestration for Rust and Python, with no server.
 
 Declare a flow of tasks, run it, and every state change goes to one SQLite
 file. Finished work is cached, a run that stops halfway resumes where it
