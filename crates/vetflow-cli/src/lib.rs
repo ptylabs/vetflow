@@ -188,13 +188,16 @@ fn run(cli: &Cli) -> Result {
             project,
             flow,
             limit,
-        } => runs(
-            &store,
-            project.as_deref(),
-            flow.as_deref(),
-            *limit,
-            cli.json,
-        ),
+        } => {
+            mention_older_stores(cli)?;
+            runs(
+                &store,
+                project.as_deref(),
+                flow.as_deref(),
+                *limit,
+                cli.json,
+            )
+        }
         Command::Show { run } => show(&store, run, cli.json),
         Command::Task { target } => task(&store, target, cli.json),
         Command::Pause { run, hard } => {
@@ -231,8 +234,26 @@ fn run(cli: &Cli) -> Result {
             unreachable!("handled before opening the store")
         }
         Command::Unregister { name } => projects::unregister(&store, name, cli.json),
-        Command::Ps => projects::ps(&store, cli.json),
+        Command::Ps => {
+            mention_older_stores(cli)?;
+            projects::ps(&store, cli.json)
+        }
     }
+}
+
+/// Tells on stderr about default stores of an older format, whose runs this
+/// vetflow does not list, so that they do not look lost after an upgrade.
+fn mention_older_stores(cli: &Cli) -> Result {
+    if cli.store.is_some() {
+        return Ok(());
+    }
+    for older in vetflow_core::older_default_stores()? {
+        eprintln!(
+            "an older vetflow keeps its runs in {}, read it with the vetflow that wrote it",
+            older.display()
+        );
+    }
+    Ok(())
 }
 
 /// Opening a missing path would create an empty store; for inspection that
@@ -265,7 +286,7 @@ fn runs(
         .map(|r| {
             vec![
                 r.id.clone(),
-                project_or_dash(&r.project),
+                r.project.clone(),
                 r.flow.clone(),
                 output::or_dash(r.state.map(|s| s.to_string())),
                 output::time(r.created_at),
@@ -277,15 +298,6 @@ fn runs(
         output::table(&["RUN", "PROJECT", "FLOW", "STATE", "STARTED"], &rows)
     );
     Ok(())
-}
-
-/// Runs made before stores knew about projects have an empty one.
-fn project_or_dash(project: &str) -> String {
-    if project.is_empty() {
-        "-".into()
-    } else {
-        project.into()
-    }
 }
 
 fn show(store: &Store, run: &str, json: bool) -> Result {
@@ -305,7 +317,7 @@ fn show(store: &Store, run: &str, json: bool) -> Result {
     }
     println!(
         "{run_id}  {}  {}  {}  started {}  duration {}\n",
-        project_or_dash(&info.project),
+        info.project,
         info.flow,
         output::or_dash(run_row.state),
         output::or_dash(run_row.started_at.map(output::time)),

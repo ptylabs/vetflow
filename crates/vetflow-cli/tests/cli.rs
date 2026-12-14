@@ -274,7 +274,7 @@ async fn without_a_store_it_reads_the_one_in_the_user_data_folder() {
 
     let home = std::env::temp_dir().join(format!("vetflow-home-{}", ulid::Ulid::generate()));
     let env = [("HOME", home.as_path())];
-    let expected = home.join(".local/share/vetflow/vetflow.db");
+    let expected = home.join(".local/share/vetflow/store-v1.db");
 
     let (ok, _, stderr) = vetflow_default(&env, &["runs"]);
     assert!(!ok);
@@ -289,6 +289,14 @@ async fn without_a_store_it_reads_the_one_in_the_user_data_folder() {
     let (ok, stdout, stderr) = vetflow_default(&env, &["runs"]);
     assert!(ok, "{stderr}");
     assert!(stdout.contains("home"), "{stdout}");
+
+    // A store of an earlier format is mentioned, not read.
+    let older = expected.with_file_name("store-v0.db");
+    std::fs::write(&older, b"").unwrap();
+    let (ok, stdout, stderr) = vetflow_default(&env, &["runs"]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("home"), "{stdout}");
+    assert!(stderr.contains(&older.display().to_string()), "{stderr}");
 
     let elsewhere = home.join("elsewhere.db");
     let (_, _, stderr) =

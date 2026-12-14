@@ -296,7 +296,7 @@ mod tests {
         ];
         let unit = systemd_unit(
             &command,
-            Path::new("/home/me/.local/share/vetflow/vetflow.db"),
+            Path::new("/home/me/.local/share/vetflow/store-v1.db"),
             "/usr/bin:/bin",
         );
         assert!(
@@ -305,7 +305,7 @@ mod tests {
         );
         assert!(
             unit.contains(
-                "Environment=\"VETFLOW_STORE=/home/me/.local/share/vetflow/vetflow.db\"\n"
+                "Environment=\"VETFLOW_STORE=/home/me/.local/share/vetflow/store-v1.db\"\n"
             )
         );
         assert!(unit.contains("Environment=\"PATH=/usr/bin:/bin\"\n"));
