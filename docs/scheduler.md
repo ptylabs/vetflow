@@ -98,8 +98,27 @@ executing, whether it was left by a crash, by a shutdown or by an embedded
 program that died. When it is asked to stop, running tasks get a grace period
 (ten seconds by default) and those still running afterwards start again in the
 next process. A schedule that came due while no daemon was running starts one
-run when the daemon starts, however many times it was missed. Runs of the same
-flow may overlap if one takes longer than the interval between them.
+run when the daemon starts, however many times it was missed.
+
+A schedule that comes due while its flow still has an unfinished run skips that
+occurrence by default, so a flow that takes three minutes on a schedule every
+minute runs one at a time. The run counts whether it is executing, paused or
+left by a crash, and wherever it was started from. A schedule can instead wait
+and start one run as soon as the flow is free, or allow runs to overlap.
+
+```rust
+let every_minute = Schedule::cron("* * * * *", "UTC")?.on_overlap(Overlap::Wait);
+Daemon::new(Engine::new(default_store()?))
+    .flow(report, [every_minute])
+    .max_runs(4)
+    .run(shutdown)
+    .await?;
+```
+
+`max_runs` limits how many runs the daemon executes at the same time, all
+flows together, and the others wait their turn. There is no limit by default.
+Skipped occurrences only appear in the daemon's log for now, not in the
+history of any run.
 
 The `vetflow serve` binary will load flows from a manifest:
 
