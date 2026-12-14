@@ -1,6 +1,7 @@
 """The ``vetflow`` command that comes with the Python package."""
 
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -65,3 +66,16 @@ def test_ctrl_c_stops_the_supervisor(tmp_path: Path) -> None:
     assert "supervising" in supervisor.stderr.readline()
     supervisor.send_signal(signal.SIGINT)
     assert supervisor.wait(timeout=5) != 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="checks the systemd unit")
+def test_the_service_starts_the_supervisor_through_python(tmp_path: Path) -> None:
+    out = subprocess.run(
+        [sys.executable, "-m", "vetflow", "service", "install", "--dry-run"],
+        env={**os.environ, "XDG_CONFIG_HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    expected = f'ExecStart="{sys.executable}" "-m" "vetflow" "supervise"'
+    assert expected in out.stdout
