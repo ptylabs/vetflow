@@ -20,6 +20,8 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
+console.workspace = true
+indicatif.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
