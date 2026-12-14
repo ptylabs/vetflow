@@ -96,7 +96,8 @@ impl Engine {
     /// Starts a new run and drives it to a terminal state.
     pub async fn run(&self, flow: &Flow, params: Value) -> Result<RunReport, Error> {
         flow.plan()?;
-        let run_id = Store::open(&self.store_path)?.create_run(&flow.name, &params, None)?;
+        let run_id =
+            Store::open(&self.store_path)?.create_run(&flow.project, &flow.name, &params, None)?;
         self.resume(flow, &run_id).await
     }
 
@@ -116,16 +117,19 @@ impl Engine {
     ) -> Result<RunReport, Error> {
         let plan = flow.plan()?;
         let store = Store::open(&self.store_path)?;
-        let (flow_name, params) = store.run_info(run_id)?;
-        if flow_name != flow.name {
+        let info = store.run_info(run_id)?;
+        if (info.project.as_str(), info.flow.as_str())
+            != (flow.project.as_str(), flow.name.as_str())
+        {
             return Err(Error::InvalidFlow(format!(
-                "run {run_id} belongs to flow `{flow_name}`"
+                "run {run_id} belongs to flow `{}` of project `{}`",
+                info.flow, info.project
             )));
         }
         if let Some(state) = store.run_state(run_id)?.filter(|s| s.is_terminal()) {
             return Err(Error::RunFinished(run_id.into(), state));
         }
-        let mut exec = self.claim(store, flow, plan, run_id, params)?;
+        let mut exec = self.claim(store, flow, plan, run_id, info.params)?;
         // Read only once the run is ours, so nobody can still be changing it.
         let run_state = exec.store.run_state(run_id)?;
         let snapshot = exec.store.task_states(run_id)?;
@@ -572,6 +576,7 @@ impl<'f> Exec<'f> {
                     .map(|(name, source)| (name.as_str(), source.cache_material()))
                     .collect();
                 let material = json!([
+                    flow.project,
                     flow.name,
                     task.name,
                     task.version,

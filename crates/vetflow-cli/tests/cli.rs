@@ -115,7 +115,7 @@ async fn wait_for(path: &Path, what: &str, check: impl Fn(&Store, &str) -> bool)
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(store) = Store::open(path)
-            && let Some(run) = store.runs(1, None).unwrap().pop()
+            && let Some(run) = store.runs(1, None, None).unwrap().pop()
             && check(&store, &run.id)
         {
             return run.id;

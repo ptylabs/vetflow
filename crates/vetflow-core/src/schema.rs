@@ -13,7 +13,10 @@ use crate::Error;
 /// Migration `n` (counting from 1) turns a version `n - 1` store into a
 /// version `n` store. Stores from vetflow 0.0.0 carry no version, so they
 /// read as version 0 and the first migration finds all its tables there.
-const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_initial.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/0001_initial.sql"),
+    include_str!("migrations/0002_projects.sql"),
+];
 
 /// The version of a store this build creates and writes.
 pub const STORE_VERSION: u32 = MIGRATIONS.len() as u32;

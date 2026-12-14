@@ -77,10 +77,21 @@ pub struct TaskSnapshot {
     pub output: Option<String>,
 }
 
+/// What a run is, as read by [`Store::run_info`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunInfo {
+    /// Empty for runs made before stores knew about projects.
+    pub project: String,
+    pub flow: String,
+    pub params: Value,
+}
+
 /// A run as listed by [`Store::runs`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct RunSummary {
     pub id: String,
+    /// Empty for runs made before stores knew about projects.
+    pub project: String,
     pub flow: String,
     /// Unix milliseconds.
     pub created_at: i64,
@@ -138,12 +149,13 @@ impl Store {
     /// Creates a run that nobody executes yet. `cause` says what started it.
     pub(crate) fn create_run(
         &mut self,
+        project: &str,
         flow: &str,
         params: &Value,
         cause: Option<&str>,
     ) -> Result<String, Error> {
         let tx = self.conn.transaction()?;
-        let id = insert_run(&tx, flow, params, cause)?;
+        let id = insert_run(&tx, project, flow, params, cause)?;
         tx.commit()?;
         Ok(id)
     }
@@ -188,21 +200,27 @@ impl Store {
         Ok(())
     }
 
-    /// Makes the stored triggers of `flow` match `due`, a list of trigger
+    /// Makes the stored triggers of a flow match `due`, a list of trigger
     /// names with their next occurrence. Known triggers keep their due time,
     /// so one that is overdue still fires. Triggers no longer listed go away.
-    pub(crate) fn sync_triggers(&mut self, flow: &str, due: &[(String, i64)]) -> Result<(), Error> {
+    pub(crate) fn sync_triggers(
+        &mut self,
+        project: &str,
+        flow: &str,
+        due: &[(String, i64)],
+    ) -> Result<(), Error> {
         let tx = self.conn.transaction()?;
         let keep: Vec<&str> = due.iter().map(|(name, _)| name.as_str()).collect();
         tx.execute(
-            "DELETE FROM triggers WHERE flow = ?1
-             AND name NOT IN (SELECT value FROM json_each(?2))",
-            params![flow, serde_json::to_string(&keep)?],
+            "DELETE FROM triggers WHERE project = ?1 AND flow = ?2
+             AND name NOT IN (SELECT value FROM json_each(?3))",
+            params![project, flow, serde_json::to_string(&keep)?],
         )?;
         for (name, at) in due {
             tx.execute(
-                "INSERT OR IGNORE INTO triggers (flow, name, due_at) VALUES (?1, ?2, ?3)",
-                params![flow, name, at],
+                "INSERT OR IGNORE INTO triggers (project, flow, name, due_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![project, flow, name, at],
             )?;
         }
         tx.commit()?;
@@ -210,12 +228,17 @@ impl Store {
     }
 
     /// When the trigger fires next, if it still exists.
-    pub(crate) fn trigger_due(&self, flow: &str, name: &str) -> Result<Option<i64>, Error> {
+    pub(crate) fn trigger_due(
+        &self,
+        project: &str,
+        flow: &str,
+        name: &str,
+    ) -> Result<Option<i64>, Error> {
         Ok(self
             .conn
             .query_row(
-                "SELECT due_at FROM triggers WHERE flow = ?1 AND name = ?2",
-                [flow, name],
+                "SELECT due_at FROM triggers WHERE project = ?1 AND flow = ?2 AND name = ?3",
+                [project, flow, name],
                 |r| r.get(0),
             )
             .optional()?)
@@ -226,6 +249,7 @@ impl Store {
     /// when someone else already fired that occurrence.
     pub(crate) fn fire_trigger(
         &mut self,
+        project: &str,
         flow: &str,
         name: &str,
         due: i64,
@@ -237,33 +261,33 @@ impl Store {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let moved = match next {
             Some(next) => tx.execute(
-                "UPDATE triggers SET due_at = ?4 WHERE flow = ?1 AND name = ?2 AND due_at = ?3",
-                params![flow, name, due, next],
+                "UPDATE triggers SET due_at = ?5
+                 WHERE project = ?1 AND flow = ?2 AND name = ?3 AND due_at = ?4",
+                params![project, flow, name, due, next],
             )?,
             None => tx.execute(
-                "DELETE FROM triggers WHERE flow = ?1 AND name = ?2 AND due_at = ?3",
-                params![flow, name, due],
+                "DELETE FROM triggers
+                 WHERE project = ?1 AND flow = ?2 AND name = ?3 AND due_at = ?4",
+                params![project, flow, name, due],
             )?,
         };
         if moved == 0 {
             return Ok(None);
         }
-        let id = insert_run(&tx, flow, params, Some(name))?;
+        let id = insert_run(&tx, project, flow, params, Some(name))?;
         tx.commit()?;
         Ok(Some(id))
     }
 
-    /// Unfinished runs of the given flows that nobody is executing, oldest
-    /// first.
-    pub(crate) fn free_runs(&self, flows: &[&str]) -> Result<Vec<(String, String)>, Error> {
+    /// Unfinished runs of one project that nobody is executing, oldest first,
+    /// with the flow of each.
+    pub(crate) fn free_runs(&self, project: &str) -> Result<Vec<(String, String)>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT a.run_id, r.flow FROM active_runs a JOIN runs r ON r.id = a.run_id
-             WHERE a.lease_until <= ?1 AND r.flow IN (SELECT value FROM json_each(?2))
+             WHERE a.lease_until <= ?1 AND r.project = ?2
              ORDER BY a.run_id",
         )?;
-        let rows = stmt.query_map(params![now_ms(), serde_json::to_string(flows)?], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?;
+        let rows = stmt.query_map(params![now_ms(), project], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -283,18 +307,22 @@ impl Store {
         Ok(true)
     }
 
-    /// Flow name and parameters of a run.
-    pub fn run_info(&self, run_id: &str) -> Result<(String, Value), Error> {
-        let row: Option<(String, String)> = self
+    /// Project, flow and parameters of a run.
+    pub fn run_info(&self, run_id: &str) -> Result<RunInfo, Error> {
+        let row: Option<(String, String, String)> = self
             .conn
             .query_row(
-                "SELECT flow, params FROM runs WHERE id = ?1",
+                "SELECT project, flow, params FROM runs WHERE id = ?1",
                 [run_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let (flow, params) = row.ok_or_else(|| Error::RunNotFound(run_id.into()))?;
-        Ok((flow, serde_json::from_str(&params)?))
+        let (project, flow, params) = row.ok_or_else(|| Error::RunNotFound(run_id.into()))?;
+        Ok(RunInfo {
+            project,
+            flow,
+            params: serde_json::from_str(&params)?,
+        })
     }
 
     /// Full id of the only run whose id starts with `prefix` (ULIDs are
@@ -317,27 +345,36 @@ impl Store {
         }
     }
 
-    /// The most recent runs first, optionally only those of one flow.
-    pub fn runs(&self, limit: u32, flow: Option<&str>) -> Result<Vec<RunSummary>, Error> {
+    /// The most recent runs first, optionally only those of one project or
+    /// of flows with one name.
+    pub fn runs(
+        &self,
+        limit: u32,
+        project: Option<&str>,
+        flow: Option<&str>,
+    ) -> Result<Vec<RunSummary>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT r.id, r.flow, r.created_at,
+            "SELECT r.id, r.project, r.flow, r.created_at,
                     (SELECT state FROM transitions t WHERE t.run_id = r.id AND t.task IS NULL
                      ORDER BY seq DESC LIMIT 1)
-             FROM runs r WHERE ?2 IS NULL OR r.flow = ?2
+             FROM runs r
+             WHERE (?2 IS NULL OR r.project = ?2) AND (?3 IS NULL OR r.flow = ?3)
              ORDER BY r.id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit, flow], |r| {
+        let rows = stmt.query_map(params![limit, project, flow], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
                 r.get(2)?,
-                r.get::<_, Option<String>>(3)?,
+                r.get(3)?,
+                r.get::<_, Option<String>>(4)?,
             ))
         })?;
         rows.map(|row| {
-            let (id, flow, created_at, state) = row?;
+            let (id, project, flow, created_at, state) = row?;
             Ok(RunSummary {
                 id,
+                project,
                 flow,
                 created_at,
                 state: state.as_deref().map(parse).transpose()?,
@@ -521,14 +558,15 @@ impl Store {
 
 fn insert_run(
     conn: &Connection,
+    project: &str,
     flow: &str,
     params: &Value,
     cause: Option<&str>,
 ) -> Result<String, Error> {
     let id = ulid::Ulid::generate().to_string();
     conn.execute(
-        "INSERT INTO runs (id, flow, params, created_at) VALUES (?1, ?2, ?3, ?4)",
-        params![id, flow, params.to_string(), now_ms()],
+        "INSERT INTO runs (id, project, flow, params, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, project, flow, params.to_string(), now_ms()],
     )?;
     conn.execute("INSERT INTO active_runs (run_id) VALUES (?1)", [&id])?;
     insert_transition(
@@ -620,7 +658,7 @@ mod tests {
 
     fn store_with_run() -> (Store, String) {
         let mut store = Store::open(":memory:").unwrap();
-        let run = store.create_run("f", &Value::Null, None).unwrap();
+        let run = store.create_run("p", "f", &Value::Null, None).unwrap();
         (store, run)
     }
 
@@ -628,22 +666,26 @@ mod tests {
     fn an_occurrence_starts_one_run_even_if_it_was_missed() {
         let mut store = Store::open(":memory:").unwrap();
         let name = "cron 0 3 * * * UTC {}".to_string();
-        store.sync_triggers("f", &[(name.clone(), 1_000)]).unwrap();
+        store
+            .sync_triggers("p", "f", &[(name.clone(), 1_000)])
+            .unwrap();
         // Restarting with a later due time keeps the overdue one.
-        store.sync_triggers("f", &[(name.clone(), 9_000)]).unwrap();
-        assert_eq!(store.trigger_due("f", &name).unwrap(), Some(1_000));
+        store
+            .sync_triggers("p", "f", &[(name.clone(), 9_000)])
+            .unwrap();
+        assert_eq!(store.trigger_due("p", "f", &name).unwrap(), Some(1_000));
 
-        let fired = store.fire_trigger("f", &name, 1_000, Some(9_000), &Value::Null);
+        let fired = store.fire_trigger("p", "f", &name, 1_000, Some(9_000), &Value::Null);
         let run = fired.unwrap().expect("the first attempt starts a run");
         assert!(
             store
-                .fire_trigger("f", &name, 1_000, Some(9_000), &Value::Null)
+                .fire_trigger("p", "f", &name, 1_000, Some(9_000), &Value::Null)
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(store.trigger_due("f", &name).unwrap(), Some(9_000));
+        assert_eq!(store.trigger_due("p", "f", &name).unwrap(), Some(9_000));
         assert_eq!(
-            store.free_runs(&["f"]).unwrap(),
+            store.free_runs("p").unwrap(),
             vec![(run.clone(), "f".into())]
         );
         assert_eq!(
@@ -651,8 +693,8 @@ mod tests {
             Some(name.as_str())
         );
 
-        store.sync_triggers("f", &[]).unwrap();
-        assert_eq!(store.trigger_due("f", &name).unwrap(), None);
+        store.sync_triggers("p", "f", &[]).unwrap();
+        assert_eq!(store.trigger_due("p", "f", &name).unwrap(), None);
     }
 
     #[test]

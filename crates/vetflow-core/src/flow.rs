@@ -176,17 +176,21 @@ impl Task {
     }
 }
 
-/// A named set of tasks and their dependencies.
+/// A named set of tasks and their dependencies, belonging to a project.
 #[derive(Clone)]
 pub struct Flow {
+    pub(crate) project: String,
     pub(crate) name: String,
     pub(crate) max_parallel: usize,
     pub(crate) tasks: Vec<Task>,
 }
 
 impl Flow {
+    /// A flow of the project named after the running program, see
+    /// [`Flow::in_project`].
     pub fn new(name: impl Into<String>) -> Self {
         Self {
+            project: program_name(),
             name: name.into(),
             max_parallel: 4,
             tasks: Vec::new(),
@@ -195,6 +199,19 @@ impl Flow {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The project the flow belongs to. Runs are listed by project, and two
+    /// projects never share cached outputs, even with flows of the same name
+    /// in one store. It defaults to the name of the running program, and
+    /// `.in_project(env!("CARGO_PKG_NAME"))` names it after the crate instead.
+    pub fn in_project(mut self, project: impl Into<String>) -> Self {
+        self.project = project.into();
+        self
+    }
+
+    pub fn project(&self) -> &str {
+        &self.project
     }
 
     /// Maximum number of tasks running at the same time.
@@ -211,6 +228,9 @@ impl Flow {
     /// Checks names, dependencies and cycles, and indexes the graph.
     pub(crate) fn plan(&self) -> Result<Plan, Error> {
         let invalid = |msg: String| Err(Error::InvalidFlow(format!("{}: {msg}", self.name)));
+        if self.project.is_empty() {
+            return invalid("the project name is empty".into());
+        }
         if self.max_parallel == 0 {
             return invalid("max_parallel must be at least 1".into());
         }
@@ -290,6 +310,15 @@ impl Plan {
         }
         out
     }
+}
+
+/// Name of the running program without its extension, such as `etl` for
+/// `target/release/etl` or `etl.exe`.
+fn program_name() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.file_stem()?.to_str().map(String::from))
+        .unwrap_or_else(|| "default".into())
 }
 
 #[cfg(test)]
