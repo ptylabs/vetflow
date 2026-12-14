@@ -32,6 +32,7 @@ pub struct Daemon {
     flows: Vec<(Arc<Flow>, Vec<Schedule>)>,
     tick: Duration,
     grace: Duration,
+    max_runs: Option<usize>,
 }
 
 impl Daemon {
@@ -41,6 +42,7 @@ impl Daemon {
             flows: Vec::new(),
             tick: Duration::from_secs(1),
             grace: Duration::from_secs(10),
+            max_runs: None,
         }
     }
 
@@ -63,6 +65,14 @@ impl Daemon {
     /// when the run is continued.
     pub fn grace(mut self, grace: Duration) -> Self {
         self.grace = grace;
+        self
+    }
+
+    /// How many runs this daemon executes at the same time, all flows
+    /// together. Other free runs wait until one of them stops. There is no
+    /// limit by default.
+    pub fn max_runs(mut self, max_runs: usize) -> Self {
+        self.max_runs = Some(max_runs);
         self
     }
 
@@ -120,6 +130,9 @@ impl Daemon {
         while !shutdown.is_cancelled() {
             self.fire_due(&mut store)?;
             for (project, run_id, flow) in free_runs(&store, &projects)? {
+                if self.max_runs.is_some_and(|max| mine.len() >= max) {
+                    break;
+                }
                 if mine.contains(&run_id) || broken.contains(&run_id) {
                     continue;
                 }
