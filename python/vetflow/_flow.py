@@ -1,7 +1,8 @@
 """Tasks, flows and runs, on top of the Rust engine in ``vetflow._core``.
 
 A task is a plain function. A parameter named like another task of the flow
-receives that task's output and makes it a dependency. Any other parameter
+receives that task's output and makes it a dependency. A parameter named like
+one of the task's secrets receives it as a ``Secret``. Any other parameter
 comes from the run parameters given to ``run``. Values travel between tasks
 as JSON, and the type hints of each function decide how its inputs are
 converted and how its output is checked.
@@ -13,9 +14,10 @@ import hashlib
 import inspect
 import json
 import os
+import signal
 import sys
 import typing
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,7 @@ import pydantic
 from pydantic_core import to_jsonable_python
 
 from vetflow import _core
+from vetflow.secret import SecretRef
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -44,6 +47,7 @@ class Task:
         timeout: float | None = None,
         version: str | None = None,
         depends_on: Iterable[Task | str] = (),
+        secrets: Mapping[str, SecretRef] | None = None,
     ) -> None:
         if inspect.iscoroutinefunction(fn):
             raise TypeError(
@@ -57,6 +61,13 @@ class Task:
         self.version = version or _code_hash(fn)
         self.depends_on = [d.name if isinstance(d, Task) else d for d in depends_on]
         self.parameters = inspect.signature(fn).parameters
+        self.secrets = dict(secrets or {})
+        for name in self.secrets:
+            if name not in self.parameters:
+                raise TypeError(
+                    f"{self.name} declares the secret {name} but has no parameter"
+                    " with that name"
+                )
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.fn(*args, **kwargs)
@@ -74,6 +85,7 @@ def task(
     timeout: float | None = None,
     version: str | None = None,
     depends_on: Iterable[Task | str] = (),
+    secrets: Mapping[str, SecretRef] | None = None,
 ) -> Any:
     """Turns a function into a task, with ``@vf.task`` or ``@vf.task(...)``.
 
@@ -81,7 +93,8 @@ def task(
     parameters are the same. ``retries`` gives extra attempts after an
     error or a timeout, with ``timeout`` in seconds. ``version`` replaces the
     hash of the function's source in the cache key. ``depends_on`` adds tasks
-    that must finish first without passing their output.
+    that must finish first without passing their output. ``secrets`` maps
+    parameter names to sources from ``vf.secret``.
     """
 
     def wrap(fn: Callable[..., Any]) -> Task:
@@ -93,6 +106,7 @@ def task(
             timeout=timeout,
             version=version,
             depends_on=depends_on,
+            secrets=secrets,
         )
 
     if fn is not None:
@@ -142,6 +156,28 @@ class Flow:
                 raise TypeError(f"{t!r} is not a task, decorate it with @vf.task")
         names = {t.name for t in self.tasks}
         self._specs = [_Spec(t, names) for t in self.tasks]
+        self._schedules: list[_Schedule] = []
+
+    def schedule(
+        self, cron: str, *, tz: str = "UTC", params: dict[str, Any] | None = None
+    ) -> Flow:
+        """Starts a run whenever ``cron`` comes due in the time zone ``tz``,
+        while ``vf.serve`` runs the flow. ``params`` are the run parameters.
+
+        The cron expression has five fields, or six when the first one is
+        seconds. Returns the flow, so calls can be chained.
+        """
+        params = params or {}
+        missing = self.missing_params(params)
+        if missing:
+            raise TypeError(
+                f"the schedule of {self.name} lacks the run parameters"
+                f" {', '.join(missing)}"
+            )
+        self._schedules.append(
+            _Schedule(cron, tz, json.dumps(to_jsonable_python(params)))
+        )
+        return self
 
     def missing_params(self, params: dict[str, Any]) -> list[str]:
         """Run parameters some task needs that ``params`` does not give."""
@@ -180,10 +216,49 @@ def resume(
 
 
 def _run(flow: Flow, store: Any, params: str, run_id: str | None) -> Report:
-    run_id, state, tasks, outputs = _core.run(
-        flow.project, flow.name, flow.max_parallel, flow._specs, params, store, run_id
-    )
+    run_id, state, tasks, outputs = _core.run(flow, params, store, run_id)
     return Report(run_id, state, dict(tasks), json.loads(outputs))
+
+
+def serve(
+    flows: Iterable[Flow], *, store: str | os.PathLike[str] | None = None
+) -> None:
+    """Keeps the flows going until Ctrl-C or SIGTERM.
+
+    It starts a run whenever a schedule of a flow comes due, and continues
+    the unfinished runs of these flows that no other process is executing,
+    such as one left by a process that was killed. A schedule missed while
+    nothing was serving starts one run at once. On Ctrl-C or SIGTERM it lets
+    running tasks finish for up to 10 seconds, leaves the rest to be
+    continued later and returns.
+    """
+    flows = list(flows)
+    previous = _raise_on_sigterm()
+    try:
+        _core.serve(flows, store)
+    except (KeyboardInterrupt, _Terminated):
+        pass
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
+
+
+class _Terminated(Exception):
+    """Raised by the SIGTERM handler that ``serve`` installs."""
+
+
+def _raise_on_sigterm() -> Any:
+    """Makes SIGTERM stop ``serve`` cleanly, as Ctrl-C does, and returns the
+    handler it replaced. Handlers can only be set from the main thread, so
+    elsewhere SIGTERM keeps its usual effect and this returns ``None``."""
+
+    def stop(signum: int, frame: Any) -> None:
+        raise _Terminated
+
+    try:
+        return signal.signal(signal.SIGTERM, stop)
+    except ValueError:
+        return None
 
 
 def _caller_folder() -> Path:
@@ -206,8 +281,18 @@ def _default_project(start: Path) -> str:
     return start.name or "default"
 
 
+@dataclass(frozen=True)
+class _Schedule:
+    """What the Rust side reads from a schedule, with parameters in JSON."""
+
+    cron: str
+    tz: str
+    params: str
+
+
 class _Spec:
-    """What the Rust side reads from a task: its options and ``call``."""
+    """What the Rust side reads from a task: its options, secrets and
+    ``call``."""
 
     def __init__(self, task: Task, flow_tasks: set[str]) -> None:
         self.task = task
@@ -216,21 +301,32 @@ class _Spec:
         self.timeout = task.timeout
         self.cache = task.cache
         self.version = task.version
+        self.secrets = list(task.secrets.items())
         self.from_tasks = [
             p for p in task.parameters if p in flow_tasks and p != task.name
         ]
-        self.from_params = [p for p in task.parameters if p not in self.from_tasks]
+        for p in self.from_tasks:
+            if p in task.secrets:
+                raise TypeError(f"{task.name}: {p} is both a task and a secret")
+        self.from_params = [
+            p
+            for p in task.parameters
+            if p not in self.from_tasks and p not in task.secrets
+        ]
         self.after = self.from_tasks + [
             d for d in task.depends_on if d not in self.from_tasks
         ]
         hints = typing.get_type_hints(task.fn)
-        self.inputs = {p: _adapter(hints.get(p)) for p in task.parameters}
+        self.inputs = {
+            p: _adapter(hints.get(p)) for p in task.parameters if p not in task.secrets
+        }
         self.output = _adapter(hints.get("return"))
 
-    def call(self, inputs: str, params: str) -> str:
-        """Runs the task body. Called by the engine with JSON text."""
+    def call(self, inputs: str, params: str, secrets: dict[str, _core.Secret]) -> str:
+        """Runs the task body. Called by the engine with JSON text and the
+        task's secrets."""
         values = {**json.loads(params), **json.loads(inputs)}
-        kwargs = {}
+        kwargs: dict[str, Any] = dict(secrets)
         for p, adapter in self.inputs.items():
             if p not in values:
                 continue  # the function's default applies

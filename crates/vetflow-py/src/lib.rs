@@ -4,19 +4,39 @@
 //! only runs the task bodies.
 //!
 //! Values cross the boundary as JSON text, so the Python side decides how to
-//! validate and convert them from the type hints.
+//! validate and convert them from the type hints. Secrets are the exception,
+//! they reach a task body as a `Secret` object and never become JSON.
 
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use pyo3::exceptions::{PyLookupError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
+use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
-use vetflow_core::{Engine, Error, Flow, RunReport, Task, TaskCtx, TaskError};
+use vetflow_core::{
+    CancellationToken, Daemon, Engine, Error, Flow, RunReport, Schedule, SecretRef, Task, TaskCtx,
+    TaskError,
+};
+
+/// A flow as declared in Python, read from the attributes of `vetflow.Flow`.
+#[derive(FromPyObject)]
+struct FlowSpec {
+    project: String,
+    name: String,
+    max_parallel: usize,
+    #[pyo3(attribute("_specs"))]
+    tasks: Vec<TaskSpec>,
+    #[pyo3(attribute("_schedules"))]
+    schedules: Vec<ScheduleSpec>,
+}
 
 /// A task as declared in Python. `call` takes the inputs and the run
-/// parameters as JSON objects in text, and returns the output as JSON text.
+/// parameters as JSON objects in text, plus a dict of `Secret` objects, and
+/// returns the output as JSON text.
 #[derive(FromPyObject)]
 struct TaskSpec {
     name: String,
@@ -25,7 +45,48 @@ struct TaskSpec {
     timeout: Option<f64>,
     cache: bool,
     version: String,
+    secrets: Vec<(String, SecretSpec)>,
     call: Py<PyAny>,
+}
+
+/// Where a secret comes from, read from `vetflow.secret.SecretRef`.
+#[derive(FromPyObject)]
+struct SecretSpec {
+    kind: String,
+    location: String,
+    version: Option<String>,
+}
+
+/// A cron schedule added with `Flow.schedule`, its parameters in JSON text.
+#[derive(FromPyObject)]
+struct ScheduleSpec {
+    cron: String,
+    tz: String,
+    params: String,
+}
+
+/// A secret value given to a task body. Its `repr` and `str` are redacted,
+/// and it cannot be turned into JSON, so it only leaves the object through
+/// `expose()`.
+#[pyclass(frozen, module = "vetflow", name = "Secret")]
+struct PySecret {
+    value: SecretString,
+}
+
+#[pymethods]
+impl PySecret {
+    /// The value itself, for handing it to the code that needs it.
+    fn expose(&self) -> &str {
+        self.value.expose_secret()
+    }
+
+    fn __repr__(&self) -> &'static str {
+        "Secret([redacted])"
+    }
+
+    fn __str__(&self) -> &'static str {
+        "[redacted]"
+    }
 }
 
 /// What a run returns to Python: run id, run state, the state of every task
@@ -36,50 +97,24 @@ type Report = (String, String, Vec<(String, String)>, String);
 /// until it ends. Ctrl-C stops waiting and leaves the run to be resumed.
 /// Without `store` it uses the default store of the machine.
 #[pyfunction]
-#[pyo3(signature = (project, name, max_parallel, tasks, params, store, run_id=None))]
-#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (flow, params, store, run_id=None))]
 fn run(
     py: Python<'_>,
-    project: String,
-    name: String,
-    max_parallel: usize,
-    tasks: Vec<TaskSpec>,
+    flow: FlowSpec,
     params: String,
     store: Option<PathBuf>,
     run_id: Option<String>,
 ) -> PyResult<Report> {
-    let store = match store {
-        Some(store) => store,
-        None => vetflow_core::default_store().map_err(to_py_err)?,
-    };
-    let mut flow = Flow::new(name)
-        .in_project(project)
-        .max_parallel(max_parallel);
-    for spec in tasks {
-        flow = flow.task(task(spec)?);
-    }
+    let engine = Engine::new(store_or_default(store)?);
+    let flow = build_flow(flow)?;
     let params: Value = serde_json::from_str(&params)
         .map_err(|err| PyValueError::new_err(format!("params are not JSON: {err}")))?;
-    let engine = Engine::new(store);
 
-    // Task bodies need the Python interpreter from other threads, so this
-    // thread lets go of it while the run goes on.
-    let outcome = py.detach(|| {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| PyRuntimeError::new_err(format!("cannot start the runtime: {err}")))?;
-        let outcome = runtime.block_on(async {
-            tokio::select! {
-                result = start_or_resume(&engine, &flow, params, run_id) => Ok(result),
-                interrupt = interrupted() => Err(interrupt),
-            }
-        });
-        // A task body may still be running Python code after Ctrl-C. Waiting
-        // for it here could take as long as the task itself, so it is left to
-        // end on its own.
-        runtime.shutdown_background();
-        outcome
+    let outcome = block_on(py, async {
+        tokio::select! {
+            result = start_or_resume(&engine, &flow, params, run_id) => Ok(result),
+            interrupt = interrupted() => Err(interrupt),
+        }
     })?;
     let report = outcome.map_err(to_py_err)?;
     let outputs = serde_json::to_string(&report.outputs)
@@ -90,6 +125,57 @@ fn run(
         .map(|(name, state)| (name.clone(), state.to_string()))
         .collect();
     Ok((report.run_id, report.state.to_string(), tasks, outputs))
+}
+
+/// Runs the flows on their schedules and continues their unfinished runs
+/// until a Python signal handler raises, usually `KeyboardInterrupt` on
+/// Ctrl-C. Then it stops the daemon, waits for its runs to let go and raises
+/// that exception.
+#[pyfunction]
+#[pyo3(signature = (flows, store))]
+fn serve(py: Python<'_>, flows: Vec<FlowSpec>, store: Option<PathBuf>) -> PyResult<()> {
+    let mut daemon = Daemon::new(Engine::new(store_or_default(store)?));
+    for spec in flows {
+        let schedules = spec
+            .schedules
+            .iter()
+            .map(schedule)
+            .collect::<PyResult<Vec<_>>>()?;
+        daemon = daemon.flow(build_flow(spec)?, schedules);
+    }
+    let shutdown = CancellationToken::new();
+    block_on(py, async {
+        let work = daemon.run(shutdown.clone());
+        tokio::pin!(work);
+        tokio::select! {
+            result = &mut work => result.map_err(to_py_err),
+            interrupt = interrupted() => {
+                shutdown.cancel();
+                work.await.map_err(to_py_err)?;
+                Err(interrupt)
+            }
+        }
+    })
+}
+
+/// Runs `work` on a new tokio runtime. Task bodies need the Python
+/// interpreter from other threads, so this thread lets go of it meanwhile.
+fn block_on<T: Send>(
+    py: Python<'_>,
+    work: impl Future<Output = PyResult<T>> + Send,
+) -> PyResult<T> {
+    py.detach(|| {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|err| PyRuntimeError::new_err(format!("cannot start the runtime: {err}")))?;
+        let outcome = runtime.block_on(work);
+        // A task body may still be running Python code after Ctrl-C. Waiting
+        // for it here could take as long as the task itself, so it is left to
+        // end on its own.
+        runtime.shutdown_background();
+        outcome
+    })
 }
 
 async fn start_or_resume(
@@ -116,34 +202,94 @@ async fn interrupted() -> PyErr {
     }
 }
 
+fn store_or_default(store: Option<PathBuf>) -> PyResult<PathBuf> {
+    match store {
+        Some(store) => Ok(store),
+        None => vetflow_core::default_store().map_err(to_py_err),
+    }
+}
+
+fn build_flow(spec: FlowSpec) -> PyResult<Flow> {
+    let mut flow = Flow::new(spec.name)
+        .in_project(spec.project)
+        .max_parallel(spec.max_parallel);
+    for task_spec in spec.tasks {
+        flow = flow.task(task(task_spec)?);
+    }
+    Ok(flow)
+}
+
+fn schedule(spec: &ScheduleSpec) -> PyResult<Schedule> {
+    let params: Value = serde_json::from_str(&spec.params)
+        .map_err(|err| PyValueError::new_err(format!("params are not JSON: {err}")))?;
+    let schedule = Schedule::cron(&spec.cron, &spec.tz).map_err(to_py_err)?;
+    Ok(schedule.params(params))
+}
+
 fn task(spec: TaskSpec) -> PyResult<Task> {
     let call = Arc::new(spec.call);
-    let mut task = Task::new(spec.name, move |ctx| call_python(Arc::clone(&call), ctx))
-        .after(spec.after)
-        .retries(spec.retries)
-        .cache(spec.cache)
-        .version(spec.version);
+    let secret_names: Vec<String> = spec.secrets.iter().map(|(name, _)| name.clone()).collect();
+    let secret_names = Arc::new(secret_names);
+    let mut task = Task::new(spec.name, move |ctx| {
+        call_python(Arc::clone(&call), Arc::clone(&secret_names), ctx)
+    })
+    .after(spec.after)
+    .retries(spec.retries)
+    .cache(spec.cache)
+    .version(spec.version);
     if let Some(seconds) = spec.timeout {
         let timeout = Duration::try_from_secs_f64(seconds)
             .map_err(|err| PyValueError::new_err(format!("invalid timeout: {err}")))?;
         task = task.timeout(timeout);
     }
+    for (name, secret) in spec.secrets {
+        task = task.secret(name, secret_ref(secret)?);
+    }
     Ok(task)
+}
+
+fn secret_ref(spec: SecretSpec) -> PyResult<SecretRef> {
+    let reference = match spec.kind.as_str() {
+        "env" => SecretRef::env(spec.location),
+        "file" => SecretRef::file(spec.location),
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown secret kind {other}"
+            )));
+        }
+    };
+    Ok(match spec.version {
+        Some(version) => reference.version(version),
+        None => reference,
+    })
 }
 
 /// Runs a Python task body on a blocking thread, since it holds the
 /// interpreter for as long as it runs. A Python exception fails the task with
 /// its type and message, for example `ValueError: bad row`.
-async fn call_python(call: Arc<Py<PyAny>>, ctx: TaskCtx) -> Result<Value, TaskError> {
+async fn call_python(
+    call: Arc<Py<PyAny>>,
+    secret_names: Arc<Vec<String>>,
+    ctx: TaskCtx,
+) -> Result<Value, TaskError> {
     let inputs = serde_json::to_string(&ctx.inputs)?;
     let params = ctx.params.to_string();
+    let mut secrets = Vec::with_capacity(secret_names.len());
+    for name in secret_names.iter() {
+        let value = SecretString::from(ctx.secret(name)?.expose());
+        secrets.push((name.clone(), PySecret { value }));
+    }
     let output = ctx
         .blocking(move || {
             Python::attach(|py| {
-                call.call1(py, (inputs, params))
-                    .and_then(|output| output.extract::<String>(py))
-                    .map_err(|err| err.to_string())
+                let given = PyDict::new(py);
+                for (name, secret) in secrets {
+                    given.set_item(name, Py::new(py, secret)?)?;
+                }
+                call.call1(py, (inputs, params, given))?
+                    .extract::<String>(py)
             })
+            .map_err(|err| err.to_string())
         })
         .await?
         .map_err(TaskError::msg)?;
@@ -169,7 +315,9 @@ fn to_py_err(err: Error) -> PyErr {
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run, m)?)?;
+    m.add_function(wrap_pyfunction!(serve, m)?)?;
     m.add_function(wrap_pyfunction!(cli, m)?)?;
+    m.add_class::<PySecret>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }
