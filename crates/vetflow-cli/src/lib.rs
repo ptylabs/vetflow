@@ -6,6 +6,7 @@
 mod control;
 mod output;
 mod projects;
+mod service;
 mod supervise;
 mod view;
 
@@ -97,6 +98,28 @@ enum Command {
     /// Start every registered project and keep it running. This is what the
     /// service runs, and it can also run in a terminal.
     Supervise,
+    /// Run the supervisor as a service of this user, at login and always.
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServiceAction {
+    /// Install and start the service: a systemd user unit on Linux, a launchd
+    /// agent on macOS. It uses the store and the PATH of this shell.
+    Install {
+        /// Print the service file and the commands instead of running them.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Stop the service and remove it. Registered projects stay.
+    Uninstall {
+        /// Print the commands instead of running them.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -132,8 +155,9 @@ fn run(cli: &Cli) -> Result {
         Some(path) => path.clone(),
         None => vetflow_core::default_store()?,
     };
-    // Registering and supervising are how a machine starts using vetflow,
-    // so they are the commands that create the store when it is missing.
+    // These commands come before opening the store. Registering and
+    // supervising are how a machine starts using vetflow, so they create the
+    // store when it is missing, and the service only needs its path.
     match &cli.command {
         Command::Register {
             name,
@@ -150,6 +174,12 @@ fn run(cli: &Cli) -> Result {
             );
         }
         Command::Supervise => return supervise::supervise(&path),
+        Command::Service { action } => {
+            return match action {
+                ServiceAction::Install { dry_run } => service::install(&path, *dry_run),
+                ServiceAction::Uninstall { dry_run } => service::uninstall(*dry_run),
+            };
+        }
         _ => {}
     }
     let mut store = open(&path)?;
@@ -197,7 +227,7 @@ fn run(cli: &Cli) -> Result {
                 .ok_or("expected <run>/<task>, for example 01JF3K8Q/summarize")?;
             control::request(&mut store, run, Some(task), Control::Retry, cli.json)
         }
-        Command::Register { .. } | Command::Supervise => {
+        Command::Register { .. } | Command::Supervise | Command::Service { .. } => {
             unreachable!("handled before opening the store")
         }
         Command::Unregister { name } => projects::unregister(&store, name, cli.json),
