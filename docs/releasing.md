@@ -4,10 +4,13 @@ vetflow is published as one Python package on PyPI (`vetflow`) and three
 crates on crates.io (`vetflow`, `vetflow-core` and `vetflow-cli`). All of them
 take their version from the workspace version in the root `Cargo.toml`.
 
-Releases go out from the `Release` workflow in GitHub Actions. It builds the
-wheels and the source package, publishes them with trusted publishing, so no
-registry token is ever stored in the repository, and then tags the version
-and creates the GitHub release.
+Releases go out from the `Release` workflow in GitHub Actions. It runs on
+every update of `main` and looks for a tag named after the workspace version.
+When the tag already exists it does nothing, and when it is missing it builds
+the wheels and the source package, publishes them with trusted publishing, so
+no registry token is ever stored in the repository, and then tags the version
+and creates the GitHub release. Releasing a version is therefore the same as
+merging the pull request that bumps it.
 
 ## Setting it up, once
 
@@ -85,10 +88,10 @@ repository `vetflow`, workflow `release.yml` and environment `crates-io`.
 
 ### 6. Publish the Python package
 
-In the repository, open Actions, then Release, and run it on `main` with
-"Publish the crates" turned off, since they are already on crates.io. Approve
-the `pypi` environment when it asks. The workflow then tags the version and
-creates the GitHub release with the wheels attached.
+In the repository, open Actions, then Release, and run it on `main`. It
+finds the crates already on crates.io and skips them. Approve both environments
+when it asks. The workflow then tags the version and creates the GitHub release
+with the wheels attached.
 
 ### 7. Check it from outside
 
@@ -104,20 +107,45 @@ vetflow runs
 
 ## Every release after that
 
-1. Open a pull request that bumps `version` in `[workspace.package]` and in
-   the `vetflow-core` and `vetflow-cli` entries of
-   `[workspace.dependencies]`, all in the root `Cargo.toml`, and runs
-   `cargo check` so `Cargo.lock` follows. If `schema.sql` changed since the
-   last release, raise `STORE_FORMAT` in the same pull request.
-2. Once it is merged, run the Release workflow on `main` with "Publish the
-   crates" turned on, and approve both environments.
+1. From a clean checkout, run the script with the kind of version you want,
+   `patch`, `minor` or `major`. Add `--dry-run` first to see which version it
+   would pick.
+
+   ```sh
+   python scripts/bump_version.py patch
+   ```
+
+   It starts a branch from `origin/main`, raises `version` in
+   `[workspace.package]` and in the `vetflow-core` and `vetflow-cli` entries
+   of `[workspace.dependencies]`, lets cargo update `Cargo.lock`, and opens
+   the pull request with the GitHub CLI. It refuses when the current version
+   has no tag yet, and when `schema.sql` changed since the last release
+   without a new `STORE_FORMAT`. In that case raise it in its own pull
+   request first.
+2. Merge the pull request once CI passes. The Release workflow starts on its
+   own and waits for you to approve the `pypi` and `crates-io` environments.
 3. Check the new version from outside as in step 7.
+
+The pull request is opened from your machine and not by a workflow on purpose.
+GitHub does not run CI on pull requests created with the workflow token, and
+`main` only accepts pull requests with green CI.
+
+If you would rather not approve each release, remove the required reviewers
+from both environments. Merging the bump then publishes it with no further
+step.
 
 ## When something goes wrong
 
-Neither registry accepts the same version twice, even after it is deleted. If
-a release fails halfway, for example PyPI got the new version and crates.io
-did not, the simplest fix is to bump the patch version and release again.
+Neither registry accepts the same version twice, even after it is deleted.
+The workflow takes that into account. PyPI skips files it already has, and
+each crate is published only when crates.io does not list that version yet.
+If a release fails halfway, for example PyPI got the new version and crates.io
+did not, fix the cause and run the Release workflow again on `main`, or let
+the next merge into `main` run it. It publishes only what is missing and then
+tags the version.
+
+If the published version itself is wrong, bump the patch version and release
+again.
 
 A broken version can be yanked, which hides it from new installs without
 breaking projects that already pinned it. On crates.io that is
