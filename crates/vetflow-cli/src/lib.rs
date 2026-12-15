@@ -8,6 +8,7 @@ mod logs;
 mod output;
 mod projects;
 mod service;
+mod shim;
 mod supervise;
 mod view;
 mod watch;
@@ -142,6 +143,13 @@ enum Command {
     },
     /// Print the completion script for a shell. It needs no store.
     Completions { shell: clap_complete::Shell },
+    /// Run a program as a `process` task, with its input as JSON on stdin
+    /// and its output as JSON on stdout. vetflow starts it, not a person.
+    Shim {
+        /// The program and its arguments, after `--`.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -194,6 +202,9 @@ fn run(cli: &Cli) -> Result {
         let mut stdout = std::io::stdout();
         clap_complete::generate(*shell, &mut Cli::command(), "vetflow", &mut stdout);
         return Ok(());
+    }
+    if let Command::Shim { command } = &cli.command {
+        return shim::shim(command);
     }
     let path = match &cli.store {
         Some(path) => path.clone(),
@@ -289,7 +300,8 @@ fn run(cli: &Cli) -> Result {
         Command::Register { .. }
         | Command::Supervise
         | Command::Service { .. }
-        | Command::Completions { .. } => {
+        | Command::Completions { .. }
+        | Command::Shim { .. } => {
             unreachable!("handled before opening the store")
         }
         Command::Unregister { name } => projects::unregister(&store, name, cli.json),

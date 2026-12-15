@@ -1,8 +1,6 @@
 # Runners
 
-> `inline` and `process` work today, `process` from Rust only.
-> [`vetflow-shim`](https://github.com/ptylabs/vetflow/issues/10), which lets
-> any program run as a `process` task, comes next.
+> `inline` and `process` work today, `process` from Rust only so far.
 
 A runner decides where the body of a task executes. Most tasks are `inline`,
 a Python function or a Rust closure in the same process as the flow. That is
@@ -48,6 +46,46 @@ reason that starts with `handshake`, and the task is not retried, since
 another attempt would fail the same way. A program that cannot be started
 fails the same way. Once the handshake is done, errors are retried like any
 other.
+
+## Programs that know nothing about vetflow
+
+Most programs will not speak the channel themselves. `vetflow shim` does it
+for them. It opens the channel, runs the program after `--` and gives it one
+JSON document on stdin, with `run_id`, `task`, `attempt`, `params`, `inputs`,
+`failures` and `secrets`. Whatever the program prints to stdout, as JSON, is
+the task's output, and printing nothing means `null`. Its stderr goes to the
+log, and an exit status other than 0 fails the attempt, which is retried like
+any error.
+
+```rust
+let total = Task::process(
+    "total",
+    Process::new("vetflow")
+        .args(["shim", "--", "node", "total.js"])
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin"),
+)
+.after(["extract"]);
+```
+
+```js
+// total.js
+let text = "";
+process.stdin.on("data", (chunk) => (text += chunk));
+process.stdin.on("end", () => {
+  const { inputs } = JSON.parse(text);
+  console.error(`adding ${inputs.extract.length} rows`);
+  console.log(JSON.stringify(inputs.extract.reduce((a, b) => a + b, 0)));
+});
+```
+
+The shim comes with the `vetflow` command, from `cargo install vetflow-cli`
+or `pip install vetflow`. The program inherits the shim's environment, which
+is the empty one of the task plus what `.env()` sets, so `PATH` usually needs
+setting for the shim to find `node` or `python`.
+
+A Rust program can speak the channel itself with
+`vetflow_core::channel::connect_inherited`, and then send log lines and its
+output as messages without a shim in between.
 
 Limit: the socket is passed as a file descriptor, so `process` tasks run on
 Linux and macOS only for now. A message on the channel, such as the inputs or

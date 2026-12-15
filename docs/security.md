@@ -174,7 +174,7 @@ Once the audit chain exists, failed handshakes will be recorded in it.
 
 On a local pipe the value is authentication, versioning and attempt binding
 more than secrecy; between machines it is also the encryption.
-Executables that do not embed a vetflow SDK run behind `vetflow-shim`, which
+Executables that do not embed a vetflow SDK run behind `vetflow shim`, which
 performs the handshake and gives the program plain JSON on its own private
 stdin and stdout.
 

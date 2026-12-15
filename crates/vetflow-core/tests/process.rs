@@ -1,5 +1,5 @@
 //! `process` tasks that fail before or during the handshake. The full
-//! exchange with a program is tested through `vetflow-shim`.
+//! exchange with a program is tested through `vetflow shim`.
 #![cfg(unix)]
 
 use std::time::Duration;
