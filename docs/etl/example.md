@@ -171,3 +171,17 @@ running on a server, register it with the supervisor, as in
 [Operating it](operate.md). For a real source, replace `fetch_orders_page`
 and `fetch_rates` with HTTP calls that have timeouts and respect the source's
 limits, as in [Extract](extract.md).
+
+[`examples/weather.py`](https://github.com/ptylabs/vetflow/blob/main/examples/weather.py)
+does that against a real public API. It downloads a week of weather for
+Madrid and Oslo from Open-Meteo, which needs no key, with one task per city
+that retries network errors, gives up on an attempt after 20 seconds and is
+cached by day, and a last task that writes a Markdown report comparing both.
+
+```sh
+uv run python examples/weather.py 2026-12-14 /tmp/weather
+```
+
+Run it a second time and neither city is downloaded again. With
+`WEATHER_SAVED=examples/weather` it reads saved responses instead of calling
+the API, which is how CI runs it.
