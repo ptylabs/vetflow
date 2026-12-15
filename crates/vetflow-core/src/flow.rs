@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Error, Secret, SecretRef};
+use crate::{Error, Logger, Secret, SecretRef};
 
 /// Error returned by a task body. Any `std::error::Error` converts into it, so
 /// task bodies can use `?`.
@@ -36,8 +36,8 @@ impl fmt::Display for TaskError {
 }
 
 /// What a task body receives: run parameters, the outputs of its
-/// dependencies, its secrets, and a token that fires when the attempt must
-/// stop.
+/// dependencies, its secrets, a log, and a token that fires when the attempt
+/// must stop.
 pub struct TaskCtx {
     pub run_id: String,
     pub task: String,
@@ -50,6 +50,7 @@ pub struct TaskCtx {
     pub failures: BTreeMap<String, String>,
     pub cancel: CancellationToken,
     pub(crate) secrets: BTreeMap<String, Arc<Secret>>,
+    pub(crate) logger: Logger,
 }
 
 impl TaskCtx {
@@ -90,6 +91,18 @@ impl TaskCtx {
             }
             Err(_) => Err(TaskError::msg("blocking work was aborted")),
         }
+    }
+
+    /// Adds `line` to this attempt's log, which `vetflow logs` shows. The
+    /// task's secrets are replaced in it before it is saved.
+    pub fn log(&self, line: impl AsRef<str>) {
+        self.logger.log(line);
+    }
+
+    /// A copy of what [`TaskCtx::log`] writes with, for code that runs
+    /// apart from the body, such as [`TaskCtx::blocking`] work.
+    pub fn logger(&self) -> Logger {
+        self.logger.clone()
     }
 
     /// The secret the task declared under `name`.
