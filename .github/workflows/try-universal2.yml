@@ -1,0 +1,18 @@
+# Temporary: proves the universal2 wheel builds before it is used to release.
+name: Try universal2 wheel
+on: pull_request
+jobs:
+  wheel:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: universal2-apple-darwin
+          args: --release --out dist
+      - run: ls dist && file "$(ls -d target/universal2-apple-darwin/release/*.dylib 2>/dev/null | head -1)" || true
+      - run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install dist/*.whl
+          /tmp/venv/bin/python -c "import vetflow; print(vetflow.__version__)"
