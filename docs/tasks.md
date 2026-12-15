@@ -1,59 +1,170 @@
-# Tasks
+# Tasks and flows
 
-A task is the unit vetflow schedules, caches and records. This page describes
-how a task is declared, what it receives and returns, and the options that
-change how it runs.
+A task is one step of work that vetflow runs, records and can repeat or skip.
+A flow is a set of tasks and the dependencies between them. This chapter
+explains how to declare both, how values travel from one task to the next,
+and what a run gives back. The chapters after it look at each thing a task
+can ask for, such as retries, the cache or secrets.
 
-## Declaring a task
+## A task is a function
 
-In Python, a task is a decorated function, and a flow is a list of them. A
-parameter named like another task of the flow receives that task's output and
-makes it a dependency. Any other parameter comes from the run parameters
-passed to `vf.run`, or keeps its default.
+In Python, a task is a plain function with the `@vf.task` decorator. The
+decorator does not change the function, which can still be called and tested
+like any other. It only records it so that a flow can use it.
 
 ```python
+from dataclasses import dataclass
+
 import vetflow as vf
+
 
 @dataclass
 class Row:
     name: str
     valid: bool
 
+
 @vf.task(cache=True)
 def extract(path: str) -> list[Row]:
     return read_rows(path)
+
 
 @vf.task
 def clean(extract: list[Row]) -> list[Row]:
     return [r for r in extract if r.valid]
 
+
 flow = vf.Flow("clean-rows", [extract, clean])
 report = vf.run(flow, path="rows.csv")
 ```
 
-Values travel between tasks as JSON, and type hints are the contract. With
-pydantic, each input is checked against its hint and turned back into the
-declared type, so `clean` gets `Row` objects and not dictionaries. Each output
-is checked against the return hint before it is stored, and a mismatch fails
-the task with a `TypeError` that says where. Without hints, a task takes and
-returns plain JSON values.
+vetflow looks at the names of a task's parameters to decide where each value
+comes from.
 
-A missing run parameter or an unknown dependency is an error before the run
-starts. An exception inside a task fails that attempt with its type and
-message, for example `ValueError: bad row 7`, and retries apply. Every failed
-attempt is logged with its error, as a warning when the task will try again
-and as an error when it has no retries left, so a run that ends well still
-shows what went wrong on the way. `vf.run`
-returns a report with the run id, the state of the run and of every task, and
-the outputs. `vf.resume(flow, run_id)` continues a run that stopped halfway,
-and Ctrl-C stops waiting and leaves the run ready to resume.
+- A parameter named like another task of the flow receives that task's
+  output, and makes the task wait for it. `clean` has a parameter called
+  `extract`, so it runs after `extract` and gets its rows.
+- A parameter named like one of the task's secrets receives the secret, as
+  [Secrets](secrets.md) explains.
+- Any other parameter is a run parameter. It comes from the keyword arguments
+  of `vf.run`, here `path="rows.csv"`, or from the parameters of a schedule,
+  and it keeps its default value when the run does not give one.
+
+A task is named after its function. `@vf.task(name="clean_rows")` gives it
+another name, and that is the name other tasks use for the parameter. The
+same function can become several tasks with different names, which is handy
+for a family of similar steps.
+
+```python
+def fetch_speed(speed: str) -> list[dict]:
+    return get_json(f"https://example.org/leaders/{speed}")
+
+
+fetch_blitz = vf.task(lambda: fetch_speed("blitz"), name="fetch_blitz")
+fetch_rapid = vf.task(lambda: fetch_speed("rapid"), name="fetch_rapid")
+```
+
+## Values and types
+
+Values travel between tasks as JSON, and they are stored as JSON too. A task
+can return anything that converts to JSON, which includes numbers, strings,
+lists, dictionaries, dataclasses and pydantic models.
+
+Type hints are the contract between tasks. With a hint, each input is checked
+against it and turned back into the declared type, so `clean` gets `Row`
+objects and not dictionaries. Each output is checked against the return hint
+before it is stored. A mismatch fails the task with a `TypeError` that says
+where, such as `output at 0.valid: Input should be a valid boolean, unable to
+interpret input`. Without
+hints, a task takes and returns plain JSON values.
+
+Because every output is stored, outputs should stay small, in the order of
+what you would put in one database row or a small JSON document. A large
+dataset is better written to a file or a table by the task, with the task
+returning where it put it.
+
+## Flows
+
+```python
+flow = vf.Flow("daily-report", [extract, clean, load], max_parallel=4)
+```
+
+A flow has a name, a list of tasks and a limit on how many of them run at the
+same time, four by default. vetflow orders the tasks by their dependencies,
+and starts every task whose dependencies are done, up to that limit. Two
+tasks that do not depend on each other can run at the same time.
+
+A task that has to wait for another one without using its output names it in
+`depends_on`.
+
+```python
+@vf.task(depends_on=[create_table])
+def load(clean: list[Row]) -> int: ...
+```
+
+The flow is checked before anything runs. Two tasks with the same name, a
+dependency on a task that is not in the flow, a cycle, or a run parameter
+that a task needs and the run does not give, are all errors raised by
+`vf.run` before the run is created.
+
+Every flow belongs to a project, the name in the nearest `pyproject.toml`
+unless given with `project=`. [Projects and the store](store.md) explains
+what the project is for.
 
 Task functions are synchronous for now, and each one runs on its own thread
 while it holds the Python interpreter. Several tasks can wait on the network
-at the same time, but pure Python computation runs one task at a time.
+or a database at the same time, but pure Python computation runs one task at
+a time.
+
+## Running a flow
+
+`vf.run(flow, **params)` creates a run, executes it to the end and returns a
+report. It does not raise when a task fails, since a failed run is a normal
+outcome that the report describes.
+
+```python
+report = vf.run(flow, path="rows.csv")
+if not report.ok:
+    print(report.run_id, report.state, report.tasks)
+```
+
+| Field | Holds |
+| --- | --- |
+| `run_id` | The id of the run, which the `vetflow` command accepts |
+| `state` | `succeeded`, `failed` or `cancelled` |
+| `tasks` | The state of every task, by name |
+| `outputs` | The outputs of the tasks that finished, by name |
+| `ok` | Whether the run succeeded |
+
+A run paused from the command line keeps `vf.run` waiting until it is
+resumed or cancelled. The run parameters are stored with the run, so they
+must convert to JSON.
+`vf.resume(flow, run_id)` continues a run that stopped halfway, with the
+parameters it started with, and Ctrl-C while `vf.run` waits leaves the run
+ready to be resumed. [Crashes and resume](durability.md) covers this in
+detail.
+
+## Task states
+
+| State | Meaning |
+| --- | --- |
+| `pending` | Waiting for its dependencies, a free slot or the wait before a retry |
+| `running` | An attempt is executing |
+| `done` | Finished, and its output is stored |
+| `failed` | Its last attempt failed and it has no retries left |
+| `skipped` | A task it needs did not finish |
+| `cancelled` | Stopped by a user |
+
+A run is `running`, `paused`, `succeeded`, `failed` or `cancelled`. Every
+change of state is stored with its time, its reason and who caused it, so the
+previous state and the full history of any task are always available.
+[Watching and steering runs](cli.md) shows how to read them.
+
+## In Rust
 
 In Rust, a task is a named async closure registered on a flow. It reads the
-outputs of its dependencies from the context and returns a JSON value:
+outputs of its dependencies from the context, as any type that implements
+`Deserialize`, and returns a JSON value.
 
 ```rust
 let flow = Flow::new("etl")
@@ -61,22 +172,33 @@ let flow = Flow::new("etl")
     .task(
         Task::new("clean", |ctx| async move {
             let rows: Vec<i64> = ctx.input("extract")?;
-            Ok(json!(rows.into_iter().filter(|r| *r > 5).collect::<Vec<_>>()))
+            let min = ctx.params["min"].as_i64().unwrap_or(5);
+            Ok(json!(rows.into_iter().filter(|r| *r > min).collect::<Vec<_>>()))
         })
         .after(["extract"]),
     );
+
+let report = Engine::new(default_store()?).run(&flow, json!({ "min": 5 })).await?;
 ```
+
+`after` declares the dependencies, since a closure has no parameter names to
+read them from. The context also carries the run parameters in `ctx.params`,
+the run id, the task name and the attempt number. Any error converts into a
+task error with `?`, and `TaskError::msg` builds one from a message.
+`Engine::run` returns a `RunReport` with the same fields as the Python report,
+and `Engine::resume` continues a run.
 
 A task body must not block. While it runs synchronous work without reaching
 an `await`, it holds a runtime thread, the other tasks of the run wait, and the
-lease that marks the run as alive is renewed late. Heavy synchronous work, such
-as parsing a large file or compressing data, goes through `ctx.blocking`, which
-runs it on a thread meant for blocking and turns a panic into a task error:
+reservation that marks the run as alive is renewed late. Heavy synchronous
+work, such as parsing a large file or compressing data, goes through
+`ctx.blocking`, which runs it on a thread meant for blocking and turns a panic
+into a task error.
 
 ```rust
 Task::new("parse", |ctx| async move {
-    let bytes: Vec<u8> = ctx.input("download")?;
-    let rows = ctx.blocking(move || parse_csv(&bytes)).await?;
+    let path: String = ctx.input("download")?;
+    let rows = ctx.blocking(move || parse_csv(&path)).await?;
     Ok(json!(rows))
 })
 ```
@@ -86,12 +208,6 @@ straight away, but the thread keeps running until the closure returns. A long
 closure can take a clone of `ctx.cancel` and stop early when
 `is_cancelled()` turns true.
 
-A task that needs a key or a password declares it with `.secret(name,
-source)` and reads it with `ctx.secret(name)`. In Python it is
-`@vf.task(secrets={"api_key": vf.secret.env("API_KEY")})`, and the task gets a
-`vf.Secret` in its `api_key` parameter. How secrets are kept out of the store
-and the logs is described in [Security](security.md#1-secrets).
-
 ## Options
 
 | Option | Meaning |
@@ -100,32 +216,11 @@ and the logs is described in [Security](security.md#1-secrets).
 | `cache` | Reuse a stored result when the cache key matches. |
 | `retries`, `timeout` | Retry on error; fail after a time limit. |
 | `version` | Replaces the hash of the code in the cache key. |
-| `secrets` | Keys and passwords the task receives; see [Security](security.md). |
+| `secrets` | Keys and passwords the task receives, see [Secrets](secrets.md). |
 | `depends_on` | Tasks that must finish first without passing their output. |
 
-Verifiers, budgets and runners other than the in-process one are designed but
-not built, and are described in [Design and roadmap](design/README.md).
-
-## Projects
-
-Every flow belongs to a project, so several projects can share one store
-without mixing their runs. `vetflow runs` shows the project of each run and
-`--project` filters by it, and two projects never share cached outputs, even
-when both have a flow called `etl`.
-
-In Python the project is the `name` in the nearest `pyproject.toml` above the
-file that creates the flow, and `vf.Flow("etl", tasks, project="weather")`
-sets it by hand. In Rust it is the name of the running program, and
-`Flow::new("etl").in_project(env!("CARGO_PKG_NAME"))` names it after the crate
-instead.
-
-## Cache key
-
-`hash(project + flow + task code + input values + options + runner)`. If
-nothing changed, the stored output is returned without executing. Changing one
-task invalidates only that task and the ones downstream of it.
-
-In Python the task code is a hash of the function's source, so editing a task
-runs it again. The helpers it calls are not part of that hash, and
-`@vf.task(version="2")` replaces it when one of them changes. Rust closures
-cannot be hashed, so in Rust the version is set by hand with `.version(...)`.
+In Rust each option is a method of `Task`, as in `.cache(true)`,
+`.retries(3)`, `.timeout(Duration::from_secs(60))`, `.version("2")` and
+`.secret(name, source)`. Verifiers, budgets and runners other than the
+in-process one are designed but not built, and are described in
+[Design and roadmap](design/README.md).
