@@ -74,10 +74,11 @@ filters by state and age in `vetflow runs` in
   summarize attempt 1  verifier judge rejected: "cites a figure not in the source"
 ```
 
-Views: runs list, run detail (above), task detail (history, attempts,
-checks, journal, logs) and timeline. Keys: `enter` open, `esc` back, `p`
-pause, `r` resume, `c` cancel task, `C` cancel branch, `R` retry, `a`
-approve, `x` reject, `t` timeline, `l` logs, `/` filter, `q` quit. A
+It would have a list of runs, the detail of a run as above, the detail of a
+task with its history, attempts, checks, journal and logs, and a timeline.
+`enter` opens and `esc` goes back, `p` pauses, `r` resumes, `c` cancels a
+task and `C` its branch, `R` retries, `a` approves and `x` rejects, `t` shows
+the timeline, `l` the logs, `/` filters and `q` quits. A
 read-only web page is tracked in
 [#65](https://github.com/ptylabs/vetflow/issues/65), and Prometheus metrics in
 [#64](https://github.com/ptylabs/vetflow/issues/64).

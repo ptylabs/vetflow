@@ -46,6 +46,7 @@ output with `depends_on=vf.verified(a)`, and the command line gains
 `vetflow approve <run>/<task>` and `vetflow reject <run>/<task> --reason "..."`.
 
 Until then, a task can do this by hand, with a writer and a reviewer inside
-the same task and the objections fed back to the writer. It works, but the
+the same task and the objections fed back to the writer, as
+[Language model steps](../etl/llm.md) shows. It works, but the
 cost of the rejected drafts and the objections themselves are invisible to
 vetflow, which is the gap this design closes.
