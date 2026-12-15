@@ -67,7 +67,8 @@ run per missing parameter value in a range, respecting `max_parallel`.
 Every state change is committed to the store before the next step starts. If
 the process dies, `vetflow resume` continues from the last committed state:
 finished tasks keep their output, running tasks restart from scratch (tasks
-must therefore be idempotent, or use the journal for side effects).
+must therefore be idempotent, or use the journal for side effects). A task that
+had already used some of its retries keeps only the ones it has left.
 
 Only one process executes a run at a time. It reserves the run in the store and
 keeps renewing the reservation while it works. A normal exit frees the run at
