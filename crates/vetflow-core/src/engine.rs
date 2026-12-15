@@ -702,8 +702,17 @@ impl<'f> Exec<'f> {
                 self.record_task(i, attempt, TaskState::Done, None, SCHEDULER, Some(&hash))?;
             }
             Outcome::Err(message) => {
+                let task = &self.flow.tasks[i].name;
                 if failures < self.flow.tasks[i].retries {
                     let delay = backoff(failures);
+                    tracing::warn!(
+                        run = %self.run_id,
+                        task = %task,
+                        attempt,
+                        retry_in = ?delay,
+                        error = %message,
+                        "task failed, trying again"
+                    );
                     self.slots[i] = Slot::Pending {
                         next_attempt: attempt + 1,
                         failures: failures + 1,
@@ -712,6 +721,13 @@ impl<'f> Exec<'f> {
                     let reason = format!("retry in {delay:?}: {message}");
                     self.record_task(i, attempt, TaskState::Pending, Some(&reason), POLICY, None)?;
                 } else {
+                    tracing::error!(
+                        run = %self.run_id,
+                        task = %task,
+                        attempt,
+                        error = %message,
+                        "task failed"
+                    );
                     self.record_task(
                         i,
                         attempt,

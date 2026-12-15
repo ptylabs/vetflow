@@ -39,7 +39,10 @@ returns plain JSON values.
 
 A missing run parameter or an unknown dependency is an error before the run
 starts. An exception inside a task fails that attempt with its type and
-message, for example `ValueError: bad row 7`, and retries apply. `vf.run`
+message, for example `ValueError: bad row 7`, and retries apply. Every failed
+attempt is logged with its error, as a warning when the task will try again
+and as an error when it has no retries left, so a run that ends well still
+shows what went wrong on the way. `vf.run`
 returns a report with the run id, the state of the run and of every task, and
 the outputs. `vf.resume(flow, run_id)` continues a run that stopped halfway,
 and Ctrl-C stops waiting and leaves the run ready to resume.
