@@ -332,6 +332,20 @@ mod tests {
     }
 
     #[test]
+    fn an_install_never_replaces_a_different_service_file() {
+        let file = std::env::temp_dir().join(format!("vetflow-unit-{}", std::process::id()));
+        assert!(
+            refuse_to_replace(&file, "new").is_ok(),
+            "nothing installed yet"
+        );
+        std::fs::write(&file, "new").unwrap();
+        assert!(refuse_to_replace(&file, "new").is_ok(), "same file again");
+        let refused = refuse_to_replace(&file, "other").unwrap_err().to_string();
+        std::fs::remove_file(&file).unwrap();
+        assert!(refused.contains("vetflow service uninstall"), "{refused}");
+    }
+
+    #[test]
     fn the_launchd_agent_escapes_xml() {
         let plist = launchd_plist(
             &["/a&b/vetflow".into(), "supervise".into()],
