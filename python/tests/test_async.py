@@ -30,9 +30,15 @@ def reasons(store: Path, task: str) -> list[str]:
 
 
 def test_async_tasks_wait_together_and_mix_with_plain_ones(store: Path) -> None:
+    # When each wait starts and ends. A slow machine stretches the whole run,
+    # but if the waits share the loop they still overlap.
+    spans: list[tuple[float, float]] = []
+
     def waiting(n: int) -> vf.Task:
         async def body() -> int:
-            await asyncio.sleep(0.5)
+            started = time.monotonic()
+            await asyncio.sleep(1)
+            spans.append((started, time.monotonic()))
             return n
 
         return vf.Task(body, name=f"wait_{n}")
@@ -43,13 +49,13 @@ def test_async_tasks_wait_together_and_mix_with_plain_ones(store: Path) -> None:
     def done() -> str:
         return "plain"
 
-    started = time.monotonic()
     report = vf.run(vf.Flow("many", [*tasks, done], max_parallel=10), store=store)
-    elapsed = time.monotonic() - started
     assert report.state == "succeeded"
     assert report.outputs["wait_7"] == 7
     assert report.outputs["done"] == "plain"
-    assert elapsed < 2.5, f"ten waits of 0.5 s took {elapsed:.1f} s"
+    last_start = max(start for start, _ in spans)
+    first_end = min(end for _, end in spans)
+    assert last_start < first_end, "the ten waits did not all wait at the same time"
 
 
 def test_inputs_outputs_and_retries_work_as_for_plain_tasks(store: Path) -> None:
