@@ -41,7 +41,7 @@ ulid.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-libc.workspace = true
+command-fds.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "signal"] }

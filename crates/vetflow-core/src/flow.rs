@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use crate::channel::RunKey;
 use crate::{Error, Logger, Secret, SecretRef};
 
 /// Error returned by a task body. Any `std::error::Error` converts into it, so
@@ -66,6 +67,8 @@ pub struct TaskCtx {
     pub cancel: CancellationToken,
     pub(crate) secrets: BTreeMap<String, Arc<Secret>>,
     pub(crate) logger: Logger,
+    /// The run's key pair, for the channel of `process` tasks.
+    pub(crate) run_key: Arc<RunKey>,
 }
 
 impl TaskCtx {

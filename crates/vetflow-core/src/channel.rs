@@ -180,14 +180,21 @@ where
         public_key: to_hex(&key.public),
         token: to_hex(token),
     };
-    write_frame(&mut stream, &serde_json::to_vec(&bootstrap)?).await?;
+    let early_exit = || refused("the task closed the channel before saying hello");
+    write_frame(&mut stream, &serde_json::to_vec(&bootstrap)?)
+        .await
+        .map_err(|err| {
+            if closed(&err) {
+                early_exit()
+            } else {
+                err.into()
+            }
+        })?;
 
     let mut noise = Builder::new(params())
         .local_private_key(&key.private)?
         .build_responder()?;
-    let frame = read_frame(&mut stream)
-        .await?
-        .ok_or_else(|| refused("the task closed the channel before saying hello"))?;
+    let frame = read_frame(&mut stream).await?.ok_or_else(early_exit)?;
     let hello: Hello = serde_json::from_slice(&read_handshake(&mut noise, &frame)?)?;
     // The token is compared in constant time, as `blake3::Hash` does.
     let given = from_hex(&hello.token).unwrap_or_default();
@@ -376,12 +383,19 @@ async fn read_frame<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<Opt
     let mut len = [0; 2];
     match stream.read_exact(&mut len).await {
         Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(err) if closed(&err) => return Ok(None),
         Err(err) => return Err(err),
     }
     let mut frame = vec![0; usize::from(u16::from_be_bytes(len))];
     stream.read_exact(&mut frame).await?;
     Ok(Some(frame))
+}
+
+/// Whether an error only means the other side has gone. A socket reports
+/// that as a reset or a broken pipe when data was left unread.
+fn closed(err: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
+    matches!(err.kind(), UnexpectedEof | ConnectionReset | BrokenPipe)
 }
 
 fn to_hex(bytes: &[u8]) -> String {
