@@ -94,7 +94,8 @@ vf.run(publish, url="https://example.com")
 
 ## What it is not
 
-- Not a visual workflow builder. Flows are code.
+- Not a visual workflow builder. Flows are code, plus TOML manifests for
+  flows made only of commands.
 - Not a distributed cluster. One process, one machine, first.
 - Not tied to Python. The same core is a Rust crate, and tasks can run any
   executable.

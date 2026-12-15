@@ -19,6 +19,7 @@
 - [Projects and the store](store.md)
 - [Secrets](secrets.md)
 - [Schedules and the daemon](scheduler.md)
+- [Flows of commands](manifests.md)
 - [The supervisor](supervisor.md)
 - [Watching and steering runs](cli.md)
 

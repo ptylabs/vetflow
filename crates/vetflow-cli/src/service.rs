@@ -119,13 +119,9 @@ fn refuse_to_replace(file: &Path, contents: &str) -> Result {
     }
 }
 
-/// How the service starts this same `vetflow`. From the Python package the
-/// program is the Python interpreter, so it runs `python -m vetflow`.
+/// How the service starts this same `vetflow`.
 fn supervisor_command() -> Result<Vec<String>> {
-    let mut command = match std::env::var("VETFLOW_PYTHON") {
-        Ok(python) if !python.is_empty() => vec![python, "-m".into(), "vetflow".into()],
-        _ => vec![std::env::current_exe()?.to_string_lossy().into_owned()],
-    };
+    let mut command = crate::this_vetflow()?;
     command.push("supervise".into());
     Ok(command)
 }

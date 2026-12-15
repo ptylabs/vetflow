@@ -335,6 +335,13 @@ impl Flow {
         graph
     }
 
+    /// Checks that the flow can run: a project name, unique task names,
+    /// dependencies on tasks of the flow and no cycles. Running the flow
+    /// checks the same, this tells before.
+    pub fn check(&self) -> Result<(), Error> {
+        self.plan().map(|_| ())
+    }
+
     /// Checks names, dependencies and cycles, and indexes the graph.
     pub(crate) fn plan(&self) -> Result<Plan, Error> {
         let invalid = |msg: String| Err(Error::InvalidFlow(format!("{}: {msg}", self.name)));

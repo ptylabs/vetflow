@@ -5,8 +5,10 @@
 
 mod control;
 mod logs;
+mod manifest;
 mod output;
 mod projects;
+mod serve;
 mod service;
 mod shim;
 mod supervise;
@@ -136,6 +138,15 @@ enum Command {
     /// Start every registered project and keep it running. This is what the
     /// service runs, and it can also run in a terminal.
     Supervise,
+    /// Run the flows of a folder of TOML manifests on their schedules, until
+    /// Ctrl-C or SIGTERM. Each manifest is a flow made of commands.
+    Serve {
+        /// The folder with the manifests, one `*.toml` file per flow.
+        folder: PathBuf,
+        /// How many runs execute at the same time, all flows together.
+        #[arg(long)]
+        max_runs: Option<usize>,
+    },
     /// Run the supervisor as a service of this user, at login and always.
     Service {
         #[command(subcommand)]
@@ -146,6 +157,10 @@ enum Command {
     /// Run a program as a `process` task, with its input as JSON on stdin
     /// and its output as JSON on stdout. vetflow starts it, not a person.
     Shim {
+        /// Send the program's stdout to the log like its stderr, and give
+        /// the task no output.
+        #[arg(long)]
+        log_stdout: bool,
         /// The program and its arguments, after `--`.
         #[arg(last = true, required = true)]
         command: Vec<String>,
@@ -203,8 +218,12 @@ fn run(cli: &Cli) -> Result {
         clap_complete::generate(*shell, &mut Cli::command(), "vetflow", &mut stdout);
         return Ok(());
     }
-    if let Command::Shim { command } = &cli.command {
-        return shim::shim(command);
+    if let Command::Shim {
+        log_stdout,
+        command,
+    } = &cli.command
+    {
+        return shim::shim(command, *log_stdout);
     }
     let path = match &cli.store {
         Some(path) => path.clone(),
@@ -229,6 +248,7 @@ fn run(cli: &Cli) -> Result {
             );
         }
         Command::Supervise => return supervise::supervise(&path),
+        Command::Serve { folder, max_runs } => return serve::serve(&path, folder, *max_runs),
         Command::Service { action } => {
             return match action {
                 ServiceAction::Install { dry_run } => service::install(&path, *dry_run),
@@ -299,6 +319,7 @@ fn run(cli: &Cli) -> Result {
         }
         Command::Register { .. }
         | Command::Supervise
+        | Command::Serve { .. }
         | Command::Service { .. }
         | Command::Completions { .. }
         | Command::Shim { .. } => {
@@ -484,6 +505,16 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
         println!("\noutput\n{}", serde_json::to_string_pretty(&value)?);
     }
     Ok(())
+}
+
+/// The command that starts this same `vetflow` from another process. From
+/// the Python package the program is the Python interpreter, so it is
+/// `python -m vetflow`.
+fn this_vetflow() -> Result<Vec<String>> {
+    Ok(match std::env::var("VETFLOW_PYTHON") {
+        Ok(python) if !python.is_empty() => vec![python, "-m".into(), "vetflow".into()],
+        _ => vec![std::env::current_exe()?.to_string_lossy().into_owned()],
+    })
 }
 
 fn now_ms() -> i64 {

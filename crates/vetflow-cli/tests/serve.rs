@@ -1,0 +1,107 @@
+//! `vetflow serve` runs the flows of a folder of manifests on schedule.
+#![cfg(unix)]
+
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use vetflow_core::{RunFilter, RunState, Store};
+
+struct TempFolder(PathBuf);
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn serves_the_example_manifest_on_its_schedule() {
+    let folder =
+        TempFolder(std::env::temp_dir().join(format!("vetflow-serve-{}", ulid::Ulid::generate())));
+    let manifests = folder.0.join("manifests");
+    std::fs::create_dir_all(&manifests).unwrap();
+    // The example runs every minute, here every second.
+    let example = include_str!("../../../examples/manifests/files.toml");
+    assert!(example.contains("cron = \"* * * * *\""));
+    let fast = example.replace("cron = \"* * * * *\"", "cron = \"* * * * * *\"");
+    std::fs::write(manifests.join("files.toml"), fast).unwrap();
+    let store = folder.0.join("runs.db");
+
+    let mut serve = Command::new(env!("CARGO_BIN_EXE_vetflow"))
+        .arg("--store")
+        .arg(&store)
+        .arg("serve")
+        .arg(&manifests)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let run = loop {
+        assert!(Instant::now() < deadline, "no run succeeded in time");
+        std::thread::sleep(Duration::from_millis(200));
+        let Ok(store) = Store::open(&store) else {
+            continue;
+        };
+        let filter = RunFilter {
+            state: Some(RunState::Succeeded),
+            ..RunFilter::default()
+        };
+        if let Some(run) = store.runs(1, filter).unwrap().pop() {
+            break run;
+        }
+    };
+    rustix::process::kill_process(
+        rustix::process::Pid::from_raw(serve.id() as i32).unwrap(),
+        rustix::process::Signal::TERM,
+    )
+    .unwrap();
+    assert!(serve.wait().unwrap().success(), "SIGTERM stops it cleanly");
+
+    assert_eq!(
+        (run.project.as_str(), run.flow.as_str()),
+        ("manifests", "files")
+    );
+    let store = Store::open(&store).unwrap();
+    let count = store
+        .task_states(&run.id)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.task == "count")
+        .unwrap();
+    // The folder holds the manifest alone.
+    assert_eq!(store.get_blob(&count.output.unwrap()).unwrap(), json!(1));
+    let report: Vec<String> = store
+        .logs(&run.id, "report", None, 0)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.line)
+        .collect();
+    assert_eq!(report, ["\"count\":1"]);
+}
+
+#[test]
+fn an_invalid_manifest_stops_serve_with_its_file_and_line() {
+    let folder =
+        TempFolder(std::env::temp_dir().join(format!("vetflow-serve-{}", ulid::Ulid::generate())));
+    std::fs::create_dir_all(&folder.0).unwrap();
+    std::fs::write(
+        folder.0.join("bad.toml"),
+        "[[task]]\nname = \"a\"\ncmd = []\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_vetflow"))
+        .arg("--store")
+        .arg(folder.0.join("runs.db"))
+        .arg("serve")
+        .arg(&folder.0)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("bad.toml:1: task `a` has an empty cmd"),
+        "{stderr}"
+    );
+}

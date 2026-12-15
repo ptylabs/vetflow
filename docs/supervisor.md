@@ -23,6 +23,13 @@ For a Rust project it is the binary that runs a `Daemon`.
 vetflow register -- ./target/release/weather-daemon
 ```
 
+For [flows of commands](manifests.md) it is `vetflow serve` with the folder of
+manifests.
+
+```sh
+vetflow register --name server -- vetflow serve flows/
+```
+
 The name of the project comes from `pyproject.toml` or `Cargo.toml` in the
 folder, the same name its flows carry, and `--name` sets another one. The
 program is looked up in `PATH` at the moment of registering and stored with

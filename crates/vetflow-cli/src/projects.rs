@@ -128,7 +128,7 @@ pub fn ps(store: &Store, json: bool) -> Result {
 /// The name of the project in `folder`, the same one its flows use: the
 /// `[project]` name in `pyproject.toml`, the `[package]` name in
 /// `Cargo.toml`, or else the name of the folder.
-fn project_name(folder: &Path) -> Result<String> {
+pub fn project_name(folder: &Path) -> Result<String> {
     for (file, table) in [("pyproject.toml", "project"), ("Cargo.toml", "package")] {
         let path = folder.join(file);
         if !path.is_file() {
