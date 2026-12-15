@@ -161,6 +161,13 @@ fn serve(py: Python<'_>, flows: Vec<FlowSpec>, store: Option<PathBuf>) -> PyResu
     })
 }
 
+/// The flow as a Mermaid graph, built by the same Rust code as
+/// `Flow::to_mermaid`, so both languages give the same text.
+#[pyfunction]
+fn to_mermaid(flow: FlowSpec) -> PyResult<String> {
+    Ok(build_flow(flow)?.to_mermaid())
+}
+
 /// Prints what the daemon does, such as a schedule that fired or was skipped
 /// and a run it continues, to stderr. Nothing else in the process listens to
 /// these events, so without it a served project says nothing. A second call,
@@ -337,6 +344,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
     m.add_function(wrap_pyfunction!(cli, m)?)?;
+    m.add_function(wrap_pyfunction!(to_mermaid, m)?)?;
     m.add_class::<PySecret>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
