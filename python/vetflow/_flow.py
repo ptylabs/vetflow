@@ -10,12 +10,15 @@ converted and how its output is checked.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import hashlib
 import inspect
 import json
 import os
 import signal
 import sys
+import threading
 import typing
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -34,6 +37,18 @@ else:
     import tomli as tomllib
 
 
+RunIf = Literal["all_succeeded", "all_done", "any_failed"]
+
+
+class Failures(dict[str, str]):
+    """The dependencies of a task that did not succeed, by name, each with its
+    state and the reason, such as ``failed: disk full``. A task receives it
+    in a parameter annotated with this type. It is only ever non-empty for a
+    task with ``run_if="all_done"`` or ``run_if="any_failed"``."""
+
+    __module__ = "vetflow"
+
+
 class Task:
     """A function registered as a task. Calling it still runs the function."""
 
@@ -49,12 +64,10 @@ class Task:
         version: str | None = None,
         depends_on: Iterable[Task | str] = (),
         secrets: Mapping[str, SecretRef] | None = None,
+        run_if: RunIf = "all_succeeded",
     ) -> None:
-        if inspect.iscoroutinefunction(fn):
-            raise TypeError(
-                f"{fn.__name__} is async, only plain functions can be tasks for now"
-            )
         self.fn = fn
+        self.is_async = inspect.iscoroutinefunction(fn)
         self.name = name or fn.__name__
         self.cache = cache
         self.retries = retries
@@ -62,6 +75,12 @@ class Task:
         self.timeout = timeout
         self.version = version or _code_hash(fn)
         self.depends_on = [d.name if isinstance(d, Task) else d for d in depends_on]
+        if run_if not in ("all_succeeded", "all_done", "any_failed"):
+            raise ValueError(
+                "run_if must be 'all_succeeded', 'all_done' or 'any_failed',"
+                f" not {run_if!r}"
+            )
+        self.run_if = run_if
         self.parameters = inspect.signature(fn).parameters
         self.secrets = dict(secrets or {})
         for name in self.secrets:
@@ -89,6 +108,7 @@ def task(
     version: str | None = None,
     depends_on: Iterable[Task | str] = (),
     secrets: Mapping[str, SecretRef] | None = None,
+    run_if: RunIf = "all_succeeded",
 ) -> Any:
     """Turns a function into a task, with ``@vf.task`` or ``@vf.task(...)``.
 
@@ -100,6 +120,13 @@ def task(
     source in the cache key. ``depends_on`` adds tasks that must finish
     first without passing their output. ``secrets`` maps parameter names to
     sources from ``vf.secret``.
+
+    ``run_if`` says when the task runs, given how its dependencies ended.
+    ``"all_succeeded"`` is the default. ``"all_done"`` runs it once they all
+    ended, whatever the result, as for cleaning up, and ``"any_failed"``
+    only when at least one did not succeed, as for an alert. Inputs from a
+    dependency that did not succeed are ``None``, and a parameter annotated
+    with ``vf.Failures`` receives which ones did not and why.
     """
 
     def wrap(fn: Callable[..., Any]) -> Task:
@@ -113,6 +140,7 @@ def task(
             version=version,
             depends_on=depends_on,
             secrets=secrets,
+            run_if=run_if,
         )
 
     if fn is not None:
@@ -372,9 +400,18 @@ class _Spec:
         self.timeout = task.timeout
         self.cache = task.cache
         self.version = task.version
+        self.run_if = task.run_if
+        self.is_async = task.is_async
         self.secrets = list(task.secrets.items())
+        hints = typing.get_type_hints(task.fn)
+        # The parameter, if any, that receives the failed dependencies.
+        self.failures_param = next(
+            (p for p in task.parameters if hints.get(p) is Failures), None
+        )
         self.from_tasks = [
-            p for p in task.parameters if p in flow_tasks and p != task.name
+            p
+            for p in task.parameters
+            if p in flow_tasks and p != task.name and p != self.failures_param
         ]
         for p in self.from_tasks:
             if p in task.secrets:
@@ -382,22 +419,62 @@ class _Spec:
         self.from_params = [
             p
             for p in task.parameters
-            if p not in self.from_tasks and p not in task.secrets
+            if p not in self.from_tasks
+            and p not in task.secrets
+            and p != self.failures_param
         ]
         self.after = self.from_tasks + [
             d for d in task.depends_on if d not in self.from_tasks
         ]
-        hints = typing.get_type_hints(task.fn)
         self.inputs = {
-            p: _adapter(hints.get(p)) for p in task.parameters if p not in task.secrets
+            p: _adapter(hints.get(p))
+            for p in task.parameters
+            if p not in task.secrets and p != self.failures_param
         }
         self.output = _adapter(hints.get("return"))
 
-    def call(self, inputs: str, params: str, secrets: dict[str, _core.Secret]) -> str:
-        """Runs the task body. Called by the engine with JSON text and the
-        task's secrets."""
+    def call(
+        self,
+        inputs: str,
+        params: str,
+        secrets: dict[str, _core.Secret],
+        failures: str,
+    ) -> str:
+        """Runs the body of a plain task. Called by the engine with JSON text,
+        the task's secrets and the dependencies that did not succeed, on a
+        thread of its own."""
+        kwargs = self._arguments(inputs, params, secrets, failures)
+        return self._output(self.task.fn(**kwargs))
+
+    def call_async(
+        self,
+        inputs: str,
+        params: str,
+        secrets: dict[str, _core.Secret],
+        failures: str,
+    ) -> concurrent.futures.Future[str]:
+        """Starts the body of an ``async def`` task on the shared event loop
+        and returns at once. The engine waits for the future, and cancels it
+        on a timeout or a cancellation, which cancels the coroutine."""
+        kwargs = self._arguments(inputs, params, secrets, failures)
+
+        async def body() -> str:
+            return self._output(await self.task.fn(**kwargs))
+
+        return asyncio.run_coroutine_threadsafe(body(), _event_loop())
+
+    def _arguments(
+        self,
+        inputs: str,
+        params: str,
+        secrets: dict[str, _core.Secret],
+        failures: str,
+    ) -> dict[str, Any]:
+        """The keyword arguments of the body, checked against its type hints."""
         values = {**json.loads(params), **json.loads(inputs)}
         kwargs: dict[str, Any] = dict(secrets)
+        if self.failures_param:
+            kwargs[self.failures_param] = Failures(json.loads(failures))
         for p, adapter in self.inputs.items():
             if p not in values:
                 continue  # the function's default applies
@@ -405,7 +482,10 @@ class _Spec:
                 kwargs[p] = adapter.validate_python(values[p]) if adapter else values[p]
             except pydantic.ValidationError as err:
                 raise TypeError(f"input `{p}` {_first_error(err)}") from None
-        result = self.task.fn(**kwargs)
+        return kwargs
+
+    def _output(self, result: Any) -> str:
+        """The body's result as JSON text, checked against its return hint."""
         if self.output is not None:
             try:
                 result = self.output.dump_python(
@@ -414,6 +494,25 @@ class _Spec:
             except pydantic.ValidationError as err:
                 raise TypeError(f"output {_first_error(err)}") from None
         return json.dumps(to_jsonable_python(result))
+
+
+_loop: asyncio.AbstractEventLoop | None = None
+_loop_lock = threading.Lock()
+
+
+def _event_loop() -> asyncio.AbstractEventLoop:
+    """The event loop that runs every ``async def`` task of this process, on a
+    thread of its own, started the first time it is needed. Sharing one loop
+    lets many tasks wait on the network at once without a thread each."""
+    global _loop
+    with _loop_lock:
+        if _loop is None:
+            loop = asyncio.new_event_loop()
+            threading.Thread(
+                target=loop.run_forever, name="vetflow-async", daemon=True
+            ).start()
+            _loop = loop
+        return _loop
 
 
 def _adapter(hint: Any) -> pydantic.TypeAdapter[Any] | None:

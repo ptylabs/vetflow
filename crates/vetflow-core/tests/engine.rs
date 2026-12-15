@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 mod common;
 
 use common::TempStore;
-use vetflow_core::{Control, Engine, Flow, RunFilter, RunState, Store, Task, TaskError, TaskState};
+use vetflow_core::{
+    Control, Engine, Flow, RunFilter, RunIf, RunState, Store, Task, TaskError, TaskState,
+};
 
 fn engine(store: &TempStore) -> Engine {
     Engine::new(&store.0).poll_interval(Duration::from_millis(10))
@@ -547,4 +549,126 @@ async fn a_panic_in_blocking_work_fails_the_task_with_its_message() {
         failure.reason.as_deref(),
         Some("blocking work panicked: bad row 7")
     );
+}
+
+/// A task that returns the dependency failures it was given.
+fn reports_failures(name: &str, after: &str, rule: RunIf) -> Task {
+    Task::new(name, |ctx| async move { Ok(json!(ctx.failures)) })
+        .after([after])
+        .run_if(rule)
+}
+
+fn fails(name: &str) -> Task {
+    Task::new(name, |_| async {
+        Err::<Value, _>(TaskError::msg("disk full"))
+    })
+}
+
+#[tokio::test]
+async fn all_done_runs_after_a_failure_and_the_run_still_fails() {
+    let store = TempStore::new();
+    let flow = Flow::new("f")
+        .task(fails("load"))
+        .task(reports_failures("cleanup", "load", RunIf::AllDone))
+        .task(reports_failures("normal", "load", RunIf::AllSucceeded));
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Failed);
+    assert_eq!(report.tasks["cleanup"], TaskState::Done);
+    assert_eq!(report.tasks["normal"], TaskState::Skipped);
+    assert_eq!(
+        report.outputs["cleanup"],
+        json!({ "load": "failed: disk full" })
+    );
+}
+
+#[tokio::test]
+async fn all_done_and_any_failed_when_everything_succeeds() {
+    let store = TempStore::new();
+    let ok = Task::new("load", |_| async { Ok(json!(1)) });
+    let flow = Flow::new("f")
+        .task(ok)
+        .task(reports_failures("cleanup", "load", RunIf::AllDone))
+        .task(reports_failures("alert", "load", RunIf::AnyFailed));
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    assert_eq!(report.outputs["cleanup"], json!({}));
+    assert_eq!(report.tasks["alert"], TaskState::Skipped);
+    let s = Store::open(&store.0).unwrap();
+    let skipped = s
+        .history(&report.run_id)
+        .unwrap()
+        .into_iter()
+        .rfind(|h| h.task.as_deref() == Some("alert"))
+        .unwrap();
+    assert_eq!(
+        skipped.reason.as_deref(),
+        Some("every dependency succeeded")
+    );
+}
+
+#[tokio::test]
+async fn any_failed_sees_a_skipped_dependency_and_why() {
+    let store = TempStore::new();
+    let flow = Flow::new("f")
+        .task(fails("extract"))
+        .task(Task::new("load", |_| async { Ok(json!(1)) }).after(["extract"]))
+        .task(reports_failures("alert", "load", RunIf::AnyFailed));
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Failed);
+    assert_eq!(
+        report.outputs["alert"],
+        json!({ "load": "skipped: needs `extract`, which is failed" })
+    );
+}
+
+#[tokio::test]
+async fn all_done_runs_after_a_cancelled_dependency() {
+    let store = TempStore::new();
+    let flow = Flow::new("f")
+        .task(Task::new("long", |_| async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok(Value::Null)
+        }))
+        .task(reports_failures("cleanup", "long", RunIf::AllDone));
+    let path = store.0.clone();
+    let canceller = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut s = Store::open(&path).unwrap();
+        let run = latest_run(&s);
+        s.request(&run, Control::Cancel, Some("long"), "tester")
+            .unwrap();
+    });
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    canceller.await.unwrap();
+    assert_eq!(report.state, RunState::Cancelled);
+    assert_eq!(report.tasks["cleanup"], TaskState::Done);
+    let failures = &report.outputs["cleanup"]["long"];
+    assert!(
+        failures.as_str().unwrap().starts_with("cancelled"),
+        "{failures}"
+    );
+}
+
+#[tokio::test]
+async fn retry_runs_the_tasks_with_a_rule_again() {
+    let store = TempStore::new();
+    let flow = Flow::new("f")
+        .task(fails_once("load"))
+        .task(reports_failures("cleanup", "load", RunIf::AllDone))
+        .task(reports_failures("alert", "load", RunIf::AnyFailed));
+    let e = engine(&store);
+    let first = e.run(&flow, json!({})).await.unwrap();
+    assert_eq!(first.tasks["alert"], TaskState::Done);
+
+    let mut s = Store::open(&store.0).unwrap();
+    s.request(&first.run_id, Control::Retry, Some("load"), "tester")
+        .unwrap();
+    let report = e.resume(&flow, &first.run_id).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    assert_eq!(
+        report.outputs["cleanup"],
+        json!({}),
+        "ran again, nothing failed"
+    );
+    assert_eq!(report.tasks["alert"], TaskState::Skipped);
 }

@@ -138,10 +138,30 @@ Every flow belongs to a project, the name in the nearest `pyproject.toml`
 unless given with `project=`. [Projects and the store](store.md) explains
 what the project is for.
 
-Task functions are synchronous for now, and each one runs on its own thread
-while it holds the Python interpreter. Several tasks can wait on the network
-or a database at the same time, but pure Python computation runs one task at
-a time.
+A plain task function runs on its own thread while it holds the Python
+interpreter. Several tasks can wait on the network or a database at the same
+time, but pure Python computation runs one task at a time.
+
+A task can also be an `async def` function, mixed with plain ones in the same
+flow. Every async task of the process runs on one shared event loop, on a
+thread of its own, so a flow that makes many slow network calls does not need
+a thread for each of them. Inputs, outputs, retries and the cache work as for
+plain tasks. A timeout or a cancellation cancels the coroutine, so cleanup in
+a `finally` block runs.
+
+```python
+@vf.task(retries=3, timeout=30)
+async def fetch(url: str) -> str:
+    async with httpx.AsyncClient() as client:
+        response = await client.get(url)
+        response.raise_for_status()
+        return response.text
+```
+
+Async tasks are worth it when the work is mostly waiting, as with HTTP calls,
+database queries or language models. Blocking code inside an `async def`,
+such as `time.sleep` or a library without async support, stops every other
+async task while it runs, so that kind of work belongs in a plain task.
 
 ## Running a flow
 
@@ -250,10 +270,11 @@ closure can take a clone of `ctx.cancel` and stop early when
 | `version` | Replaces the hash of the code in the cache key. |
 | `secrets` | Keys and passwords the task receives, see [Secrets](secrets.md). |
 | `depends_on` | Tasks that must finish first without passing their output. |
+| `run_if` | When the task runs, given how its dependencies ended, see [Tasks that run after a failure](failures.md#tasks-that-run-after-a-failure). |
 
 In Rust each option is a method of `Task`, as in `.cache(true)`,
 `.retries(3)`, `.retry_delay(Duration::from_secs(5))`,
-`.timeout(Duration::from_secs(60))`, `.version("2")` and
-`.secret(name, source)`. Verifiers, budgets and runners other than the
+`.timeout(Duration::from_secs(60))`, `.version("2")`,
+`.secret(name, source)` and `.run_if(RunIf::AllDone)`. Verifiers, budgets and runners other than the
 in-process one are designed but not built, and are described in
 [Design and roadmap](design/README.md).

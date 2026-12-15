@@ -11,7 +11,7 @@ use tokio::task::{Id, JoinError, JoinSet};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::flow::{Plan, Task, TaskCtx, TaskError, TaskFuture};
+use crate::flow::{Plan, RunIf, Task, TaskCtx, TaskError, TaskFuture};
 use crate::secret::{redact_text, redact_value};
 use crate::store::{Control, ControlRequest, Transition, millis, now_ms};
 use crate::{Error, Flow, HistoryEntry, RunState, Secret, Store, TaskState};
@@ -487,7 +487,12 @@ impl<'f> Exec<'f> {
         let mut reopened = vec![(i, last_attempt(i), "retried".to_string())];
         let reason = format!("retry of `{}`", self.flow.tasks[i].name);
         for d in self.plan.downstream(i) {
-            if matches!(self.slots[d], Slot::Finished(TaskState::Skipped)) {
+            // Skipped tasks run again, and so do tasks that ran because of
+            // how their dependencies ended, since that is about to change.
+            let skipped = matches!(self.slots[d], Slot::Finished(TaskState::Skipped));
+            let has_rule = self.flow.tasks[d].run_if != RunIf::AllSucceeded
+                && matches!(self.slots[d], Slot::Finished(_));
+            if skipped || has_rule {
                 reopened.push((d, last_attempt(d), reason.clone()));
             }
         }
@@ -509,6 +514,37 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
+    /// The dependencies of task `i` that ended without succeeding, with their
+    /// state and the reason of their last transition.
+    fn failures_of(&self, i: usize) -> Result<BTreeMap<String, String>, Error> {
+        let mut failures = BTreeMap::new();
+        let ended_badly: Vec<(usize, TaskState)> = self.plan.deps[i]
+            .iter()
+            .filter_map(|&d| match self.slots[d] {
+                Slot::Finished(state) if state != TaskState::Done => Some((d, state)),
+                _ => None,
+            })
+            .collect();
+        if ended_badly.is_empty() {
+            return Ok(failures);
+        }
+        let history = self.store.history(&self.run_id)?;
+        for (d, state) in ended_badly {
+            let name = &self.flow.tasks[d].name;
+            let reason = history
+                .iter()
+                .rev()
+                .find(|entry| entry.task.as_deref() == Some(name.as_str()))
+                .and_then(|entry| entry.reason.clone());
+            let why = match reason {
+                Some(reason) => format!("{state}: {reason}"),
+                None => state.to_string(),
+            };
+            failures.insert(name.clone(), why);
+        }
+        Ok(failures)
+    }
+
     /// Marks as skipped every pending task with a dependency that finished
     /// without succeeding. Topological order lets skips cascade in one pass.
     fn skip_blocked(&mut self) -> Result<(), Error> {
@@ -517,12 +553,23 @@ impl<'f> Exec<'f> {
             let Slot::Pending { next_attempt, .. } = self.slots[i] else {
                 continue;
             };
-            let blocked = self.plan.deps[i].iter().find_map(|&d| match self.slots[d] {
+            let deps = &self.plan.deps[i];
+            let not_succeeded = deps.iter().find_map(|&d| match self.slots[d] {
                 Slot::Finished(state) if state != TaskState::Done => Some((d, state)),
                 _ => None,
             });
-            if let Some((d, state)) = blocked {
-                let reason = format!("needs `{}`, which is {state}", self.flow.tasks[d].name);
+            let all_ended = deps
+                .iter()
+                .all(|&d| matches!(self.slots[d], Slot::Finished(_)));
+            let skip = match self.flow.tasks[i].run_if {
+                RunIf::AllSucceeded => not_succeeded.map(|(d, state)| {
+                    format!("needs `{}`, which is {state}", self.flow.tasks[d].name)
+                }),
+                RunIf::AllDone => None,
+                RunIf::AnyFailed => (all_ended && not_succeeded.is_none())
+                    .then(|| "every dependency succeeded".to_string()),
+            };
+            if let Some(reason) = skip {
                 self.slots[i] = Slot::Finished(TaskState::Skipped);
                 self.record_task(
                     i,
@@ -552,14 +599,16 @@ impl<'f> Exec<'f> {
             else {
                 continue;
             };
-            let deps_done = self.plan.deps[i]
-                .iter()
-                .all(|&d| matches!(self.slots[d], Slot::Finished(TaskState::Done)));
-            if !deps_done || not_before.is_some_and(|t| t > now) {
-                continue;
-            }
             let flow = self.flow;
             let task = &flow.tasks[i];
+            let ready = self.plan.deps[i].iter().all(|&d| match task.run_if {
+                RunIf::AllSucceeded => matches!(self.slots[d], Slot::Finished(TaskState::Done)),
+                RunIf::AllDone | RunIf::AnyFailed => matches!(self.slots[d], Slot::Finished(_)),
+            });
+            if !ready || not_before.is_some_and(|t| t > now) {
+                continue;
+            }
+            let dep_failures = self.failures_of(i)?;
             let inputs: BTreeMap<String, Value> = self.plan.deps[i]
                 .iter()
                 .map(|&d| {
@@ -576,7 +625,7 @@ impl<'f> Exec<'f> {
                     .iter()
                     .map(|(name, source)| (name.as_str(), source.cache_material()))
                     .collect();
-                let material = json!([
+                let mut material = json!([
                     flow.project,
                     flow.name,
                     task.name,
@@ -585,6 +634,13 @@ impl<'f> Exec<'f> {
                     *self.params,
                     secret_refs
                 ]);
+                // Only tasks that run after a failure have any, and leaving
+                // the empty case out keeps every other cache key as it was.
+                if !dep_failures.is_empty()
+                    && let Some(parts) = material.as_array_mut()
+                {
+                    parts.push(json!(dep_failures));
+                }
                 blake3::hash(material.to_string().as_bytes())
                     .to_hex()
                     .to_string()
@@ -616,6 +672,7 @@ impl<'f> Exec<'f> {
                         attempt: next_attempt,
                         params: Arc::clone(&self.params),
                         inputs,
+                        failures: dep_failures,
                         cancel: cancel.clone(),
                         secrets: secrets.clone(),
                     };

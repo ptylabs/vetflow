@@ -70,6 +70,46 @@ report   skipped
 archive  done
 ```
 
+## Tasks that run after a failure
+
+Some tasks have to run however their dependencies ended, such as removing a
+temporary folder or sending a message that the run failed. `run_if` says when
+a task runs.
+
+| `run_if` | Rust | The task runs when its dependencies |
+| --- | --- | --- |
+| `"all_succeeded"` (default) | `RunIf::AllSucceeded` | all succeeded |
+| `"all_done"` | `RunIf::AllDone` | all ended, whatever the result |
+| `"any_failed"` | `RunIf::AnyFailed` | all ended and at least one did not succeed |
+
+A dependency that did not succeed is one that failed, was skipped or was
+cancelled. An `"any_failed"` task whose dependencies all succeeded is
+skipped.
+
+```python
+@vf.task(run_if="all_done")
+def cleanup(download: str | None, failures: vf.Failures) -> None:
+    if download:
+        Path(download).unlink(missing_ok=True)
+
+
+@vf.task(depends_on=[load], run_if="any_failed")
+def alert(failures: vf.Failures) -> None:
+    send_message(f"the import failed: {failures}")
+```
+
+An input from a dependency that did not succeed is `None`, so its type has to
+allow it. A parameter annotated with `vf.Failures` receives the dependencies
+that did not succeed, each with its state and the reason, such as
+`{"load": "failed: OSError: disk full"}`, and it is empty when they all
+succeeded. In Rust the task reads the same map in `ctx.failures`.
+
+The run still ends as `failed` or `cancelled` when a dependency did, even if
+the cleanup succeeds. When `vetflow retry` runs a failed task again, the
+tasks with a `run_if` that depend on it run again too, with what happened the
+second time, so an alert that ran after the first failure is skipped once the
+retry succeeds.
+
 ## Seeing what went wrong
 
 Every failed attempt is written to the log, as a warning when the task will
