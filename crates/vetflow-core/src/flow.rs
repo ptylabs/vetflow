@@ -106,6 +106,7 @@ pub struct Task {
     pub(crate) name: String,
     pub(crate) after: Vec<String>,
     pub(crate) retries: u32,
+    pub(crate) retry_delay: Duration,
     pub(crate) timeout: Option<Duration>,
     pub(crate) cache: bool,
     pub(crate) version: String,
@@ -123,6 +124,7 @@ impl Task {
             name: name.into(),
             after: Vec::new(),
             retries: 0,
+            retry_delay: Duration::from_millis(200),
             timeout: None,
             cache: false,
             version: "1".into(),
@@ -145,6 +147,13 @@ impl Task {
     /// Extra attempts after an error, timeout or panic, with exponential backoff.
     pub fn retries(mut self, retries: u32) -> Self {
         self.retries = retries;
+        self
+    }
+
+    /// How long to wait before the first retry, 200 ms unless set. The wait
+    /// doubles after each failure, up to 256 times this first wait.
+    pub fn retry_delay(mut self, delay: Duration) -> Self {
+        self.retry_delay = delay;
         self
     }
 
