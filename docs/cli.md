@@ -131,6 +131,26 @@ history with the user who requested it.
 is continued by a daemon or by `vf.resume`, as
 [Crashes and resume](durability.md) explains.
 
+## Cleaning up old runs
+
+The store keeps every run until it is told otherwise. `prune` deletes the
+finished runs created before an age, with their history, their control
+requests and the stored outputs that no other run and no cache entry uses.
+
+```sh
+vetflow prune --older-than 30d --dry-run
+vetflow prune --older-than 30d
+```
+
+```text
+deleted 412 runs and 980 stored outputs
+```
+
+Running and paused runs are never deleted, however old they are, and the
+cache stays whole, since it is what saves work in later runs. `--dry-run`
+prints the same counts without deleting anything. The whole deletion is one
+transaction, so a prune that is interrupted deletes nothing.
+
 ## In scripts
 
 With `--json` every command prints JSON instead of a table, a list of runs for
@@ -173,6 +193,7 @@ vetflow resume <run>
 vetflow cancel <run>                        # the whole run
 vetflow cancel <run>/<task> [--downstream]  # one task, or the task and its branch
 vetflow retry <run>/<task>                  # re-run it and what depends on it
+vetflow prune --older-than 30d [--dry-run]  # delete old finished runs
 
 vetflow register [--name N] -- <command>    # let the supervisor start this project
 vetflow unregister <project>

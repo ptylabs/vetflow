@@ -123,6 +123,14 @@ pub struct RunFilter<'a> {
     pub since: Option<i64>,
 }
 
+/// How many runs and stored outputs [`Store::prune`] deleted, or would
+/// delete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct Pruned {
+    pub runs: usize,
+    pub blobs: usize,
+}
+
 /// A run as listed by [`Store::runs`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct RunSummary {
@@ -431,6 +439,57 @@ impl Store {
             })
         })
         .collect()
+    }
+
+    /// Deletes the finished runs created before `before`, in Unix
+    /// milliseconds, with their history, their control requests and the
+    /// outputs no other run and no cache entry uses. Running and paused runs
+    /// stay whatever their age, and so does the cache, which is what saves
+    /// work in later runs. With `dry_run` it only counts what it would
+    /// delete. Either way it runs as one transaction.
+    pub fn prune(&mut self, before: i64, dry_run: bool) -> Result<Pruned, Error> {
+        let tx = self.conn.transaction()?;
+        // The runs to delete and the outputs they point at, in temporary
+        // tables of this connection, emptied first in case an earlier call
+        // left rows behind.
+        tx.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS pruned_runs (id TEXT PRIMARY KEY);
+             CREATE TEMP TABLE IF NOT EXISTS pruned_blobs (hash TEXT PRIMARY KEY);
+             DELETE FROM pruned_runs;
+             DELETE FROM pruned_blobs;",
+        )?;
+        tx.execute(
+            "INSERT INTO pruned_runs
+             SELECT r.id FROM runs r
+             WHERE r.created_at < ?1
+               AND r.id NOT IN (SELECT run_id FROM active_runs)
+               AND (SELECT state FROM transitions t WHERE t.run_id = r.id AND t.task IS NULL
+                    ORDER BY seq DESC LIMIT 1) IN ('succeeded', 'failed', 'cancelled')",
+            [before],
+        )?;
+        tx.execute_batch(
+            "INSERT OR IGNORE INTO pruned_blobs
+             SELECT output FROM transitions
+             WHERE output IS NOT NULL AND run_id IN (SELECT id FROM pruned_runs);
+             DELETE FROM transitions WHERE run_id IN (SELECT id FROM pruned_runs);
+             DELETE FROM controls WHERE run_id IN (SELECT id FROM pruned_runs);",
+        )?;
+        let runs = tx.execute(
+            "DELETE FROM runs WHERE id IN (SELECT id FROM pruned_runs)",
+            [],
+        )?;
+        let blobs = tx.execute(
+            "DELETE FROM blobs WHERE hash IN (SELECT hash FROM pruned_blobs)
+               AND hash NOT IN (SELECT output FROM transitions WHERE output IS NOT NULL)
+               AND hash NOT IN (SELECT output FROM cache)",
+            [],
+        )?;
+        if dry_run {
+            tx.rollback()?;
+        } else {
+            tx.commit()?;
+        }
+        Ok(Pruned { runs, blobs })
     }
 
     /// Registers a project, or replaces how an already registered one starts.
