@@ -594,3 +594,14 @@ fn the_service_dry_run_shows_a_unit_for_this_store() {
     assert!(stdout.ends_with("systemctl --user enable --now vetflow.service\n"));
     assert!(!config.exists(), "a dry run writes nothing");
 }
+
+#[test]
+fn completions_need_no_store() {
+    let missing = std::env::temp_dir().join(format!("vetflow-none-{}.db", std::process::id()));
+    for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
+        let (ok, stdout, stderr) = vetflow(&missing, &["completions", shell]);
+        assert!(ok, "{shell}: {stderr}");
+        assert!(stdout.contains("retry"), "{shell} lists the subcommands");
+    }
+    assert!(!missing.exists(), "printing completions created a store");
+}
