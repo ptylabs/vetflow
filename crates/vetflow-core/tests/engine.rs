@@ -672,3 +672,23 @@ async fn retry_runs_the_tasks_with_a_rule_again() {
     );
     assert_eq!(report.tasks["alert"], TaskState::Skipped);
 }
+
+#[tokio::test]
+async fn a_fatal_error_skips_the_retries_left() {
+    let store = TempStore::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let flow = Flow::new("f").task(
+        Task::new("doomed", move |_| {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Err::<Value, _>(TaskError::fatal("bad configuration"))
+            }
+        })
+        .retries(3),
+    );
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(report.tasks["doomed"], TaskState::Failed);
+}

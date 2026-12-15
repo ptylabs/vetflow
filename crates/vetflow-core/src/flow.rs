@@ -15,23 +15,38 @@ use crate::{Error, Logger, Secret, SecretRef};
 /// Error returned by a task body. Any `std::error::Error` converts into it, so
 /// task bodies can use `?`.
 #[derive(Debug, Clone)]
-pub struct TaskError(String);
+pub struct TaskError {
+    message: String,
+    pub(crate) retry: bool,
+}
 
 impl TaskError {
     pub fn msg(message: impl Into<String>) -> Self {
-        Self(message.into())
+        Self {
+            message: message.into(),
+            retry: true,
+        }
+    }
+
+    /// An error that fails the task straight away, without the retries it
+    /// has left, for failures that another attempt cannot fix.
+    pub fn fatal(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retry: false,
+        }
     }
 }
 
 impl<E: std::error::Error> From<E> for TaskError {
     fn from(err: E) -> Self {
-        Self(err.to_string())
+        Self::msg(err.to_string())
     }
 }
 
 impl fmt::Display for TaskError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 

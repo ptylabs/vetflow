@@ -231,8 +231,21 @@ enum Stop {
 
 enum Outcome {
     Ok(Value),
-    Err(String),
+    /// The attempt failed, and `retry` says whether retries left apply.
+    Err {
+        message: String,
+        retry: bool,
+    },
     Stopped,
+}
+
+impl Outcome {
+    fn failed(message: impl Into<String>) -> Self {
+        Self::Err {
+            message: message.into(),
+            retry: true,
+        }
+    }
 }
 
 /// Proof that this execution owns the run.
@@ -704,13 +717,16 @@ impl<'f> Exec<'f> {
                     let result = match timeout {
                         Some(limit) => match tokio::time::timeout(limit, work).await {
                             Ok(result) => result,
-                            Err(_) => return Outcome::Err(format!("timed out after {limit:?}")),
+                            Err(_) => return Outcome::failed(format!("timed out after {limit:?}")),
                         },
                         None => work.await,
                     };
                     match result {
                         Ok(value) => Outcome::Ok(value),
-                        Err(err) => Outcome::Err(err.to_string()),
+                        Err(err) => Outcome::Err {
+                            message: err.to_string(),
+                            retry: err.retry,
+                        },
                     }
                 };
                 tokio::select! {
@@ -738,10 +754,10 @@ impl<'f> Exec<'f> {
             Ok(pair) => pair,
             Err(err) => (
                 err.id(),
-                Outcome::Err(if err.is_panic() {
-                    "panicked".into()
+                Outcome::failed(if err.is_panic() {
+                    "panicked"
                 } else {
-                    "aborted".into()
+                    "aborted"
                 }),
             ),
         };
@@ -766,7 +782,10 @@ impl<'f> Exec<'f> {
         let secrets: Vec<&Secret> = secrets.iter().map(Arc::as_ref).collect();
         let outcome = match outcome {
             Outcome::Ok(value) => Outcome::Ok(redact_value(value, &secrets)),
-            Outcome::Err(message) => Outcome::Err(redact_text(&message, &secrets)),
+            Outcome::Err { message, retry } => Outcome::Err {
+                message: redact_text(&message, &secrets),
+                retry,
+            },
             Outcome::Stopped => Outcome::Stopped,
         };
         match outcome {
@@ -779,9 +798,9 @@ impl<'f> Exec<'f> {
                 self.slots[i] = Slot::Finished(TaskState::Done);
                 self.record_task(i, attempt, TaskState::Done, None, SCHEDULER, Some(&hash))?;
             }
-            Outcome::Err(message) => {
+            Outcome::Err { message, retry } => {
                 let task = &self.flow.tasks[i].name;
-                if failures < self.flow.tasks[i].retries {
+                if retry && failures < self.flow.tasks[i].retries {
                     let delay = backoff(self.flow.tasks[i].retry_delay, failures);
                     tracing::warn!(
                         run = %self.run_id,
