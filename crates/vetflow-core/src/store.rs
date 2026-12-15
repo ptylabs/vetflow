@@ -110,6 +110,19 @@ pub struct ProjectProcess {
     pub detail: Option<String>,
 }
 
+/// Which runs [`Store::runs`] lists. Every field left as `None` lets all
+/// runs through.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RunFilter<'a> {
+    pub project: Option<&'a str>,
+    /// Flows with this name.
+    pub flow: Option<&'a str>,
+    /// Runs whose current state is this one.
+    pub state: Option<RunState>,
+    /// Runs created at this time or later, in Unix milliseconds.
+    pub since: Option<i64>,
+}
+
 /// A run as listed by [`Store::runs`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct RunSummary {
@@ -381,23 +394,24 @@ impl Store {
         }
     }
 
-    /// The most recent runs first, optionally only those of one project or
-    /// of flows with one name.
-    pub fn runs(
-        &self,
-        limit: u32,
-        project: Option<&str>,
-        flow: Option<&str>,
-    ) -> Result<Vec<RunSummary>, Error> {
+    /// Up to `limit` runs that pass `filter`, the most recent first. The
+    /// filter is applied in the query, so the limit counts matching runs.
+    pub fn runs(&self, limit: u32, filter: RunFilter<'_>) -> Result<Vec<RunSummary>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT r.id, r.project, r.flow, r.created_at,
-                    (SELECT state FROM transitions t WHERE t.run_id = r.id AND t.task IS NULL
-                     ORDER BY seq DESC LIMIT 1)
-             FROM runs r
-             WHERE (?2 IS NULL OR r.project = ?2) AND (?3 IS NULL OR r.flow = ?3)
-             ORDER BY r.id DESC LIMIT ?1",
+            "SELECT id, project, flow, created_at, state FROM (
+                 SELECT r.id, r.project, r.flow, r.created_at,
+                        (SELECT state FROM transitions t WHERE t.run_id = r.id AND t.task IS NULL
+                         ORDER BY seq DESC LIMIT 1) AS state
+                 FROM runs r
+                 WHERE (?2 IS NULL OR r.project = ?2) AND (?3 IS NULL OR r.flow = ?3)
+                   AND (?5 IS NULL OR r.created_at >= ?5)
+             )
+             WHERE ?4 IS NULL OR state = ?4
+             ORDER BY id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit, project, flow], |r| {
+        let state = filter.state.map(RunState::as_str);
+        let query = params![limit, filter.project, filter.flow, state, filter.since];
+        let rows = stmt.query_map(query, |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use console::{Term, style};
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
-use vetflow_core::{RunInfo, RunState, Store, TaskState};
+use vetflow_core::{RunFilter, RunInfo, RunState, Store, TaskState};
 
 use crate::view::{self, TaskRow};
 use crate::{Result, now_ms, output};
@@ -29,7 +29,7 @@ pub fn watch(store: &Store, run: Option<&str>, json: bool) -> Result {
         Some(run) => store.resolve_run(run)?,
         None => {
             store
-                .runs(1, None, None)?
+                .runs(1, RunFilter::default())?
                 .pop()
                 .ok_or("this store has no runs yet")?
                 .id
