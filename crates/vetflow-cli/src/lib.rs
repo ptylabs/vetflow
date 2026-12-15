@@ -4,6 +4,7 @@
 //! binary and as the `vetflow` command installed with the Python package.
 
 mod control;
+mod logs;
 mod output;
 mod projects;
 mod service;
@@ -68,6 +69,17 @@ enum Command {
     Task {
         /// `<run>/<task>`; the run may be a unique prefix.
         target: String,
+    },
+    /// What a task wrote to its log, attempt by attempt.
+    Logs {
+        /// `<run>/<task>`; the run may be a unique prefix.
+        target: String,
+        /// Only this attempt, counting from 1.
+        #[arg(long)]
+        attempt: Option<u32>,
+        /// Keep printing new lines until the attempt, or the task, ends.
+        #[arg(long, short)]
+        follow: bool,
     },
     /// Delete finished runs older than an age, with their history and the
     /// outputs nothing else uses. Running and paused runs and the cache stay.
@@ -239,6 +251,11 @@ fn run(cli: &Cli) -> Result {
         } => prune(&mut store, *older_than, *dry_run, cli.json),
         Command::Watch { run } => watch::watch(&store, run.as_deref(), cli.json),
         Command::Task { target } => task(&store, target, cli.json),
+        Command::Logs {
+            target,
+            attempt,
+            follow,
+        } => logs::logs(&store, target, *attempt, *follow, cli.json),
         Command::Pause { run, hard } => {
             let action = if *hard {
                 Control::PauseHard

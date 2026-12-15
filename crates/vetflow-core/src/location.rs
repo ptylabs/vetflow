@@ -15,9 +15,9 @@ use crate::{Error, STORE_FORMAT};
 ///
 /// | System | Store |
 /// | --- | --- |
-/// | Linux and other Unix | `$XDG_DATA_HOME/vetflow/store-v1.db`, or `~/.local/share/vetflow/store-v1.db` |
-/// | macOS | `~/Library/Application Support/vetflow/store-v1.db` |
-/// | Windows | `%LOCALAPPDATA%\vetflow\store-v1.db` |
+/// | Linux and other Unix | `$XDG_DATA_HOME/vetflow/store-v2.db`, or `~/.local/share/vetflow/store-v2.db` |
+/// | macOS | `~/Library/Application Support/vetflow/store-v2.db` |
+/// | Windows | `%LOCALAPPDATA%\vetflow\store-v2.db` |
 ///
 /// The `vetflow` folder is created if it is missing, readable only by the
 /// user on Unix. The store file itself is created when it is first opened.

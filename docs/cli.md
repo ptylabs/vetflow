@@ -83,6 +83,54 @@ The reason of a retry carries the error of the attempt that failed, as in
 failure carries the last error. States are described in
 [Tasks and flows](tasks.md#task-states).
 
+## What a task wrote
+
+A task writes to its log with `vf.log` in Python or `ctx.log` in Rust, one
+line per call. `vetflow logs` shows those lines with their time, under the
+attempt that wrote them, so the lines of a failed attempt stay apart from the
+retry that followed.
+
+```python
+@vf.task(retries=2)
+def fetch(city: str) -> dict:
+    vf.log(f"asking for {city}")
+    ...
+```
+
+```rust
+Task::new("fetch", |ctx| async move {
+    ctx.log("asking for Madrid");
+    // Work on another thread writes through a copy of the logger.
+    let logger = ctx.logger();
+    ctx.blocking(move || logger.log("parsing the answer")).await?;
+    Ok(json!({}))
+})
+```
+
+```sh
+vetflow logs 01M9WETP/fetch
+```
+
+```text
+attempt 1
+2026-12-15 09:59:10  asking for Madrid
+attempt 2
+2026-12-15 09:59:12  asking for Madrid
+```
+
+`--attempt 2` shows only that attempt, and `--follow` keeps printing new lines
+until the attempt, or the task, ends. A running task's lines reach the store
+within one poll interval of the engine, a quarter of a second by default.
+Secrets of the task are replaced with `[redacted]` before a line is saved, and
+`vetflow prune` deletes the logs together with their run.
+
+Only these calls are kept. What a task prints, or sends to Python's `logging`
+or to `tracing` in Rust, goes wherever the program sends it, as before. In
+Python, `vf.log` finds the attempt through a context variable, so a thread
+that a task starts on its own writes to stderr unless it runs in a copy of
+the task's context. Outside a task, as when a test calls the function
+directly, `vf.log` prints to stderr too.
+
 ## Following a run live
 
 `vetflow watch` follows a run until it ends, the newest one when no run is
@@ -156,7 +204,8 @@ transaction, so a prune that is interrupted deletes nothing.
 With `--json` every command prints JSON instead of a table, a list of runs for
 `runs`, and an object with the run, its parameters and its tasks for `show`,
 or with the history and the output for `task`. Times are in Unix
-milliseconds.
+milliseconds. `watch` and `logs` print one JSON object per line instead, so
+their output can be read while it is still coming.
 
 ```sh
 vetflow runs --json --flow report --limit 1 | jq -r '.[0].state'
@@ -187,6 +236,7 @@ vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # li
 vetflow show <run>                          # tasks of a run with states and times
 vetflow watch [<run>]                       # follow a run live until it ends
 vetflow task <run>/<task>                   # one task: history, attempts, output
+vetflow logs <run>/<task> [--attempt N] [--follow]  # what the task wrote to its log
 
 vetflow pause <run> [--hard]
 vetflow resume <run>
@@ -204,6 +254,6 @@ vetflow service install | uninstall         # run the supervisor as a service of
 vetflow completions <shell>                 # completion script for bash, zsh, fish, powershell or elvish
 ```
 
-The last five are explained in [The supervisor](supervisor.md). Logs per
-task, a timeline, statistics over many runs, approvals, replay and a terminal
-UI are designed in [Operations](design/operations.md).
+The last five are explained in [The supervisor](supervisor.md). A timeline,
+statistics over many runs, approvals, replay and a terminal UI are designed in
+[Operations](design/operations.md).

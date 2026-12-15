@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -12,6 +13,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::flow::{Plan, RunIf, Task, TaskCtx, TaskError, TaskFuture};
+use crate::logs::{LogLine, Logger};
 use crate::secret::{redact_text, redact_value};
 use crate::store::{Control, ControlRequest, Transition, millis, now_ms};
 use crate::{Error, Flow, HistoryEntry, RunState, Secret, Store, TaskState};
@@ -256,6 +258,10 @@ struct Exec<'f> {
     ids: HashMap<Id, usize>,
     poll: Duration,
     lease: Lease,
+    /// Where the loggers of the tasks send their lines, and where the engine
+    /// takes them from to save them.
+    log_sender: Sender<LogLine>,
+    log_receiver: Receiver<LogLine>,
 }
 
 /// Covers errors and a dropped run future. The run becomes free at once
@@ -280,6 +286,7 @@ impl<'f> Exec<'f> {
         lease: Lease,
     ) -> Self {
         let n = flow.tasks.len();
+        let (log_sender, log_receiver) = channel();
         Self {
             store,
             flow,
@@ -300,6 +307,8 @@ impl<'f> Exec<'f> {
             ids: HashMap::new(),
             poll,
             lease,
+            log_sender,
+            log_receiver,
         }
     }
 
@@ -332,6 +341,7 @@ impl<'f> Exec<'f> {
     async fn drive(&mut self, shutdown: Shutdown) -> Result<RunReport, Error> {
         let mut stop_at = None;
         loop {
+            self.save_logs()?;
             self.apply_controls()?;
             self.skip_blocked()?;
             let stopping = shutdown.token.is_cancelled();
@@ -666,6 +676,12 @@ impl<'f> Exec<'f> {
             // the body, so retries apply to it too.
             let (work, secrets): (TaskFuture, _) = match resolve_secrets(task) {
                 Ok(secrets) => {
+                    let logger = Logger {
+                        sender: self.log_sender.clone(),
+                        task: task.name.clone(),
+                        attempt: next_attempt,
+                        secrets: secrets.values().cloned().collect(),
+                    };
                     let ctx = TaskCtx {
                         run_id: self.run_id.clone(),
                         task: task.name.clone(),
@@ -675,6 +691,7 @@ impl<'f> Exec<'f> {
                         failures: dep_failures,
                         cancel: cancel.clone(),
                         secrets: secrets.clone(),
+                        logger,
                     };
                     ((task.body)(ctx), secrets.into_values().collect())
                 }
@@ -743,6 +760,9 @@ impl<'f> Exec<'f> {
         else {
             return Err(Error::Corrupt("finished task was not running".into()));
         };
+        // The attempt's lines go in before how it ended, so that whoever
+        // follows the log and sees the end has every line already.
+        self.save_logs()?;
         let secrets: Vec<&Secret> = secrets.iter().map(Arc::as_ref).collect();
         let outcome = match outcome {
             Outcome::Ok(value) => Outcome::Ok(redact_value(value, &secrets)),
@@ -832,6 +852,15 @@ impl<'f> Exec<'f> {
                 }
                 None => return Err(Error::Corrupt("task stopped without a request".into())),
             },
+        }
+        Ok(())
+    }
+
+    /// Saves the log lines the tasks have written since the last call.
+    fn save_logs(&mut self) -> Result<(), Error> {
+        let lines: Vec<LogLine> = self.log_receiver.try_iter().collect();
+        if !lines.is_empty() {
+            self.store.add_logs(&self.run_id, &lines)?;
         }
         Ok(())
     }

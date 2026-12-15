@@ -113,7 +113,7 @@ for that day.
 
 - **Disk.** Downloads and the store grow. Clean up files in their own task, as
   in [Large files](large-files.md), and watch the free space.
-- **The store.** Back it up with `sqlite3 store-v1.db ".backup copy.db"`,
+- **The store.** Back it up with `sqlite3 store-v2.db ".backup copy.db"`,
   which is safe while runs are writing.
 - **Cost.** A flow that calls a paid API, or a language model, should record
   what it spends where someone will see it.

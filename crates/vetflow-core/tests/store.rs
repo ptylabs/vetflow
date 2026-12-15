@@ -181,7 +181,10 @@ async fn prune_deletes_old_finished_runs_and_their_unused_outputs() {
         )
         .await
         .unwrap();
-    let failing = Task::new("t", |_| async { Err::<Value, _>(TaskError::msg("no")) });
+    let failing = Task::new("t", |ctx| async move {
+        ctx.log("about to fail");
+        Err::<Value, _>(TaskError::msg("no"))
+    });
     engine
         .run(&Flow::new("failed").task(failing), json!({}))
         .await

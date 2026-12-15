@@ -43,6 +43,7 @@ async fn a_secret_value_never_reaches_the_store() {
         .task(
             Task::new("leaky", |ctx| async move {
                 let key = ctx.secret("key")?.expose().to_string();
+                ctx.log(format!("calling with {key}"));
                 Ok(json!({ "echo": format!("key is {key}"), key.clone(): 1 }))
             })
             .secret("key", SecretRef::file(&file.0)),
@@ -79,6 +80,11 @@ async fn a_secret_value_never_reaches_the_store() {
         .find(|h| h.task.as_deref() == Some("fails") && h.state == "failed")
         .unwrap();
     assert_eq!(failure.reason.as_deref(), Some("rejected key [redacted]"));
+    let logs = Store::open(&store.0)
+        .unwrap()
+        .logs(&report.run_id, "leaky", None, 0)
+        .unwrap();
+    assert_eq!(logs[0].line, "calling with [redacted]");
 
     for suffix in ["", "-wal", "-shm"] {
         let path = format!("{}{suffix}", store.0.display());

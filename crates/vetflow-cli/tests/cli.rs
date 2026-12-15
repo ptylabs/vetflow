@@ -323,7 +323,7 @@ async fn without_a_store_it_reads_the_one_in_the_user_data_folder() {
 
     let home = std::env::temp_dir().join(format!("vetflow-home-{}", ulid::Ulid::generate()));
     let env = [("HOME", home.as_path())];
-    let expected = home.join(".local/share/vetflow/store-v1.db");
+    let expected = home.join(".local/share/vetflow/store-v2.db");
 
     let (ok, _, stderr) = vetflow_default(&env, &["runs"]);
     assert!(!ok);
@@ -666,4 +666,70 @@ async fn prune_deletes_old_runs_and_dry_run_only_counts() {
 
     let (ok, _, stderr) = vetflow(&store.0, &["prune"]);
     assert!(!ok && stderr.contains("--older-than"), "{stderr}");
+}
+
+#[tokio::test]
+async fn logs_show_each_attempt_and_follow_a_running_task() {
+    let store =
+        TempStore(std::env::temp_dir().join(format!("vetflow-logs-{}.db", ulid::Ulid::generate())));
+    let flow = Flow::new("talky")
+        .task(
+            Task::new("talky", |ctx| async move {
+                ctx.log(format!("try {}", ctx.attempt));
+                if ctx.attempt == 1 {
+                    return Err(TaskError::msg("first try fails"));
+                }
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                ctx.log("last line");
+                Ok(json!(1))
+            })
+            .retries(1),
+        )
+        .task(
+            Task::new("later", |_| async {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                Ok(Value::Null)
+            })
+            .after(["talky"]),
+        );
+    let engine = Engine::new(&store.0);
+    let running = tokio::spawn(async move { engine.run(&flow, json!({})).await });
+    let run_id = wait_for(&store.0, "the second attempt", |store, run| {
+        let store_logs = store.logs(run, "talky", Some(2), 0).unwrap();
+        !store_logs.is_empty()
+    })
+    .await;
+
+    // It follows the task until it ends, not until the run does.
+    let path = store.0.clone();
+    let target = format!("{}/talky", &run_id[..12]);
+    let (ok, stdout, stderr) =
+        tokio::task::spawn_blocking(move || vetflow(&path, &["logs", &target, "--follow"]))
+            .await
+            .unwrap();
+    assert!(ok, "{stderr}");
+    assert!(!running.is_finished(), "it waited for the whole run");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 5, "{stdout}");
+    assert_eq!(lines[0], "attempt 1");
+    assert!(lines[1].ends_with("  try 1"), "{stdout}");
+    assert_eq!(lines[2], "attempt 2");
+    assert!(lines[3].ends_with("  try 2"), "{stdout}");
+    assert!(lines[4].ends_with("  last line"), "{stdout}");
+    running.await.unwrap().unwrap();
+
+    let target = format!("{run_id}/talky");
+    let (_, stdout, _) = vetflow(&store.0, &["logs", &target, "--attempt", "1", "--json"]);
+    let entries: Vec<Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one JSON entry per line"))
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        (&entries[0]["attempt"], &entries[0]["line"]),
+        (&json!(1), &json!("try 1"))
+    );
+
+    let (ok, _, stderr) = vetflow(&store.0, &["logs", &format!("{run_id}/nope")]);
+    assert!(!ok && stderr.contains("no task `nope`"), "{stderr}");
 }

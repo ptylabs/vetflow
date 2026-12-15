@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
+use crate::logs::{LogEntry, LogLine};
 use crate::{Error, Overlap, RunState, TaskState, schema};
 
 /// How long a connection waits for another one to finish writing.
@@ -442,7 +443,7 @@ impl Store {
     }
 
     /// Deletes the finished runs created before `before`, in Unix
-    /// milliseconds, with their history, their control requests and the
+    /// milliseconds, with their history, logs, control requests and the
     /// outputs no other run and no cache entry uses. Running and paused runs
     /// stay whatever their age, and so does the cache, which is what saves
     /// work in later runs. With `dry_run` it only counts what it would
@@ -472,7 +473,8 @@ impl Store {
              SELECT output FROM transitions
              WHERE output IS NOT NULL AND run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM transitions WHERE run_id IN (SELECT id FROM pruned_runs);
-             DELETE FROM controls WHERE run_id IN (SELECT id FROM pruned_runs);",
+             DELETE FROM controls WHERE run_id IN (SELECT id FROM pruned_runs);
+             DELETE FROM logs WHERE run_id IN (SELECT id FROM pruned_runs);",
         )?;
         let runs = tx.execute(
             "DELETE FROM runs WHERE id IN (SELECT id FROM pruned_runs)",
@@ -647,6 +649,48 @@ impl Store {
                 actor: r.get(5)?,
                 output: r.get(6)?,
                 at: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Saves log lines of a run in one transaction.
+    pub(crate) fn add_logs(&mut self, run_id: &str, lines: &[LogLine]) -> Result<(), Error> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO logs (run_id, task, attempt, line, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for l in lines {
+                stmt.execute(params![run_id, l.task, l.attempt, l.line, l.at])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The log lines of a task in a run, oldest first. `attempt` keeps only
+    /// that attempt's lines, and `after` only the lines saved after the one
+    /// with that `seq`, which is how a reader follows a log, starting at 0.
+    pub fn logs(
+        &self,
+        run_id: &str,
+        task: &str,
+        attempt: Option<u32>,
+        after: i64,
+    ) -> Result<Vec<LogEntry>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, attempt, line, at FROM logs
+             WHERE run_id = ?1 AND task = ?2 AND seq > ?3
+               AND (?4 IS NULL OR attempt = ?4)
+             ORDER BY seq",
+        )?;
+        let rows = stmt.query_map(params![run_id, task, after, attempt], |r| {
+            Ok(LogEntry {
+                seq: r.get(0)?,
+                attempt: r.get(1)?,
+                line: r.get(2)?,
+                at: r.get(3)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

@@ -29,23 +29,19 @@ be scheduled ([#11](https://github.com/ptylabs/vetflow/issues/11)).
 ## Commands to come
 
 ```sh
-vetflow logs <run>/<task> [--attempt N] [--follow]
 vetflow timeline <run>                      # Gantt of the run in the terminal
 vetflow approve <run>/<task>
 vetflow reject <run>/<task> --reason "..."
 vetflow replay <run> [--from <task>]        # re-execute with the recorded journal
 vetflow stats <flow> [--since 30d]          # evaluation over many runs
 vetflow audit verify <run>                  # check the hash-chained history
-vetflow prune                               # delete old runs
 vetflow identity init                       # create the user key in the OS keyring
 vetflow peer add <name> <public key>        # trust another daemon
 vetflow peer list | remove <name>
 ```
 
-Task logs are tracked in [#15](https://github.com/ptylabs/vetflow/issues/15),
-filters by state and age in `vetflow runs` in
-[#52](https://github.com/ptylabs/vetflow/issues/52) and `prune` in
-[#56](https://github.com/ptylabs/vetflow/issues/56).
+Task logs, filters in `vetflow runs` and `prune` already work, see
+[Watching and steering runs](../cli.md).
 
 ## Evaluation
 
