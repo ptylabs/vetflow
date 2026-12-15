@@ -137,6 +137,24 @@ milliseconds.
 vetflow runs --json --flow report --limit 1 | jq -r '.[0].state'
 ```
 
+## Completions
+
+`vetflow completions <shell>` prints a script that completes subcommands and
+flags, for `bash`, `zsh`, `fish`, `powershell` and `elvish`. It needs no
+store. Save it where the shell looks for completions.
+
+```sh
+# bash
+vetflow completions bash > ~/.local/share/bash-completion/completions/vetflow
+# zsh, with ~/.zfunc in fpath before compinit runs in ~/.zshrc
+vetflow completions zsh > ~/.zfunc/_vetflow
+# fish
+vetflow completions fish > ~/.config/fish/completions/vetflow.fish
+```
+
+In PowerShell, add `vetflow completions powershell | Out-String | Invoke-Expression`
+to the profile that `$PROFILE` names.
+
 ## All the commands
 
 ```sh
@@ -156,6 +174,8 @@ vetflow unregister <project>
 vetflow ps                                  # registered projects, their process and next run
 vetflow supervise                           # start every registered project and keep it running
 vetflow service install | uninstall         # run the supervisor as a service of this user
+
+vetflow completions <shell>                 # completion script for bash, zsh, fish, powershell or elvish
 ```
 
 The last five are explained in [The supervisor](supervisor.md). Logs per
