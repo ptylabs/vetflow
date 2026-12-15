@@ -5,15 +5,22 @@
 
 # Getting started
 
+- [Installation](install.md)
 - [Python](quickstart-python.md)
 - [Rust](quickstart-rust.md)
 - [Rust or Python](rust-or-python.md)
 
 # Building blocks
 
-- [Tasks](tasks.md)
-- [Scheduler](scheduler.md)
-- [CLI](cli.md)
+- [Tasks and flows](tasks.md)
+- [Failures and retries](failures.md)
+- [The cache](cache.md)
+- [Crashes and resume](durability.md)
+- [Projects and the store](store.md)
+- [Secrets](secrets.md)
+- [Schedules and the daemon](scheduler.md)
+- [The supervisor](supervisor.md)
+- [Watching and steering runs](cli.md)
 
 # Design and roadmap
 

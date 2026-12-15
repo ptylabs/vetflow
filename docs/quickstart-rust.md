@@ -61,6 +61,7 @@ being reused.
 and retries runs, as in the [Python quick start](quickstart-python.md#look-at-what-happened).
 
 For flows that run on a schedule, the `Daemon` type runs cron schedules and
-picks up runs whose process died. See [Scheduler](scheduler.md) for an
-example, and [Tasks](tasks.md) for `ctx.blocking` and the other task
+picks up runs whose process died. See
+[Schedules and the daemon](scheduler.md) for an example, and
+[Tasks and flows](tasks.md) for `ctx.blocking` and the other task
 options. The API reference is on [docs.rs](https://docs.rs/vetflow).

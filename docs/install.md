@@ -1,0 +1,61 @@
+# Installation
+
+vetflow is one engine with two ways in, a Python package and a Rust crate,
+and one command line tool, `vetflow`, that works with both. You never install
+a server or a database, because all the state lives in one SQLite file that
+the engine creates on its own.
+
+## Python
+
+vetflow needs Python 3.10 or newer, on Linux, macOS or Windows. The package
+ships compiled wheels, so no Rust toolchain is needed.
+
+```sh
+pip install vetflow
+```
+
+With uv, `uv add vetflow` adds it to a project. The package brings the
+`vetflow` command with it. If the folder where pip puts scripts is not on your
+`PATH`, `python -m vetflow` runs the same command.
+
+```sh
+vetflow --version
+python -c "import vetflow; print(vetflow.__version__)"
+```
+
+## Rust
+
+The crate `vetflow` holds the engine, the store, the daemon and the
+scheduler. Tasks are async, so a program also needs tokio, and values pass
+between tasks as JSON through `serde_json`.
+
+```sh
+cargo add vetflow serde_json
+cargo add tokio --features macros,rt-multi-thread,time
+```
+
+The command line tool comes in its own crate.
+
+```sh
+cargo install vetflow-cli
+```
+
+vetflow needs Rust 1.89 or newer. SQLite is compiled into the crate, so
+nothing has to be installed on the system.
+
+## Where the state goes
+
+The first run creates the store, a file called `store-v1.db` in the user's
+data folder, `~/.local/share/vetflow` on Linux. Every vetflow program of the
+user writes there unless told otherwise, which is why `vetflow runs` sees the
+runs of every project without being told where to look.
+[Projects and the store](store.md) explains how to use another file and how
+projects share this one.
+
+## Versions
+
+vetflow is at 0.1. Until 1.0, a new minor version can change the API and the
+store format. A new store format means a new file, `store-v2.db`, and the old
+one stays untouched, so an upgrade never damages existing runs, but it does
+not carry them over either. The release notes on GitHub say when this
+happens.

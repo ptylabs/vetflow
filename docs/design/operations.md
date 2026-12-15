@@ -51,12 +51,12 @@ filters by state and age in `vetflow runs` in
 
 `vetflow stats` will aggregate the runs of a flow, per task.
 
-- success, failure and skip rates;
-- verifier rejection rate and how often `repair` fixed it;
-- duration percentiles (p50, p95), with queue time separated from run time;
-- cache hit ratio;
-- tokens and cost per run;
-- the critical path, the chain of tasks that set the total duration.
+- success, failure and skip rates
+- verifier rejection rate and how often `repair` fixed it
+- duration percentiles (p50, p95), with queue time separated from run time
+- cache hit ratio
+- tokens and cost per run
+- the critical path, the chain of tasks that set the total duration
 
 ## Terminal UI and web page
 
