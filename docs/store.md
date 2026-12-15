@@ -85,8 +85,10 @@ network file systems such as NFS or SMB.
 
 The store grows with every run, since history is never rewritten and outputs
 are kept. In the newsroom experiment, about 600 runs with small outputs over
-one night left a store of 7 MB. Deleting old runs is tracked in
-[#56](https://github.com/ptylabs/vetflow/issues/56).
+one night left a store of 7 MB. `vetflow prune --older-than 30d` deletes the
+finished runs older than that, as [the command line chapter](cli.md#cleaning-up-old-runs)
+explains. SQLite reuses the space it frees, so the file stops growing but does
+not shrink. `sqlite3 <store> VACUUM` shrinks it, while no run is writing.
 
 A copy of the file taken while runs are writing may be inconsistent. The
 `sqlite3` tool makes a safe copy at any time.
