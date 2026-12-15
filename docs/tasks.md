@@ -218,10 +218,11 @@ closure can take a clone of `ctx.cancel` and stop early when
 | `version` | Replaces the hash of the code in the cache key. |
 | `secrets` | Keys and passwords the task receives, see [Secrets](secrets.md). |
 | `depends_on` | Tasks that must finish first without passing their output. |
+| `run_if` | When the task runs, given how its dependencies ended, see [Tasks that run after a failure](failures.md#tasks-that-run-after-a-failure). |
 
 In Rust each option is a method of `Task`, as in `.cache(true)`,
 `.retries(3)`, `.retry_delay(Duration::from_secs(5))`,
-`.timeout(Duration::from_secs(60))`, `.version("2")` and
-`.secret(name, source)`. Verifiers, budgets and runners other than the
+`.timeout(Duration::from_secs(60))`, `.version("2")`,
+`.secret(name, source)` and `.run_if(RunIf::AllDone)`. Verifiers, budgets and runners other than the
 in-process one are designed but not built, and are described in
 [Design and roadmap](design/README.md).
