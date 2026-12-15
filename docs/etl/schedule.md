@@ -79,9 +79,9 @@ always right, since two runs of the same flow would compete for the same
 rows. A run that is paused or was left by a crash counts as still going too,
 so a stuck run is noticed, not piled upon.
 
-In Rust a schedule can wait instead, so one run starts as soon as the flow is
-free, or allow runs to overlap, which only suits flows whose runs never touch
-the same data. [Schedules and the daemon](../scheduler.md#a-run-that-is-still-going)
+A schedule can wait instead, with `on_overlap="wait"`, so one run starts as
+soon as the flow is free, or allow runs to overlap with `on_overlap="allow"`,
+which only suits flows whose runs never touch the same data. [Schedules and the daemon](../scheduler.md#a-run-that-is-still-going)
 has the details.
 
 ## After an outage
