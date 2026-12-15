@@ -87,6 +87,8 @@ def test_serve_runs_schedules_and_stops_on_a_signal(
     stdout, stderr = child.communicate(timeout=20)
     assert child.returncode == 0, stderr
     assert stdout.strip() == "stopped"
+    assert "schedule fired" in stderr
+    assert "daemon stopping" in stderr
 
 
 def test_the_next_serve_finishes_a_run_killed_halfway(tmp_path: Path) -> None:

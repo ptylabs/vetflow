@@ -1046,6 +1046,7 @@ dependencies = [
  "secrecy",
  "serde_json",
  "tokio",
+ "tracing-subscriber",
  "vetflow-cli",
  "vetflow-core",
 ]
