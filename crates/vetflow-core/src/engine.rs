@@ -751,13 +751,27 @@ impl<'f> Exec<'f> {
         };
         match outcome {
             Outcome::Ok(value) => {
-                let hash = self.store.put_blob(&value)?;
+                let (hash, size) = self.store.put_blob(&value)?;
                 if let Some(key) = cache_key {
                     self.store.cache_put(&key, &hash)?;
                 }
+                // A large output still succeeds, but the note in the history
+                // and the log says why the store is growing.
+                let note = (size > LARGE_OUTPUT).then(|| large_output_note(size));
+                if let Some(note) = &note {
+                    let task = &self.flow.tasks[i].name;
+                    tracing::warn!(run = %self.run_id, task = %task, bytes = size, "{note}");
+                }
                 self.outputs[i] = Some(value);
                 self.slots[i] = Slot::Finished(TaskState::Done);
-                self.record_task(i, attempt, TaskState::Done, None, SCHEDULER, Some(&hash))?;
+                self.record_task(
+                    i,
+                    attempt,
+                    TaskState::Done,
+                    note.as_deref(),
+                    SCHEDULER,
+                    Some(&hash),
+                )?;
             }
             Outcome::Err(message) => {
                 let task = &self.flow.tasks[i].name;
@@ -959,6 +973,18 @@ fn failures_by_task(history: &[HistoryEntry]) -> HashMap<String, u32> {
         }
     }
     failures
+}
+
+/// Outputs above this size, in bytes of JSON, get a note in the history and
+/// a warning in the log. Every output is kept in the store, so data this big
+/// belongs in a file or a table, with the task returning where it is.
+const LARGE_OUTPUT: usize = 1024 * 1024;
+
+fn large_output_note(size: usize) -> String {
+    let megabytes = size as f64 / (1024.0 * 1024.0);
+    format!(
+        "large output of {megabytes:.1} MB kept in the store, write big data to a file and return its path"
+    )
 }
 
 /// The wait before the next attempt: the first delay, doubled once per
