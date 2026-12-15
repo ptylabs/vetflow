@@ -76,18 +76,21 @@ By contributing you agree that your work is released under the
 ## Versions
 
 Versions follow `X.Y.Z` (semantic versioning). The workspace version in the
-root `Cargo.toml` is the next release being prepared, and the Python package
-takes the same version from it.
+root `Cargo.toml` is the last version released, or the one being released
+right after a bump, and the Python package takes the same version from it.
 
 | Channel | Tag | Created |
 | --- | --- | --- |
 | canary | `vX.Y.Z-canary.N` | Automatically, on every update of `main` |
 | alpha | `vX.Y.Z-alpha.N` | Manually, from the `Tag` workflow |
 | beta | `vX.Y.Z-beta.N` | Manually, from the `Tag` workflow |
-| release | `vX.Y.Z` | Manually, from the `Release` workflow, which also publishes to PyPI and crates.io |
+| release | `vX.Y.Z` | Automatically, by the `Release` workflow, when a new version reaches `main` |
 
-After a release, a pull request bumps the workspace version. The steps of a
-release are in [docs/releasing.md](docs/releasing.md).
+A release starts with a pull request that bumps the workspace version, opened
+by `scripts/bump_version.py`. Merging it publishes the version to PyPI and
+crates.io. Until the next bump, canaries carry the next patch version, so they
+never sort before a version that is already out. The steps of a release are in
+[docs/releasing.md](docs/releasing.md).
 
 ## Changing the store
 
