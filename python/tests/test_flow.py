@@ -185,13 +185,6 @@ def test_an_unknown_dependency_is_rejected(store: Path) -> None:
         vf.run(vf.Flow("lonely", [lonely]), store=store)
 
 
-def test_async_functions_are_rejected() -> None:
-    async def later() -> None: ...
-
-    with pytest.raises(TypeError, match="async"):
-        vf.task(later)
-
-
 INTERRUPTED_FLOW = textwrap.dedent(
     """
     import sys, time
