@@ -52,7 +52,9 @@ if __name__ == "__main__":
         result = vf.resume(flow, sys.argv[1])
     else:
         result = vf.run(flow, city="Madrid")
-    print(result.run_id, result.state, result.outputs.get("report"))
+    print(result)
+    result.raise_for_failure()
+    print(result.outputs["report"])
 ```
 
 Each task is a plain function. `average` has a parameter called `fetch`, so it
@@ -60,6 +62,8 @@ receives the output of the `fetch` task and runs after it. `city` is not the
 name of a task, so it comes from the run, from `vf.run(..., city="Madrid")`.
 The type hints are checked, so if `fetch` returned a string instead of a list
 of numbers the task would fail right there, with a message that says so.
+`raise_for_failure` stops the script with an error when the run did not
+succeed.
 
 ## Run it
 
@@ -69,7 +73,8 @@ python flow.py
 
 ```text
 fetching Madrid...
-01M9QQ73X6ASTNCWZFTEVRAEYC succeeded Madrid: 11.8 degrees on average
+Report(01M9QQ73X6ASTNCWZFTEVRAEYC succeeded, 3 done)
+Madrid: 11.8 degrees on average
 ```
 
 Run it again. It finishes at once and does not print `fetching`, because
@@ -97,7 +102,10 @@ BREAK_REPORT=1 python flow.py
 ```
 
 ```text
-01M9QQ7600WE62G7YGN0552WNR failed None
+Report(01M9QQ7600WE62G7YGN0552WNR failed, 2 done, 1 failed)
+Traceback (most recent call last):
+  ...
+vetflow.RunFailed: run 01M9QQ7600WE62G7YGN0552WNR failed at report, see `vetflow show 01M9QQ7600WE62G7YGN0552WNR`
 ```
 
 `fetch` and `average` are done and keep their outputs. `report` failed, and
@@ -110,7 +118,8 @@ python flow.py 01M9QQ7600WE62G7YGN0552WNR
 ```
 
 ```text
-01M9QQ7600WE62G7YGN0552WNR succeeded Madrid: 11.8 degrees on average
+Report(01M9QQ7600WE62G7YGN0552WNR succeeded, 3 done)
+Madrid: 11.8 degrees on average
 ```
 
 Only `report` ran again. The same happens if the process dies or you press
