@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Flow, RunState, Store, Task, TaskError, TaskState,
+    CancellationToken, Daemon, Engine, Flow, RunFilter, RunState, Store, Task, TaskError, TaskState,
 };
 
 struct TempStore(PathBuf);
@@ -164,7 +164,7 @@ async fn wait_for(path: &Path, what: &str, check: impl Fn(&Store, &str) -> bool)
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(store) = Store::open(path)
-            && let Some(run) = store.runs(1, None, None).unwrap().pop()
+            && let Some(run) = store.runs(1, RunFilter::default()).unwrap().pop()
             && check(&store, &run.id)
         {
             return run.id;
@@ -604,4 +604,37 @@ fn completions_need_no_store() {
         assert!(stdout.contains("retry"), "{shell} lists the subcommands");
     }
     assert!(!missing.exists(), "printing completions created a store");
+}
+
+#[tokio::test]
+async fn runs_filter_by_state_and_age() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-filters-{}.db", std::process::id())),
+    );
+    let engine = Engine::new(&store.0);
+    let good = Flow::new("good").task(Task::new("t", |_| async { Ok(json!(1)) }));
+    let bad = Flow::new("bad").task(Task::new("t", |_| async {
+        Err::<Value, _>(TaskError::msg("no"))
+    }));
+    engine.run(&good, json!({})).await.unwrap();
+    let failed = engine.run(&bad, json!({})).await.unwrap().run_id;
+
+    let ids = |args: &[&str]| -> Vec<String> {
+        let runs = json_of(&store.0, &[&["runs"], args].concat());
+        runs.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().into())
+            .collect()
+    };
+    assert_eq!(ids(&[]).len(), 2);
+    assert_eq!(ids(&["--state", "failed"]), std::slice::from_ref(&failed));
+    assert_eq!(ids(&["--since", "1h"]).len(), 2);
+    assert_eq!(ids(&["--state", "failed", "--since", "2d"]), [failed]);
+    assert!(ids(&["--state", "failed", "--flow", "good"]).is_empty());
+
+    let (ok, _, stderr) = vetflow(&store.0, &["runs", "--state", "broken"]);
+    assert!(!ok && stderr.contains("unknown state `broken`"), "{stderr}");
+    let (ok, _, stderr) = vetflow(&store.0, &["runs", "--since", "2days"]);
+    assert!(!ok && stderr.contains("is not an age"), "{stderr}");
 }
