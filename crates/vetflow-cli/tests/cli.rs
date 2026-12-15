@@ -323,7 +323,7 @@ async fn without_a_store_it_reads_the_one_in_the_user_data_folder() {
 
     let home = std::env::temp_dir().join(format!("vetflow-home-{}", ulid::Ulid::generate()));
     let env = [("HOME", home.as_path())];
-    let expected = home.join(".local/share/vetflow/store-v1.db");
+    let expected = home.join(".local/share/vetflow/store-v2.db");
 
     let (ok, _, stderr) = vetflow_default(&env, &["runs"]);
     assert!(!ok);

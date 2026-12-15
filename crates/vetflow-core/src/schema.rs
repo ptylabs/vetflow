@@ -15,7 +15,7 @@ const SCHEMA: &str = include_str!("schema.sql");
 
 /// The format of the stores this build creates and opens. Raise it whenever
 /// `schema.sql` changes.
-pub const STORE_FORMAT: u32 = 1;
+pub const STORE_FORMAT: u32 = 2;
 
 /// Writes the schema into a new store, or checks that an existing one has
 /// this build's format. Several processes may create a store at the same

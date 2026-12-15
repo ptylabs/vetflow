@@ -31,6 +31,18 @@ CREATE TABLE transitions (
 );
 CREATE INDEX transitions_by_task ON transitions(run_id, task, seq);
 
+-- What task bodies wrote with their log call, line by line, for each
+-- attempt. Rows are only ever added.
+CREATE TABLE logs (
+    seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id   TEXT NOT NULL REFERENCES runs(id),
+    task     TEXT NOT NULL,
+    attempt  INTEGER NOT NULL,
+    line     TEXT NOT NULL,
+    at       INTEGER NOT NULL               -- unix ms
+);
+CREATE INDEX logs_by_task ON logs(run_id, task, seq);
+
 CREATE TABLE cache (
     key     TEXT PRIMARY KEY,
     output  TEXT NOT NULL REFERENCES blobs(hash),
