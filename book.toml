@@ -13,3 +13,5 @@ build-dir = "target/book"
 git-repository-url = "https://github.com/ptylabs/vetflow"
 edit-url-template = "https://github.com/ptylabs/vetflow/edit/main/docs/{path}"
 site-url = "/vetflow/"
+# Draws the ```mermaid blocks as graphs.
+additional-js = ["docs/mermaid.js"]
