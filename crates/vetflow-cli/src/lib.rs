@@ -14,9 +14,10 @@ mod watch;
 use std::error::Error;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use clap::{Parser, Subcommand};
-use vetflow_core::{Control, Store};
+use clap::{CommandFactory, Parser, Subcommand};
+use vetflow_core::{Control, RunFilter, RunState, Store};
 
 #[derive(Parser)]
 #[command(name = "vetflow", version, about = "Inspect and control vetflow runs")]
@@ -42,6 +43,13 @@ enum Command {
         /// Only runs of flows with this name.
         #[arg(long)]
         flow: Option<String>,
+        /// Only runs in this state: running, paused, succeeded, failed or
+        /// cancelled.
+        #[arg(long, value_parser = parse_state)]
+        state: Option<RunState>,
+        /// Only runs created in this time, such as `30m`, `6h`, `2d` or `1w`.
+        #[arg(long, value_parser = parse_age)]
+        since: Option<Duration>,
         #[arg(long, default_value_t = 20)]
         limit: u32,
     },
@@ -60,6 +68,16 @@ enum Command {
     Task {
         /// `<run>/<task>`; the run may be a unique prefix.
         target: String,
+    },
+    /// Delete finished runs older than an age, with their history and the
+    /// outputs nothing else uses. Running and paused runs and the cache stay.
+    Prune {
+        /// Such as `30d`, `12h` or `2w`.
+        #[arg(long, value_parser = parse_age)]
+        older_than: Duration,
+        /// Only print what would be deleted.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Start no new task in a run; running tasks finish.
     Pause {
@@ -110,6 +128,8 @@ enum Command {
         #[command(subcommand)]
         action: ServiceAction,
     },
+    /// Print the completion script for a shell. It needs no store.
+    Completions { shell: clap_complete::Shell },
 }
 
 #[derive(Subcommand)]
@@ -158,6 +178,11 @@ where
 }
 
 fn run(cli: &Cli) -> Result {
+    if let Command::Completions { shell } = &cli.command {
+        let mut stdout = std::io::stdout();
+        clap_complete::generate(*shell, &mut Cli::command(), "vetflow", &mut stdout);
+        return Ok(());
+    }
     let path = match &cli.store {
         Some(path) => path.clone(),
         None => vetflow_core::default_store()?,
@@ -194,18 +219,24 @@ fn run(cli: &Cli) -> Result {
         Command::Runs {
             project,
             flow,
+            state,
+            since,
             limit,
         } => {
             mention_older_stores(cli)?;
-            runs(
-                &store,
-                project.as_deref(),
-                flow.as_deref(),
-                *limit,
-                cli.json,
-            )
+            let filter = RunFilter {
+                project: project.as_deref(),
+                flow: flow.as_deref(),
+                state: *state,
+                since: since.map(ago),
+            };
+            runs(&store, filter, *limit, cli.json)
         }
         Command::Show { run } => show(&store, run, cli.json),
+        Command::Prune {
+            older_than,
+            dry_run,
+        } => prune(&mut store, *older_than, *dry_run, cli.json),
         Command::Watch { run } => watch::watch(&store, run.as_deref(), cli.json),
         Command::Task { target } => task(&store, target, cli.json),
         Command::Pause { run, hard } => {
@@ -238,7 +269,10 @@ fn run(cli: &Cli) -> Result {
                 .ok_or("expected <run>/<task>, for example 01JF3K8Q/summarize")?;
             control::request(&mut store, run, Some(task), Control::Retry, cli.json)
         }
-        Command::Register { .. } | Command::Supervise | Command::Service { .. } => {
+        Command::Register { .. }
+        | Command::Supervise
+        | Command::Service { .. }
+        | Command::Completions { .. } => {
             unreachable!("handled before opening the store")
         }
         Command::Unregister { name } => projects::unregister(&store, name, cli.json),
@@ -277,14 +311,32 @@ fn open(path: &Path) -> Result<Store> {
     Ok(Store::open(path)?)
 }
 
-fn runs(
-    store: &Store,
-    project: Option<&str>,
-    flow: Option<&str>,
-    limit: u32,
-    json: bool,
-) -> Result {
-    let runs = store.runs(limit, project, flow)?;
+fn prune(store: &mut Store, older_than: Duration, dry_run: bool, json: bool) -> Result {
+    let pruned = store.prune(ago(older_than), dry_run)?;
+    if json {
+        let report = serde_json::json!({
+            "runs": pruned.runs,
+            "outputs": pruned.blobs,
+            "dry_run": dry_run,
+        });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        let verb = if dry_run { "would delete" } else { "deleted" };
+        let runs = plural(pruned.runs, "run", "runs");
+        let outputs = plural(pruned.blobs, "stored output", "stored outputs");
+        println!("{verb} {runs} and {outputs}");
+    }
+    Ok(())
+}
+
+/// `1 run`, `2 runs`.
+fn plural(count: usize, one: &str, many: &str) -> String {
+    let word = if count == 1 { one } else { many };
+    format!("{count} {word}")
+}
+
+fn runs(store: &Store, filter: RunFilter<'_>, limit: u32, json: bool) -> Result {
+    let runs = store.runs(limit, filter)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&runs)?);
         return Ok(());
@@ -407,4 +459,73 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
 
 fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
+}
+
+/// Reads a run state given on the command line.
+fn parse_state(text: &str) -> std::result::Result<RunState, String> {
+    text.parse().map_err(|_| {
+        format!("unknown state `{text}`, expected running, paused, succeeded, failed or cancelled")
+    })
+}
+
+/// Reads an age such as `45s`, `30m`, `6h`, `2d` or `1w`.
+fn parse_age(text: &str) -> std::result::Result<Duration, String> {
+    let invalid = || format!("`{text}` is not an age, write it like 30m, 6h, 2d or 1w");
+    let unit_at = text
+        .find(|c: char| !c.is_ascii_digit())
+        .ok_or_else(invalid)?;
+    let (number, unit) = text.split_at(unit_at);
+    let number: u64 = number.parse().map_err(|_| invalid())?;
+    let seconds = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 60 * 60,
+        "d" => 24 * 60 * 60,
+        "w" => 7 * 24 * 60 * 60,
+        _ => return Err(invalid()),
+    };
+    let seconds = number.checked_mul(seconds).ok_or_else(invalid)?;
+    Ok(Duration::from_secs(seconds))
+}
+
+/// The time `age` ago, in Unix milliseconds.
+fn ago(age: Duration) -> i64 {
+    let age = i64::try_from(age.as_millis()).unwrap_or(i64::MAX);
+    jiff::Timestamp::now().as_millisecond().saturating_sub(age)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ages_take_a_number_and_a_unit() {
+        assert_eq!(parse_age("45s"), Ok(Duration::from_secs(45)));
+        assert_eq!(parse_age("30m"), Ok(Duration::from_secs(30 * 60)));
+        assert_eq!(parse_age("6h"), Ok(Duration::from_secs(6 * 3600)));
+        assert_eq!(parse_age("2d"), Ok(Duration::from_secs(2 * 86400)));
+        assert_eq!(parse_age("1w"), Ok(Duration::from_secs(7 * 86400)));
+        for bad in [
+            "",
+            "2",
+            "d",
+            "2 d",
+            "2days",
+            "-1d",
+            "1.5h",
+            "99999999999999999999w",
+        ] {
+            assert!(parse_age(bad).is_err(), "{bad:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn an_unknown_state_lists_the_valid_ones() {
+        assert_eq!(parse_state("failed"), Ok(RunState::Failed));
+        let err = parse_state("broken").unwrap_err();
+        assert!(
+            err.contains("`broken`") && err.contains("succeeded"),
+            "{err}"
+        );
+    }
 }

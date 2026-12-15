@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 mod common;
 
 use common::TempStore;
-use vetflow_core::{Control, Engine, Flow, RunIf, RunState, Store, Task, TaskError, TaskState};
+use vetflow_core::{
+    Control, Engine, Flow, RunFilter, RunIf, RunState, Store, Task, TaskError, TaskState,
+};
 
 fn engine(store: &TempStore) -> Engine {
     Engine::new(&store.0).poll_interval(Duration::from_millis(10))
@@ -310,7 +312,7 @@ async fn resume_keeps_the_retries_a_task_has_left() {
 
 /// Most recent run id in a store (ULIDs sort by creation time).
 fn latest_run(store: &Store) -> String {
-    store.runs(1, None, None).unwrap().remove(0).id
+    store.runs(1, RunFilter::default()).unwrap().remove(0).id
 }
 
 #[tokio::test]
@@ -413,7 +415,7 @@ async fn retry_applies_while_the_run_is_still_going() {
         let mut s = Store::open(&path).unwrap();
         let run = loop {
             tokio::time::sleep(Duration::from_millis(10)).await;
-            let Some(run) = s.runs(1, None, None).unwrap().pop() else {
+            let Some(run) = s.runs(1, RunFilter::default()).unwrap().pop() else {
                 continue;
             };
             let states = s.task_states(&run.id).unwrap();

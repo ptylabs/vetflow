@@ -6,7 +6,7 @@ mod common;
 use common::TempStore;
 use rusqlite::Connection;
 use serde_json::json;
-use vetflow_core::{Engine, Error, Flow, RunState, STORE_FORMAT, Store, Task};
+use vetflow_core::{Engine, Error, Flow, RunFilter, RunState, STORE_FORMAT, Store, Task};
 
 fn format_of(path: &std::path::Path) -> u32 {
     Connection::open(path)
@@ -35,7 +35,7 @@ async fn a_new_store_gets_the_current_format_and_works() {
     assert_eq!(
         Store::open(&store.0)
             .unwrap()
-            .runs(10, None, None)
+            .runs(10, RunFilter::default())
             .unwrap()
             .len(),
         1
