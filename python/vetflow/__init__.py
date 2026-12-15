@@ -8,9 +8,19 @@ can be resumed with ``vf.resume`` or by the next ``vf.serve``.
 
 from vetflow import secret
 from vetflow._core import Secret, __version__
-from vetflow._flow import Flow, Report, Task, resume, run, serve, task
+from vetflow._flow import (
+    Failures,
+    Flow,
+    Report,
+    Task,
+    resume,
+    run,
+    serve,
+    task,
+)
 
 __all__ = [
+    "Failures",
     "Flow",
     "Report",
     "Secret",

@@ -245,3 +245,54 @@ def test_ctrl_c_leaves_the_run_ready_to_resume(tmp_path: Path, store: Path) -> N
         check=True,
     )
     assert json.loads(done.stdout) == ["succeeded", {"first": 41, "second": 42}]
+
+
+def test_run_if_lets_cleanup_and_alerts_run_after_a_failure(store: Path) -> None:
+    @vf.task
+    def load() -> int:
+        raise OSError("disk full")
+
+    @vf.task(run_if="all_done")
+    def cleanup(load: int | None, failures: vf.Failures) -> dict[str, str]:
+        assert load is None
+        assert isinstance(failures, vf.Failures)
+        return dict(failures)
+
+    @vf.task(depends_on=[load], run_if="any_failed")
+    def alert(failures: vf.Failures) -> str:
+        return ", ".join(failures)
+
+    @vf.task(depends_on=[load])
+    def publish() -> None: ...
+
+    report = vf.run(vf.Flow("cleanup", [load, cleanup, alert, publish]), store=store)
+    assert report.state == "failed"
+    assert report.tasks["publish"] == "skipped"
+    assert report.outputs["cleanup"] == {"load": "failed: OSError: disk full"}
+    assert report.outputs["alert"] == "load"
+
+
+def test_any_failed_is_skipped_when_everything_succeeds(store: Path) -> None:
+    @vf.task
+    def load() -> int:
+        return 1
+
+    @vf.task(depends_on=[load], run_if="any_failed")
+    def alert(failures: vf.Failures) -> None: ...
+
+    @vf.task(run_if="all_done")
+    def cleanup(load: int, failures: vf.Failures) -> int:
+        assert failures == {}
+        return load
+
+    report = vf.run(vf.Flow("fine", [load, alert, cleanup]), store=store)
+    assert report.state == "succeeded"
+    assert report.tasks["alert"] == "skipped"
+    assert report.outputs["cleanup"] == 1
+
+
+def test_run_if_rejects_unknown_rules() -> None:
+    with pytest.raises(ValueError, match="run_if"):
+
+        @vf.task(run_if="sometimes")  # type: ignore[arg-type]
+        def nothing() -> None: ...

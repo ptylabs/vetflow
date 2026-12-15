@@ -21,7 +21,10 @@ class _TaskSpec(Protocol):
     cache: bool
     version: str
     secrets: list[tuple[str, _SecretRef]]
-    def call(self, inputs: str, params: str, secrets: dict[str, Secret]) -> str: ...
+    run_if: str
+    def call(
+        self, inputs: str, params: str, secrets: dict[str, Secret], failures: str
+    ) -> str: ...
 
 class _ScheduleSpec(Protocol):
     cron: str

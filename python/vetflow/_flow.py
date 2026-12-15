@@ -20,7 +20,7 @@ import typing
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pydantic
 from pydantic_core import to_jsonable_python
@@ -32,6 +32,18 @@ if sys.version_info >= (3, 11):
     import tomllib
 else:
     import tomli as tomllib
+
+
+RunIf = Literal["all_succeeded", "all_done", "any_failed"]
+
+
+class Failures(dict[str, str]):
+    """The dependencies of a task that did not succeed, by name, each with its
+    state and the reason, such as ``failed: disk full``. A task receives it
+    in a parameter annotated with this type. It is only ever non-empty for a
+    task with ``run_if="all_done"`` or ``run_if="any_failed"``."""
+
+    __module__ = "vetflow"
 
 
 class Task:
@@ -49,6 +61,7 @@ class Task:
         version: str | None = None,
         depends_on: Iterable[Task | str] = (),
         secrets: Mapping[str, SecretRef] | None = None,
+        run_if: RunIf = "all_succeeded",
     ) -> None:
         if inspect.iscoroutinefunction(fn):
             raise TypeError(
@@ -62,6 +75,12 @@ class Task:
         self.timeout = timeout
         self.version = version or _code_hash(fn)
         self.depends_on = [d.name if isinstance(d, Task) else d for d in depends_on]
+        if run_if not in ("all_succeeded", "all_done", "any_failed"):
+            raise ValueError(
+                "run_if must be 'all_succeeded', 'all_done' or 'any_failed',"
+                f" not {run_if!r}"
+            )
+        self.run_if = run_if
         self.parameters = inspect.signature(fn).parameters
         self.secrets = dict(secrets or {})
         for name in self.secrets:
@@ -89,6 +108,7 @@ def task(
     version: str | None = None,
     depends_on: Iterable[Task | str] = (),
     secrets: Mapping[str, SecretRef] | None = None,
+    run_if: RunIf = "all_succeeded",
 ) -> Any:
     """Turns a function into a task, with ``@vf.task`` or ``@vf.task(...)``.
 
@@ -100,6 +120,13 @@ def task(
     source in the cache key. ``depends_on`` adds tasks that must finish
     first without passing their output. ``secrets`` maps parameter names to
     sources from ``vf.secret``.
+
+    ``run_if`` says when the task runs, given how its dependencies ended.
+    ``"all_succeeded"`` is the default. ``"all_done"`` runs it once they all
+    ended, whatever the result, as for cleaning up, and ``"any_failed"``
+    only when at least one did not succeed, as for an alert. Inputs from a
+    dependency that did not succeed are ``None``, and a parameter annotated
+    with ``vf.Failures`` receives which ones did not and why.
     """
 
     def wrap(fn: Callable[..., Any]) -> Task:
@@ -113,6 +140,7 @@ def task(
             version=version,
             depends_on=depends_on,
             secrets=secrets,
+            run_if=run_if,
         )
 
     if fn is not None:
@@ -308,9 +336,17 @@ class _Spec:
         self.timeout = task.timeout
         self.cache = task.cache
         self.version = task.version
+        self.run_if = task.run_if
         self.secrets = list(task.secrets.items())
+        hints = typing.get_type_hints(task.fn)
+        # The parameter, if any, that receives the failed dependencies.
+        self.failures_param = next(
+            (p for p in task.parameters if hints.get(p) is Failures), None
+        )
         self.from_tasks = [
-            p for p in task.parameters if p in flow_tasks and p != task.name
+            p
+            for p in task.parameters
+            if p in flow_tasks and p != task.name and p != self.failures_param
         ]
         for p in self.from_tasks:
             if p in task.secrets:
@@ -318,22 +354,33 @@ class _Spec:
         self.from_params = [
             p
             for p in task.parameters
-            if p not in self.from_tasks and p not in task.secrets
+            if p not in self.from_tasks
+            and p not in task.secrets
+            and p != self.failures_param
         ]
         self.after = self.from_tasks + [
             d for d in task.depends_on if d not in self.from_tasks
         ]
-        hints = typing.get_type_hints(task.fn)
         self.inputs = {
-            p: _adapter(hints.get(p)) for p in task.parameters if p not in task.secrets
+            p: _adapter(hints.get(p))
+            for p in task.parameters
+            if p not in task.secrets and p != self.failures_param
         }
         self.output = _adapter(hints.get("return"))
 
-    def call(self, inputs: str, params: str, secrets: dict[str, _core.Secret]) -> str:
-        """Runs the task body. Called by the engine with JSON text and the
-        task's secrets."""
+    def call(
+        self,
+        inputs: str,
+        params: str,
+        secrets: dict[str, _core.Secret],
+        failures: str,
+    ) -> str:
+        """Runs the task body. Called by the engine with JSON text, the
+        task's secrets and the dependencies that did not succeed."""
         values = {**json.loads(params), **json.loads(inputs)}
         kwargs: dict[str, Any] = dict(secrets)
+        if self.failures_param:
+            kwargs[self.failures_param] = Failures(json.loads(failures))
         for p, adapter in self.inputs.items():
             if p not in values:
                 continue  # the function's default applies

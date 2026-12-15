@@ -19,8 +19,8 @@ use pyo3::types::PyDict;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Error, Flow, RunReport, Schedule, SecretRef, Task, TaskCtx,
-    TaskError,
+    CancellationToken, Daemon, Engine, Error, Flow, RunIf, RunReport, Schedule, SecretRef, Task,
+    TaskCtx, TaskError,
 };
 
 /// A flow as declared in Python, read from the attributes of `vetflow.Flow`.
@@ -48,6 +48,7 @@ struct TaskSpec {
     cache: bool,
     version: String,
     secrets: Vec<(String, SecretSpec)>,
+    run_if: String,
     call: Py<PyAny>,
 }
 
@@ -252,6 +253,13 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
     .retries(spec.retries)
     .cache(spec.cache)
     .version(spec.version);
+    let run_if = match spec.run_if.as_str() {
+        "all_succeeded" => RunIf::AllSucceeded,
+        "all_done" => RunIf::AllDone,
+        "any_failed" => RunIf::AnyFailed,
+        other => return Err(PyValueError::new_err(format!("unknown run_if {other:?}"))),
+    };
+    task = task.run_if(run_if);
     if let Some(seconds) = spec.retry_delay {
         let delay = Duration::try_from_secs_f64(seconds)
             .map_err(|err| PyValueError::new_err(format!("invalid retry_delay: {err}")))?;
@@ -294,6 +302,7 @@ async fn call_python(
 ) -> Result<Value, TaskError> {
     let inputs = serde_json::to_string(&ctx.inputs)?;
     let params = ctx.params.to_string();
+    let failures = serde_json::to_string(&ctx.failures)?;
     let mut secrets = Vec::with_capacity(secret_names.len());
     for name in secret_names.iter() {
         let value = SecretString::from(ctx.secret(name)?.expose());
@@ -306,7 +315,7 @@ async fn call_python(
                 for (name, secret) in secrets {
                     given.set_item(name, Py::new(py, secret)?)?;
                 }
-                call.call1(py, (inputs, params, given))?
+                call.call1(py, (inputs, params, given, failures))?
                     .extract::<String>(py)
             })
             .map_err(|err| err.to_string())
