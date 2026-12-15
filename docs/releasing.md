@@ -105,8 +105,10 @@ vetflow runs
 ## Every release after that
 
 1. Open a pull request that bumps `version` in `[workspace.package]` and in
-   the `vetflow-core` entry of `[workspace.dependencies]`, both in the root
-   `Cargo.toml`, and runs `cargo check` so `Cargo.lock` follows.
+   the `vetflow-core` and `vetflow-cli` entries of
+   `[workspace.dependencies]`, all in the root `Cargo.toml`, and runs
+   `cargo check` so `Cargo.lock` follows. If `schema.sql` changed since the
+   last release, raise `STORE_FORMAT` in the same pull request.
 2. Once it is merged, run the Release workflow on `main` with "Publish the
    crates" turned on, and approve both environments.
 3. Check the new version from outside as in step 7.
