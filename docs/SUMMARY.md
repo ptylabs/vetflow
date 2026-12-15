@@ -22,6 +22,18 @@
 - [The supervisor](supervisor.md)
 - [Watching and steering runs](cli.md)
 
+# Building an ETL
+
+- [Overview](etl/README.md)
+- [Shaping the flow](etl/shape.md)
+- [Extract](etl/extract.md)
+- [Large files](etl/large-files.md)
+- [Load](etl/load.md)
+- [Running on a schedule](etl/schedule.md)
+- [Operating it](etl/operate.md)
+- [Language model steps](etl/llm.md)
+- [A complete example](etl/example.md)
+
 # Design and roadmap
 
 - [Overview](design/README.md)

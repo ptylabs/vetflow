@@ -26,6 +26,8 @@ opt-in per task, and a flow can be plain code from start to end.
   choose between them.
 - **Building blocks** explains each piece of vetflow on its own, what it does
   and how to use it.
+- **Building an ETL** is a guide to writing a pipeline that survives failing
+  sources, large files, crashes and repeated runs, with a complete example.
 - **Design and roadmap** describes what is designed and not built yet, and the
   decisions behind the architecture.
 
