@@ -1,0 +1,567 @@
+//! The runner channel: how the engine and a task in another process talk.
+//!
+//! Protocol v1, from the first byte on the wire:
+//!
+//! 1. The engine sends a plain bootstrap frame with the run's public key and
+//!    the attempt's one-time token, `{"protocol": "vetflow-runner",
+//!    "public_key": "<hex>", "token": "<hex>"}`. It travels on a socket only
+//!    the task process inherits, file descriptor 3.
+//! 2. The task opens a Noise `IK` handshake towards that key. Its first
+//!    message carries `hello`, encrypted, with the token, the protocol
+//!    versions it speaks and its runner kind.
+//! 3. The engine checks the token and the versions. If anything is wrong it
+//!    closes the socket without a word. Otherwise it answers with `welcome`
+//!    and the chosen version, which completes the handshake.
+//! 4. From then on every message is a [`Message`] in JSON, encrypted and
+//!    authenticated, so a message that is changed, replayed or reordered is
+//!    refused. The engine sends `start` with the inputs and the secrets, the
+//!    task sends `log` lines and ends with `output` or `error`.
+//!
+//! Every frame is a 2-byte big-endian length and that many bytes. A message
+//! longer than one Noise frame is split, and the first byte of each frame's
+//! plaintext says whether more of the message follows.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use snow::params::NoiseParams;
+use snow::{Builder, HandshakeState, TransportState};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use zeroize::Zeroize;
+
+/// The protocol versions this build speaks, oldest first.
+pub const PROTOCOL_VERSIONS: &[u32] = &[1];
+
+const NOISE: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
+const BOOTSTRAP: &str = "vetflow-runner";
+/// The most a Noise frame can hold, and the room its tag takes.
+const MAX_FRAME: usize = 65535;
+const TAG: usize = 16;
+/// Plaintext per frame: what is left after the tag and the flag byte.
+const CHUNK: usize = MAX_FRAME - TAG - 1;
+/// Limit: one message, such as the inputs or the output, may be up to
+/// 64 MiB, so a broken peer cannot make the other side buffer without end.
+/// Bigger data belongs in a file whose path travels instead.
+const MAX_MESSAGE: usize = 64 * 1024 * 1024;
+
+/// Why a channel could not be opened or used.
+#[derive(Debug, thiserror::Error)]
+pub enum ChannelError {
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("noise: {0}")]
+    Noise(String),
+    #[error("invalid message: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Refused(String),
+}
+
+impl From<snow::Error> for ChannelError {
+    fn from(err: snow::Error) -> Self {
+        Self::Noise(err.to_string())
+    }
+}
+
+/// What travels once the handshake is done.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Message {
+    /// Engine to task: everything the attempt needs.
+    Start {
+        run_id: String,
+        task: String,
+        attempt: u32,
+        params: Value,
+        inputs: BTreeMap<String, Value>,
+        failures: BTreeMap<String, String>,
+        /// Secret values by name. They only ever travel encrypted.
+        secrets: BTreeMap<String, String>,
+    },
+    /// Task to engine: a line for the attempt's log.
+    Log { line: String },
+    /// Task to engine: the result, as the last message.
+    Output { value: Value },
+    /// Task to engine: the attempt failed, as the last message.
+    Error { message: String },
+}
+
+/// Never prints the content, since a `start` message holds secrets.
+impl fmt::Debug for Message {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self {
+            Self::Start { .. } => "start",
+            Self::Log { .. } => "log",
+            Self::Output { .. } => "output",
+            Self::Error { .. } => "error",
+        };
+        write!(f, "Message({kind})")
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Bootstrap {
+    protocol: String,
+    public_key: String,
+    token: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Hello {
+    token: String,
+    versions: Vec<u32>,
+    runner: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Welcome {
+    version: u32,
+}
+
+/// The key pair of a run, made when the run starts executing and dropped
+/// with it. The private half is zeroed on drop.
+pub(crate) struct RunKey {
+    private: Vec<u8>,
+    public: Vec<u8>,
+}
+
+impl RunKey {
+    pub(crate) fn generate() -> Self {
+        let keypair = Builder::new(params())
+            .generate_keypair()
+            .expect("the default resolver generates X25519 keys");
+        Self {
+            private: keypair.private,
+            public: keypair.public,
+        }
+    }
+}
+
+impl Drop for RunKey {
+    fn drop(&mut self) {
+        self.private.zeroize();
+    }
+}
+
+/// A one-time token for one attempt.
+pub(crate) fn new_token() -> [u8; 32] {
+    let mut token = [0; 32];
+    getrandom::fill(&mut token).expect("the system has a source of randomness");
+    token
+}
+
+fn params() -> NoiseParams {
+    NOISE.parse().expect("a valid Noise pattern")
+}
+
+/// An open channel, after the handshake.
+pub struct Channel<S> {
+    stream: S,
+    noise: TransportState,
+    /// The protocol version both sides agreed on.
+    pub version: u32,
+}
+
+/// The engine side: sends the bootstrap, then accepts the handshake only
+/// from a task that presents `token` and speaks a version this build knows.
+/// The caller puts a time limit on it.
+pub(crate) async fn accept<S>(
+    mut stream: S,
+    key: &RunKey,
+    token: &[u8; 32],
+) -> Result<Channel<S>, ChannelError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let bootstrap = Bootstrap {
+        protocol: BOOTSTRAP.into(),
+        public_key: to_hex(&key.public),
+        token: to_hex(token),
+    };
+    write_frame(&mut stream, &serde_json::to_vec(&bootstrap)?).await?;
+
+    let mut noise = Builder::new(params())
+        .local_private_key(&key.private)?
+        .build_responder()?;
+    let frame = read_frame(&mut stream)
+        .await?
+        .ok_or_else(|| refused("the task closed the channel before saying hello"))?;
+    let hello: Hello = serde_json::from_slice(&read_handshake(&mut noise, &frame)?)?;
+    // The token is compared in constant time, as `blake3::Hash` does.
+    let given = from_hex(&hello.token).unwrap_or_default();
+    let matches = <[u8; 32]>::try_from(given.as_slice())
+        .is_ok_and(|given| blake3::Hash::from_bytes(given) == blake3::Hash::from_bytes(*token));
+    if !matches {
+        return Err(refused("the token is not the one of this attempt"));
+    }
+    let version = PROTOCOL_VERSIONS
+        .iter()
+        .rev()
+        .find(|v| hello.versions.contains(v))
+        .copied()
+        .ok_or_else(|| {
+            refused(&format!(
+                "no common protocol version, the task speaks {:?} and the engine {PROTOCOL_VERSIONS:?}",
+                hello.versions
+            ))
+        })?;
+
+    let welcome = serde_json::to_vec(&Welcome { version })?;
+    let mut buf = vec![0; MAX_FRAME];
+    let len = noise.write_message(&welcome, &mut buf)?;
+    write_frame(&mut stream, &buf[..len]).await?;
+    Ok(Channel {
+        stream,
+        noise: noise.into_transport_mode()?,
+        version,
+    })
+}
+
+/// The task side: reads the bootstrap and opens the channel to the engine.
+/// A program that runs as a `process` task calls it on file descriptor 3.
+pub async fn connect<S>(mut stream: S, runner: &str) -> Result<Channel<S>, ChannelError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let frame = read_frame(&mut stream)
+        .await?
+        .ok_or_else(|| refused("no bootstrap from the engine"))?;
+    let bootstrap: Bootstrap = serde_json::from_slice(&frame)?;
+    if bootstrap.protocol != BOOTSTRAP {
+        return Err(refused("this is not a vetflow runner channel"));
+    }
+    let engine_key =
+        from_hex(&bootstrap.public_key).ok_or_else(|| refused("the engine key is not hex"))?;
+    hello_and_welcome(
+        stream,
+        &engine_key,
+        &bootstrap.token,
+        PROTOCOL_VERSIONS,
+        runner,
+    )
+    .await
+}
+
+/// The handshake itself, separate from the bootstrap so that tests can send
+/// a wrong key, token or version.
+async fn hello_and_welcome<S>(
+    mut stream: S,
+    engine_key: &[u8],
+    token: &str,
+    versions: &[u32],
+    runner: &str,
+) -> Result<Channel<S>, ChannelError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    // The task has no identity of its own, its token is what proves it.
+    let own = Builder::new(params()).generate_keypair()?;
+    let mut noise = Builder::new(params())
+        .local_private_key(&own.private)?
+        .remote_public_key(engine_key)?
+        .build_initiator()?;
+    let hello = serde_json::to_vec(&Hello {
+        token: token.into(),
+        versions: versions.to_vec(),
+        runner: runner.into(),
+    })?;
+    let mut buf = vec![0; MAX_FRAME];
+    let len = noise.write_message(&hello, &mut buf)?;
+    write_frame(&mut stream, &buf[..len]).await?;
+
+    let frame = read_frame(&mut stream)
+        .await?
+        .ok_or_else(|| refused("the engine refused the handshake"))?;
+    let welcome: Welcome = serde_json::from_slice(&read_handshake(&mut noise, &frame)?)?;
+    if !versions.contains(&welcome.version) {
+        return Err(refused(
+            "the engine chose a version this task does not speak",
+        ));
+    }
+    Ok(Channel {
+        stream,
+        noise: noise.into_transport_mode()?,
+        version: welcome.version,
+    })
+}
+
+fn read_handshake(noise: &mut HandshakeState, frame: &[u8]) -> Result<Vec<u8>, ChannelError> {
+    let mut payload = vec![0; MAX_FRAME];
+    let len = noise
+        .read_message(frame, &mut payload)
+        .map_err(|_| refused("the handshake message does not decrypt, the keys do not match"))?;
+    payload.truncate(len);
+    Ok(payload)
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
+    /// Sends one message. Its plaintext is zeroed once encrypted, since it
+    /// may hold secrets.
+    pub async fn send(&mut self, message: &Message) -> Result<(), ChannelError> {
+        let mut plain = serde_json::to_vec(message)?;
+        let result = self.send_bytes(&plain).await;
+        plain.zeroize();
+        result
+    }
+
+    async fn send_bytes(&mut self, plain: &[u8]) -> Result<(), ChannelError> {
+        if plain.len() > MAX_MESSAGE {
+            return Err(refused("the message is over 64 MiB"));
+        }
+        let mut frame = vec![0; MAX_FRAME];
+        let mut chunk = Vec::with_capacity(CHUNK + 1);
+        let mut parts = plain.chunks(CHUNK).peekable();
+        // An empty message still needs one frame.
+        if parts.peek().is_none() {
+            let len = self.noise.write_message(&[1], &mut frame)?;
+            return Ok(write_frame(&mut self.stream, &frame[..len]).await?);
+        }
+        while let Some(part) = parts.next() {
+            chunk.clear();
+            chunk.push(u8::from(parts.peek().is_none()));
+            chunk.extend_from_slice(part);
+            let len = self.noise.write_message(&chunk, &mut frame)?;
+            write_frame(&mut self.stream, &frame[..len]).await?;
+        }
+        chunk.zeroize();
+        Ok(())
+    }
+
+    /// Receives the next message, or `None` once the other side has closed
+    /// the channel between messages.
+    pub async fn recv(&mut self) -> Result<Option<Message>, ChannelError> {
+        let mut message = Vec::new();
+        let mut plain = vec![0; MAX_FRAME];
+        loop {
+            let Some(frame) = read_frame(&mut self.stream).await? else {
+                if message.is_empty() {
+                    return Ok(None);
+                }
+                return Err(refused("the channel closed in the middle of a message"));
+            };
+            let len = self.noise.read_message(&frame, &mut plain)?;
+            let (&last, part) = plain[..len]
+                .split_first()
+                .ok_or_else(|| refused("an empty frame"))?;
+            if message.len() + part.len() > MAX_MESSAGE {
+                return Err(refused("the message is over 64 MiB"));
+            }
+            message.extend_from_slice(part);
+            if last == 1 {
+                break;
+            }
+        }
+        plain.zeroize();
+        let parsed = serde_json::from_slice(&message);
+        message.zeroize();
+        Ok(Some(parsed?))
+    }
+}
+
+fn refused(why: &str) -> ChannelError {
+    ChannelError::Refused(why.into())
+}
+
+async fn write_frame<S: AsyncWrite + Unpin>(stream: &mut S, frame: &[u8]) -> std::io::Result<()> {
+    let len = u16::try_from(frame.len()).expect("frames fit in 64 KiB");
+    stream.write_all(&len.to_be_bytes()).await?;
+    stream.write_all(frame).await?;
+    stream.flush().await
+}
+
+/// The next frame, or `None` when the stream ends before one begins.
+async fn read_frame<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<Option<Vec<u8>>> {
+    let mut len = [0; 2];
+    match stream.read_exact(&mut len).await {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(err) => return Err(err),
+    }
+    let mut frame = vec![0; usize::from(u16::from_be_bytes(len))];
+    stream.read_exact(&mut frame).await?;
+    Ok(Some(frame))
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::duplex;
+
+    fn start() -> Message {
+        Message::Start {
+            run_id: "run".into(),
+            task: "t".into(),
+            attempt: 1,
+            params: Value::Null,
+            inputs: BTreeMap::new(),
+            failures: BTreeMap::new(),
+            secrets: BTreeMap::from([("key".into(), "sk-1".into())]),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_task_with_the_token_gets_a_channel_both_ways() {
+        let (engine_end, task_end) = duplex(1 << 16);
+        let key = RunKey::generate();
+        let token = new_token();
+        let engine = tokio::spawn(async move {
+            let mut channel = accept(engine_end, &key, &token).await.unwrap();
+            channel.send(&start()).await.unwrap();
+            let mut got = Vec::new();
+            while let Some(message) = channel.recv().await.unwrap() {
+                got.push(message);
+            }
+            got
+        });
+        let mut channel = connect(task_end, "process").await.unwrap();
+        assert_eq!(channel.version, 1);
+        let Some(Message::Start { secrets, .. }) = channel.recv().await.unwrap() else {
+            panic!("expected start");
+        };
+        assert_eq!(secrets["key"], "sk-1");
+        channel
+            .send(&Message::Log { line: "hi".into() })
+            .await
+            .unwrap();
+        // Bigger than one frame, so it is split and joined again.
+        let big = "x".repeat(200_000);
+        channel
+            .send(&Message::Output { value: json(&big) })
+            .await
+            .unwrap();
+        drop(channel);
+        let got = engine.await.unwrap();
+        assert!(matches!(&got[0], Message::Log { line } if line == "hi"));
+        assert!(matches!(&got[1], Message::Output { value } if *value == json(&big)));
+    }
+
+    fn json(text: &str) -> Value {
+        Value::String(text.into())
+    }
+
+    /// Runs the engine side against a task that answers the bootstrap with
+    /// `task`, and returns why the engine refused.
+    async fn refusal<F, Fut>(task: F) -> String
+    where
+        F: FnOnce(tokio::io::DuplexStream, Bootstrap) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send,
+    {
+        let (engine_end, mut task_end) = duplex(1 << 16);
+        let key = RunKey::generate();
+        let token = new_token();
+        let task = tokio::spawn(async move {
+            let frame = read_frame(&mut task_end).await.unwrap().unwrap();
+            task(task_end, serde_json::from_slice(&frame).unwrap()).await;
+        });
+        let err = accept(engine_end, &key, &token)
+            .await
+            .err()
+            .expect("the engine refuses");
+        task.await.unwrap();
+        err.to_string()
+    }
+
+    #[tokio::test]
+    async fn a_token_of_another_attempt_is_refused() {
+        // A token that was valid once, for an earlier attempt.
+        let old = to_hex(&new_token());
+        let why = refusal(|stream, boot| async move {
+            let key = from_hex(&boot.public_key).unwrap();
+            let err = hello_and_welcome(stream, &key, &old, &[1], "process")
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(err.to_string(), "the engine refused the handshake");
+        })
+        .await;
+        assert_eq!(why, "the token is not the one of this attempt");
+    }
+
+    #[tokio::test]
+    async fn a_wrong_run_key_is_refused() {
+        let why = refusal(|stream, boot| async move {
+            let other = RunKey::generate();
+            let _ = hello_and_welcome(stream, &other.public, &boot.token, &[1], "process").await;
+        })
+        .await;
+        assert_eq!(
+            why,
+            "the handshake message does not decrypt, the keys do not match"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_task_without_a_common_version_is_refused() {
+        let why = refusal(|stream, boot| async move {
+            let key = from_hex(&boot.public_key).unwrap();
+            let _ = hello_and_welcome(stream, &key, &boot.token, &[2], "process").await;
+        })
+        .await;
+        assert_eq!(
+            why,
+            "no common protocol version, the task speaks [2] and the engine [1]"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_changed_message_is_refused() {
+        // The engine and the task each talk to a relay in the middle, which
+        // passes the handshake on and flips one bit of the first message.
+        let (engine_end, relay_engine_side) = duplex(1 << 16);
+        let (relay_task_side, task_end) = duplex(1 << 16);
+        let key = RunKey::generate();
+        let token = new_token();
+        let engine = tokio::spawn(async move {
+            let mut channel = accept(engine_end, &key, &token).await.unwrap();
+            channel.recv().await
+        });
+        let relay = tokio::spawn(async move {
+            let (mut from_engine, mut to_engine) = tokio::io::split(relay_engine_side);
+            let (mut from_task, mut to_task) = tokio::io::split(relay_task_side);
+            let bootstrap = read_frame(&mut from_engine).await.unwrap().unwrap();
+            write_frame(&mut to_task, &bootstrap).await.unwrap();
+            let hello = read_frame(&mut from_task).await.unwrap().unwrap();
+            write_frame(&mut to_engine, &hello).await.unwrap();
+            let welcome = read_frame(&mut from_engine).await.unwrap().unwrap();
+            write_frame(&mut to_task, &welcome).await.unwrap();
+            let mut message = read_frame(&mut from_task).await.unwrap().unwrap();
+            message[3] ^= 1;
+            write_frame(&mut to_engine, &message).await.unwrap();
+        });
+        let mut channel = connect(task_end, "process").await.unwrap();
+        channel
+            .send(&Message::Log { line: "hi".into() })
+            .await
+            .unwrap();
+        relay.await.unwrap();
+        assert!(engine.await.unwrap().is_err());
+    }
+
+    #[test]
+    fn hex_round_trips_and_rejects_bad_text() {
+        assert_eq!(from_hex(&to_hex(&[0, 15, 255])), Some(vec![0, 15, 255]));
+        assert_eq!(from_hex("abc"), None);
+        assert_eq!(from_hex("zz"), None);
+    }
+
+    #[test]
+    fn debug_never_shows_secrets() {
+        assert_eq!(format!("{:?}", start()), "Message(start)");
+    }
+}

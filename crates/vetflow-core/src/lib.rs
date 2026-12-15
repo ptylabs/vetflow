@@ -18,6 +18,7 @@
 //! # Ok(()) }
 //! ```
 
+pub mod channel;
 mod daemon;
 mod engine;
 mod flow;
