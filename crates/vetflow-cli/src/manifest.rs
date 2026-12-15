@@ -350,8 +350,11 @@ output = "json"
         assert_eq!(found.len(), 1);
         assert!(found[0].starts_with("3: invalid type"), "{found:?}");
 
-        let found = problems("bad.toml", "\n\nnmae = \"typo\"\n");
-        assert!(found[0].starts_with("3: unknown field `nmae`"), "{found:?}");
+        let found = problems("bad.toml", "\n\nschedules = []\n");
+        assert!(
+            found[0].starts_with("3: unknown field `schedules`"),
+            "{found:?}"
+        );
 
         let found = problems(
             "bad.toml",
