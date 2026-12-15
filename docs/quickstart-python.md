@@ -135,7 +135,7 @@ process that was killed. Ctrl-C or SIGTERM stops it cleanly, giving running
 tasks up to ten seconds to end. It prints what it does to stderr, such as each
 schedule that fires and each run it continues. To have it started at boot and restarted if it
 dies, register it once with `vetflow register -- python flow.py` and see
-[CLI](cli.md) for `vetflow service install`.
+[The supervisor](supervisor.md) for `vetflow service install`.
 
 ## Secrets
 
@@ -156,8 +156,11 @@ cache key, the value is not.
 
 ## What next
 
-- [Tasks](tasks.md) has every option of `@vf.task`, how type hints are used
-  and how the cache key is built.
-- [Scheduler](scheduler.md) explains how tasks are ordered and how runs
-  survive crashes.
-- [CLI](cli.md) covers pausing and cancelling runs from another terminal.
+- [Tasks and flows](tasks.md) explains how parameters, outputs and type hints
+  connect the tasks of a flow.
+- [Failures and retries](failures.md), [The cache](cache.md) and
+  [Crashes and resume](durability.md) look at each option of `@vf.task` and
+  what vetflow does when something goes wrong.
+- [Schedules and the daemon](scheduler.md) and [The supervisor](supervisor.md)
+  cover keeping flows running on a server.
+- [Watching and steering runs](cli.md) covers the `vetflow` command.
