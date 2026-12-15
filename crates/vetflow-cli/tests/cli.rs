@@ -638,3 +638,32 @@ async fn runs_filter_by_state_and_age() {
     let (ok, _, stderr) = vetflow(&store.0, &["runs", "--since", "2days"]);
     assert!(!ok && stderr.contains("is not an age"), "{stderr}");
 }
+
+#[tokio::test]
+async fn prune_deletes_old_runs_and_dry_run_only_counts() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-prune-{}.db", std::process::id())),
+    );
+    let engine = Engine::new(&store.0);
+    let flow = Flow::new("f").task(Task::new("t", |_| async { Ok(json!(1)) }));
+    engine.run(&flow, json!({})).await.unwrap();
+    engine.run(&flow, json!({})).await.unwrap();
+    let count = || json_of(&store.0, &["runs"]).as_array().unwrap().len();
+
+    let would = json_of(&store.0, &["prune", "--older-than", "0s", "--dry-run"]);
+    assert_eq!(would, json!({ "runs": 2, "outputs": 1, "dry_run": true }));
+    assert_eq!(count(), 2);
+
+    let (ok, stdout, stderr) = vetflow(&store.0, &["prune", "--older-than", "1d"]);
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout.trim(), "deleted 0 runs and 0 stored outputs");
+    assert_eq!(count(), 2);
+
+    let (ok, stdout, stderr) = vetflow(&store.0, &["prune", "--older-than", "0s"]);
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout.trim(), "deleted 2 runs and 1 stored output");
+    assert_eq!(count(), 0);
+
+    let (ok, _, stderr) = vetflow(&store.0, &["prune"]);
+    assert!(!ok && stderr.contains("--older-than"), "{stderr}");
+}
