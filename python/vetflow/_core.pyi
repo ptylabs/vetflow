@@ -16,6 +16,7 @@ class _TaskSpec(Protocol):
     name: str
     after: list[str]
     retries: int
+    retry_delay: float | None
     timeout: float | None
     cache: bool
     version: str

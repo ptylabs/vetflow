@@ -96,7 +96,7 @@ and the logs is described in [Security](security.md#1-secrets).
 | Option | Meaning |
 | --- | --- |
 | `cache` | Reuse a stored result when the cache key matches. |
-| `retries`, `timeout` | Retry on error; fail after a time limit. |
+| `retries`, `retry_delay`, `timeout` | Retry on error, waiting `retry_delay` seconds before the first retry (0.2 unless set) and twice as long after each further failure; fail after a time limit. |
 | `verify` | Verifiers that must pass before the task counts as done. |
 | `on_fail` | What to do when a verifier fails (see below). |
 | `budget` | Limits on tokens, cost, wall time and steps. |
