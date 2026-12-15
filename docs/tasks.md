@@ -275,6 +275,7 @@ closure can take a clone of `ctx.cancel` and stop early when
 In Rust each option is a method of `Task`, as in `.cache(true)`,
 `.retries(3)`, `.retry_delay(Duration::from_secs(5))`,
 `.timeout(Duration::from_secs(60))`, `.version("2")`,
-`.secret(name, source)` and `.run_if(RunIf::AllDone)`. Verifiers, budgets and runners other than the
-in-process one are designed but not built, and are described in
+`.secret(name, source)` and `.run_if(RunIf::AllDone)`. `Task::process` runs
+another program as a task, see [Runners](design/runners.md). Verifiers and
+budgets are designed but not built, and are described in
 [Design and roadmap](design/README.md).

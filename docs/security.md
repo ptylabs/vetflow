@@ -57,8 +57,8 @@ If a task puts a secret value in its error or its output, the value is
 replaced with `[redacted]` before anything is stored or passed to the next
 task. This only catches the value as it is. An encoded or partial copy, for
 example in base64, is not recognised, so task code should still avoid
-returning secrets at all. The OS keyring provider comes next, and `process`
-runners will receive secrets once the handshake exists.
+returning secrets at all. `process` tasks receive their secrets on the
+channel, after the handshake, and the OS keyring provider comes later.
 
 ### 2. Short-lived credentials
 
@@ -145,7 +145,8 @@ Runner handshake:
 
 ```text
 engine   creates a key pair for the run, and a one-time token for the attempt
-engine   spawns the task; passes the run public key and the token on a private fd
+engine   spawns the task; passes the run public key and the token on fd 3,
+         a socket only the task inherits
 task  -> hello: ephemeral key, protocol versions, runner kind, token     (encrypted)
 engine   checks token (unused, this run/task/attempt, not expired) and versions
 engine-> welcome: chosen version, granted permissions                     (encrypted)
@@ -166,9 +167,10 @@ What it guarantees:
 - **Forward secrecy.** Ephemeral keys per channel; run keys are discarded when
   the run ends, which is the token rotation between runs.
 
-A failed handshake fails the attempt with reason `handshake`, is recorded in
-the audit chain and is not retried automatically. Handshakes time out after a
-few seconds.
+A failed handshake fails the attempt with a reason that starts with
+`handshake` and is not retried automatically. The engine says nothing to a
+task it refuses, it closes the socket. Handshakes time out after five seconds.
+Once the audit chain exists, failed handshakes will be recorded in it.
 
 On a local pipe the value is authentication, versioning and attempt binding
 more than secrecy; between machines it is also the encryption.
