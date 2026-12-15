@@ -112,8 +112,7 @@ explains how.
 A retried task runs again from its first line, so it must be safe to repeat.
 Reading is always safe. Writing needs some care, such as an upsert instead of
 an insert, or a file written under a temporary name and renamed at the end.
-[Crashes and resume](durability.md#tasks-that-are-safe-to-repeat) goes
-through the usual cases.
+[Load](etl/load.md) in the ETL guide goes through the usual cases.
 
 Keep each task to one thing that can fail. A task that downloads four feeds
 and fails on the third repeats all four on every attempt, while four tasks
