@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
-use crate::{Error, RunState, TaskState, schema};
+use crate::{Error, Overlap, RunState, TaskState, schema};
 
 /// How long a connection waits for another one to finish writing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -269,21 +269,28 @@ impl Store {
             .optional()?)
     }
 
-    /// Starts a run for a trigger that was due at `due`, and moves the trigger
-    /// to `next`, or removes it when it has no next occurrence. Returns `None`
-    /// when someone else already fired that occurrence.
-    pub(crate) fn fire_trigger(
-        &mut self,
-        project: &str,
-        flow: &str,
-        name: &str,
-        due: i64,
-        next: Option<i64>,
-        params: &Value,
-    ) -> Result<Option<String>, Error> {
+    /// Fires an occurrence of a trigger. It starts a
+    /// run unless `overlap` says otherwise while the flow has an unfinished
+    /// run, then moves the trigger to `next`, or removes it when it has no
+    /// next occurrence. A waiting occurrence leaves the trigger as it is, so
+    /// it fires again on the next check.
+    pub(crate) fn fire_trigger(&mut self, occurrence: &Occurrence<'_>) -> Result<Fired, Error> {
+        let Occurrence {
+            project,
+            flow,
+            name,
+            due,
+            next,
+            params,
+            overlap,
+        } = *occurrence;
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let busy = overlap != Overlap::Allow && has_unfinished_run(&tx, project, flow)?;
+        if busy && overlap == Overlap::Wait {
+            return Ok(Fired::Waiting);
+        }
         let moved = match next {
             Some(next) => tx.execute(
                 "UPDATE triggers SET due_at = ?5
@@ -297,11 +304,15 @@ impl Store {
             )?,
         };
         if moved == 0 {
-            return Ok(None);
+            return Ok(Fired::Taken);
+        }
+        if busy {
+            tx.commit()?;
+            return Ok(Fired::Skipped);
         }
         let id = insert_run(&tx, project, flow, params, Some(name))?;
         tx.commit()?;
-        Ok(Some(id))
+        Ok(Fired::Started(id))
     }
 
     /// Unfinished runs of one project that nobody is executing, oldest first,
@@ -720,6 +731,44 @@ impl Store {
     }
 }
 
+/// One occurrence of a trigger, as the daemon fires it.
+#[derive(Clone, Copy)]
+pub(crate) struct Occurrence<'a> {
+    pub project: &'a str,
+    pub flow: &'a str,
+    /// The trigger's name in the store.
+    pub name: &'a str,
+    /// When the occurrence was due, in unix ms.
+    pub due: i64,
+    /// When the trigger fires next, or `None` when it never does again.
+    pub next: Option<i64>,
+    /// Parameters of the run it starts.
+    pub params: &'a Value,
+    pub overlap: Overlap,
+}
+
+/// What firing a trigger did.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Fired {
+    /// A run started, with this id.
+    Started(String),
+    /// The flow had an unfinished run, so the occurrence was let go.
+    Skipped,
+    /// The flow had an unfinished run, so the occurrence waits for it.
+    Waiting,
+    /// Another process fired that occurrence first.
+    Taken,
+}
+
+fn has_unfinished_run(conn: &Connection, project: &str, flow: &str) -> Result<bool, Error> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM active_runs a JOIN runs r ON r.id = a.run_id
+                        WHERE r.project = ?1 AND r.flow = ?2)",
+        [project, flow],
+        |r| r.get(0),
+    )?)
+}
+
 fn insert_run(
     conn: &Connection,
     project: &str,
@@ -826,6 +875,25 @@ mod tests {
         (store, run)
     }
 
+    /// An occurrence of a trigger of project `p` with no parameters.
+    fn occurrence<'a>(
+        flow: &'a str,
+        name: &'a str,
+        due: i64,
+        next: Option<i64>,
+        overlap: Overlap,
+    ) -> Occurrence<'a> {
+        Occurrence {
+            project: "p",
+            flow,
+            name,
+            due,
+            next,
+            params: &Value::Null,
+            overlap,
+        }
+    }
+
     #[test]
     fn an_occurrence_starts_one_run_even_if_it_was_missed() {
         let mut store = Store::open(":memory:").unwrap();
@@ -839,14 +907,14 @@ mod tests {
             .unwrap();
         assert_eq!(store.trigger_due("p", "f", &name).unwrap(), Some(1_000));
 
-        let fired = store.fire_trigger("p", "f", &name, 1_000, Some(9_000), &Value::Null);
-        let run = fired.unwrap().expect("the first attempt starts a run");
-        assert!(
-            store
-                .fire_trigger("p", "f", &name, 1_000, Some(9_000), &Value::Null)
-                .unwrap()
-                .is_none()
-        );
+        let fire = |store: &mut Store| {
+            let occurrence = occurrence("f", &name, 1_000, Some(9_000), Overlap::Allow);
+            store.fire_trigger(&occurrence).unwrap()
+        };
+        let Fired::Started(run) = fire(&mut store) else {
+            panic!("the first attempt starts a run");
+        };
+        assert_eq!(fire(&mut store), Fired::Taken);
         assert_eq!(store.trigger_due("p", "f", &name).unwrap(), Some(9_000));
         assert_eq!(
             store.free_runs("p").unwrap(),
@@ -859,6 +927,42 @@ mod tests {
 
         store.sync_triggers("p", "f", &[]).unwrap();
         assert_eq!(store.trigger_due("p", "f", &name).unwrap(), None);
+    }
+
+    #[test]
+    fn an_unfinished_run_skips_or_holds_back_the_next_occurrence() {
+        let mut store = Store::open(":memory:").unwrap();
+        let name = "cron * * * * * UTC {}".to_string();
+        store
+            .sync_triggers("p", "f", &[(name.clone(), 1_000)])
+            .unwrap();
+        let fire = |store: &mut Store, due, overlap| {
+            let occurrence = occurrence("f", &name, due, Some(due + 1_000), overlap);
+            store.fire_trigger(&occurrence).unwrap()
+        };
+        let Fired::Started(first) = fire(&mut store, 1_000, Overlap::Skip) else {
+            panic!("a flow with no unfinished run starts one");
+        };
+
+        assert_eq!(fire(&mut store, 2_000, Overlap::Wait), Fired::Waiting);
+        assert_eq!(store.trigger_due("p", "f", &name).unwrap(), Some(2_000));
+        assert_eq!(fire(&mut store, 2_000, Overlap::Skip), Fired::Skipped);
+        assert_eq!(store.trigger_due("p", "f", &name).unwrap(), Some(3_000));
+        assert!(matches!(
+            fire(&mut store, 3_000, Overlap::Allow),
+            Fired::Started(_)
+        ));
+
+        assert!(store.free_runs("p").unwrap().contains(&(first, "f".into())));
+
+        // Unfinished runs of another flow do not count.
+        store
+            .sync_triggers("p", "g", &[(name.clone(), 1_000)])
+            .unwrap();
+        let fired = store
+            .fire_trigger(&occurrence("g", &name, 1_000, None, Overlap::Skip))
+            .unwrap();
+        assert!(matches!(fired, Fired::Started(_)));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::flow::{Plan, Task, TaskCtx, TaskError, TaskFuture};
 use crate::secret::{redact_text, redact_value};
 use crate::store::{Control, ControlRequest, Transition, millis, now_ms};
-use crate::{Error, Flow, RunState, Secret, Store, TaskState};
+use crate::{Error, Flow, HistoryEntry, RunState, Secret, Store, TaskState};
 
 const SCHEDULER: &str = "scheduler";
 const POLICY: &str = "policy";
@@ -133,6 +133,7 @@ impl Engine {
         // Read only once the run is ours, so nobody can still be changing it.
         let run_state = exec.store.run_state(run_id)?;
         let snapshot = exec.store.task_states(run_id)?;
+        let failures = failures_by_task(&exec.store.history(run_id)?);
         if snapshot.is_empty() {
             exec.begin()?;
             return exec.drive(shutdown).await;
@@ -155,12 +156,12 @@ impl Engine {
                 TaskState::Failed | TaskState::Skipped | TaskState::Cancelled => {
                     exec.slots[i] = Slot::Finished(snap.state);
                 }
-                // Limit: the failure count is not stored, so a resumed task
-                // gets its full retry budget again.
+                // The task keeps the retries it has left. Limit: a pending
+                // backoff is not kept, so the next attempt starts at once.
                 TaskState::Pending | TaskState::Running => {
                     exec.slots[i] = Slot::Pending {
                         next_attempt: snap.attempt + 1,
-                        failures: 0,
+                        failures: failures.get(&snap.task).copied().unwrap_or(0),
                         not_before: None,
                     };
                     if snap.state == TaskState::Running {
@@ -702,8 +703,17 @@ impl<'f> Exec<'f> {
                 self.record_task(i, attempt, TaskState::Done, None, SCHEDULER, Some(&hash))?;
             }
             Outcome::Err(message) => {
+                let task = &self.flow.tasks[i].name;
                 if failures < self.flow.tasks[i].retries {
                     let delay = backoff(failures);
+                    tracing::warn!(
+                        run = %self.run_id,
+                        task = %task,
+                        attempt,
+                        retry_in = ?delay,
+                        error = %message,
+                        "task failed, trying again"
+                    );
                     self.slots[i] = Slot::Pending {
                         next_attempt: attempt + 1,
                         failures: failures + 1,
@@ -712,6 +722,13 @@ impl<'f> Exec<'f> {
                     let reason = format!("retry in {delay:?}: {message}");
                     self.record_task(i, attempt, TaskState::Pending, Some(&reason), POLICY, None)?;
                 } else {
+                    tracing::error!(
+                        run = %self.run_id,
+                        task = %task,
+                        attempt,
+                        error = %message,
+                        "task failed"
+                    );
                     self.record_task(
                         i,
                         attempt,
@@ -858,7 +875,75 @@ fn resolve_secrets(task: &Task) -> Result<BTreeMap<String, Arc<Secret>>, String>
     Ok(secrets)
 }
 
+/// How many retries each task has used, read from the history of a run.
+///
+/// Every failed attempt that leads to a retry is a `pending` transition by
+/// the retry policy. A task reopened from `failed`, `cancelled` or `skipped`,
+/// as `vetflow retry` does, starts again with its full budget.
+fn failures_by_task(history: &[HistoryEntry]) -> HashMap<String, u32> {
+    let mut failures: HashMap<String, u32> = HashMap::new();
+    let mut last_state: HashMap<&str, &str> = HashMap::new();
+    for entry in history {
+        let Some(task) = entry.task.as_deref() else {
+            continue;
+        };
+        let previous = last_state.insert(task, entry.state.as_str());
+        if entry.state != TaskState::Pending.as_str() {
+            continue;
+        }
+        let count = failures.entry(task.to_string()).or_insert(0);
+        let reopened = [TaskState::Failed, TaskState::Cancelled, TaskState::Skipped]
+            .iter()
+            .any(|state| previous == Some(state.as_str()));
+        if entry.actor == POLICY {
+            *count += 1;
+        } else if reopened {
+            *count = 0;
+        }
+    }
+    failures
+}
+
 /// 200 ms, doubling per failure, capped at 30 s.
 fn backoff(failures: u32) -> Duration {
     Duration::from_millis(200u64.saturating_mul(1 << failures.min(8))).min(Duration::from_secs(30))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(task: &str, state: TaskState, actor: &str) -> HistoryEntry {
+        HistoryEntry {
+            seq: 0,
+            task: Some(task.into()),
+            attempt: 0,
+            state: state.as_str().into(),
+            reason: None,
+            actor: actor.into(),
+            output: None,
+            at: 0,
+        }
+    }
+
+    #[test]
+    fn counts_retries_until_the_task_is_reopened() {
+        use TaskState::{Failed, Pending, Running};
+        let history = [
+            entry("a", Pending, SCHEDULER),
+            entry("a", Running, SCHEDULER),
+            entry("a", Pending, POLICY),
+            entry("a", Running, SCHEDULER),
+            entry("a", Failed, SCHEDULER),
+            entry("b", Running, SCHEDULER),
+            entry("b", Pending, POLICY),
+        ];
+        let failures = failures_by_task(&history);
+        assert_eq!(failures["a"], 1);
+        assert_eq!(failures["b"], 1);
+
+        let mut reopened = history.to_vec();
+        reopened.push(entry("a", Pending, "cli"));
+        assert_eq!(failures_by_task(&reopened)["a"], 0);
+    }
 }
