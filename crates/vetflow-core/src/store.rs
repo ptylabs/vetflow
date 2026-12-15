@@ -657,14 +657,15 @@ impl Store {
     }
 
     /// Stores a value once, under the BLAKE3 hash of its JSON encoding.
-    pub(crate) fn put_blob(&self, value: &Value) -> Result<String, Error> {
+    /// Stores `value` as JSON and returns its hash and its size in bytes.
+    pub(crate) fn put_blob(&self, value: &Value) -> Result<(String, usize), Error> {
         let data = serde_json::to_vec(value)?;
         let hash = blake3::hash(&data).to_hex().to_string();
         self.conn.execute(
             "INSERT OR IGNORE INTO blobs (hash, data) VALUES (?1, ?2)",
             params![hash, data],
         )?;
-        Ok(hash)
+        Ok((hash, data.len()))
     }
 
     pub fn get_blob(&self, hash: &str) -> Result<Value, Error> {

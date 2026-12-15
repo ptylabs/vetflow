@@ -81,7 +81,9 @@ hints, a task takes and returns plain JSON values.
 Because every output is stored, outputs should stay small, in the order of
 what you would put in one database row or a small JSON document. A large
 dataset is better written to a file or a table by the task, with the task
-returning where it put it, as [Shaping the flow](etl/shape.md) shows.
+returning where it put it, as [Shaping the flow](etl/shape.md) shows. An
+output over 1 MB gets a note in the task's history, as
+[Large outputs](cache.md#large-outputs) explains.
 
 ## Flows
 
