@@ -1,5 +1,7 @@
 """Secrets of Python tasks: where they come from and where they never go."""
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -39,6 +41,22 @@ def test_the_value_never_reaches_the_store(
     assert report.tasks["return_the_secret"] == "failed"
     for file in tmp_path.iterdir():
         assert VALUE.encode() not in file.read_bytes(), file.name
+
+    # Nor what the CLI prints about the run and each of its tasks.
+    run = report.run_id
+    commands = [["runs"], ["show", run]]
+    commands += [["task", f"{run}/{task}"] for task in report.tasks]
+    for command in commands:
+        for output in ([], ["--json"]):
+            shown = subprocess.run(
+                [sys.executable, "-m", "vetflow", "--store", str(store)]
+                + output
+                + command,
+                capture_output=True,
+                text=True,
+            )
+            assert shown.returncode == 0, shown.stderr
+            assert VALUE not in shown.stdout + shown.stderr, command
 
 
 def test_a_secret_can_come_from_a_file(tmp_path: Path) -> None:
