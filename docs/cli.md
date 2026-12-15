@@ -15,6 +15,7 @@ process applies at its next step, within a quarter of a second.
 ```sh
 vetflow runs
 vetflow runs --project weather --flow report --limit 50
+vetflow runs --state failed --since 2d
 ```
 
 ```text
@@ -23,7 +24,11 @@ RUN                         PROJECT  FLOW  STATE      STARTED
 ```
 
 `runs` lists the newest twenty runs, newest first, and filters by project and
-by flow. A run id is a ULID, which sorts by time. Every command that takes a
+by flow. `--state` keeps the runs in one state, `running`, `paused`,
+`succeeded`, `failed` or `cancelled`, and `--since` the runs created in the
+last `45s`, `30m`, `6h`, `2d` or `1w`. The filters combine, and `--limit`
+counts only the runs that pass them, so `--state failed --limit 1` is the
+latest failure however many runs came after it. A run id is a ULID, which sorts by time. Every command that takes a
 run also takes a prefix of its id, as in git, as long as only one run starts
 with it. A task is named `<run>/<task>`, as in `01M9WETP/peak`.
 
@@ -126,6 +131,26 @@ history with the user who requested it.
 is continued by a daemon or by `vf.resume`, as
 [Crashes and resume](durability.md) explains.
 
+## Cleaning up old runs
+
+The store keeps every run until it is told otherwise. `prune` deletes the
+finished runs created before an age, with their history, their control
+requests and the stored outputs that no other run and no cache entry uses.
+
+```sh
+vetflow prune --older-than 30d --dry-run
+vetflow prune --older-than 30d
+```
+
+```text
+deleted 412 runs and 980 stored outputs
+```
+
+Running and paused runs are never deleted, however old they are, and the
+cache stays whole, since it is what saves work in later runs. `--dry-run`
+prints the same counts without deleting anything. The whole deletion is one
+transaction, so a prune that is interrupted deletes nothing.
+
 ## In scripts
 
 With `--json` every command prints JSON instead of a table, a list of runs for
@@ -137,10 +162,28 @@ milliseconds.
 vetflow runs --json --flow report --limit 1 | jq -r '.[0].state'
 ```
 
+## Completions
+
+`vetflow completions <shell>` prints a script that completes subcommands and
+flags, for `bash`, `zsh`, `fish`, `powershell` and `elvish`. It needs no
+store. Save it where the shell looks for completions.
+
+```sh
+# bash
+vetflow completions bash > ~/.local/share/bash-completion/completions/vetflow
+# zsh, with ~/.zfunc in fpath before compinit runs in ~/.zshrc
+vetflow completions zsh > ~/.zfunc/_vetflow
+# fish
+vetflow completions fish > ~/.config/fish/completions/vetflow.fish
+```
+
+In PowerShell, add `vetflow completions powershell | Out-String | Invoke-Expression`
+to the profile that `$PROFILE` names.
+
 ## All the commands
 
 ```sh
-vetflow runs [--project P] [--flow F] [--limit N]  # list runs, newest first
+vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # list runs, newest first
 vetflow show <run>                          # tasks of a run with states and times
 vetflow watch [<run>]                       # follow a run live until it ends
 vetflow task <run>/<task>                   # one task: history, attempts, output
@@ -150,12 +193,15 @@ vetflow resume <run>
 vetflow cancel <run>                        # the whole run
 vetflow cancel <run>/<task> [--downstream]  # one task, or the task and its branch
 vetflow retry <run>/<task>                  # re-run it and what depends on it
+vetflow prune --older-than 30d [--dry-run]  # delete old finished runs
 
 vetflow register [--name N] -- <command>    # let the supervisor start this project
 vetflow unregister <project>
 vetflow ps                                  # registered projects, their process and next run
 vetflow supervise                           # start every registered project and keep it running
 vetflow service install | uninstall         # run the supervisor as a service of this user
+
+vetflow completions <shell>                 # completion script for bash, zsh, fish, powershell or elvish
 ```
 
 The last five are explained in [The supervisor](supervisor.md). Logs per

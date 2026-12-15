@@ -30,6 +30,7 @@ class _ScheduleSpec(Protocol):
     cron: str
     tz: str
     params: str
+    overlap: str
 
 class _FlowSpec(Protocol):
     project: str
@@ -44,5 +45,7 @@ def run(
     store: str | PathLike[str] | None,
     run_id: str | None = None,
 ) -> tuple[str, str, list[tuple[str, str]], str]: ...
-def serve(flows: list[_FlowSpec], store: str | PathLike[str] | None) -> None: ...
+def serve(
+    flows: list[_FlowSpec], store: str | PathLike[str] | None, max_runs: int | None
+) -> None: ...
 def cli(args: list[str]) -> int: ...

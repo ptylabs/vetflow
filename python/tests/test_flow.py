@@ -247,6 +247,33 @@ def test_ctrl_c_leaves_the_run_ready_to_resume(tmp_path: Path, store: Path) -> N
     assert json.loads(done.stdout) == ["succeeded", {"first": 41, "second": 42}]
 
 
+def test_raise_for_failure_names_the_run_and_the_failed_tasks(store: Path) -> None:
+    @vf.task
+    def fine() -> int:
+        return 1
+
+    @vf.task
+    def broken(fine: int) -> int:
+        raise ValueError("no")
+
+    @vf.task
+    def after(broken: int) -> int:
+        return broken
+
+    good = vf.run(vf.Flow("good", [fine]), store=store)
+    good.raise_for_failure()
+    assert repr(good) == f"Report({good.run_id} succeeded, 1 done)"
+
+    bad = vf.run(vf.Flow("bad", [fine, broken, after]), store=store)
+    with pytest.raises(vf.RunFailed) as raised:
+        bad.raise_for_failure()
+    assert raised.value.report is bad
+    assert str(raised.value) == (
+        f"run {bad.run_id} failed at broken, see `vetflow show {bad.run_id}`"
+    )
+    assert repr(bad) == f"Report({bad.run_id} failed, 1 done, 1 failed, 1 skipped)"
+
+
 def test_run_if_lets_cleanup_and_alerts_run_after_a_failure(store: Path) -> None:
     @vf.task
     def load() -> int:

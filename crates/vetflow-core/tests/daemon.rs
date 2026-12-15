@@ -9,8 +9,8 @@ mod common;
 
 use common::TempStore;
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Error, Flow, Overlap, RunState, Schedule, Store, Task,
-    TaskState,
+    CancellationToken, Daemon, Engine, Error, Flow, Overlap, RunFilter, RunState, Schedule, Store,
+    Task, TaskState,
 };
 
 fn engine(store: &TempStore) -> Engine {
@@ -36,7 +36,7 @@ async fn wait_for(store: &TempStore, what: &str, done: impl Fn(&Store) -> bool) 
 }
 
 fn finished_runs(s: &Store) -> Vec<String> {
-    s.runs(100, None, None)
+    s.runs(100, RunFilter::default())
         .unwrap()
         .into_iter()
         .filter(|r| r.state == Some(RunState::Succeeded))
@@ -151,10 +151,13 @@ async fn a_shutdown_leaves_the_run_for_the_next_daemon() {
             .run(shutdown.clone()),
     );
     let started = |s: &Store| {
-        s.runs(100, None, None).unwrap().into_iter().find_map(|r| {
-            let running = s.task_states(&r.id).unwrap()[0].state == TaskState::Running;
-            running.then_some(r.id)
-        })
+        s.runs(100, RunFilter::default())
+            .unwrap()
+            .into_iter()
+            .find_map(|r| {
+                let running = s.task_states(&r.id).unwrap()[0].state == TaskState::Running;
+                running.then_some(r.id)
+            })
     };
     wait_for(&store, "the task to start", |s| started(s).is_some()).await;
     let s = Store::open(&store.0).unwrap();

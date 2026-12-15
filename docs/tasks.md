@@ -136,6 +136,11 @@ if not report.ok:
 | `outputs` | The outputs of the tasks that finished, by name |
 | `ok` | Whether the run succeeded |
 
+When a script should stop on a failed run, `report.raise_for_failure()`
+raises `vf.RunFailed`, whose message names the run and the tasks that failed,
+and does nothing when the run succeeded. Printing a report gives one line
+with the run id, its state and how many tasks ended in each state.
+
 A run paused from the command line keeps `vf.run` waiting until it is
 resumed or cancelled. The run parameters are stored with the run, so they
 must convert to JSON.

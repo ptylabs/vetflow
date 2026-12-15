@@ -25,6 +25,14 @@ you want them to run concurrently without a global interpreter lock. Choose Pyth
 and its libraries are Python. The gaps marked "not yet" are features the
 engine already has and the Python API does not expose yet.
 
+The two do not have to grow the same way, though. Whatever decides how a run
+behaves, such as states, the cache, retries, verifiers and their policies,
+lives in the Rust engine, so both APIs share it. Integrations with outside
+services are a different matter. When a service's own library is Python, as
+with model providers, the integration is written in Python on top of the
+engine instead of being rebuilt in Rust. A Rust program gets the same
+behaviour by plugging its own client into the same engine interface.
+
 Tasks in other languages will run through the process runner, which starts
 any executable as a task and talks to it over an authenticated channel, so
 one flow can mix Rust, Python and anything else. Until then, the CLI with

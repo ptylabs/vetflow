@@ -19,8 +19,8 @@ use pyo3::types::PyDict;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Error, Flow, RunIf, RunReport, Schedule, SecretRef, Task,
-    TaskCtx, TaskError,
+    CancellationToken, Daemon, Engine, Error, Flow, Overlap, RunIf, RunReport, Schedule, SecretRef,
+    Task, TaskCtx, TaskError,
 };
 
 /// A flow as declared in Python, read from the attributes of `vetflow.Flow`.
@@ -66,6 +66,7 @@ struct ScheduleSpec {
     cron: String,
     tz: String,
     params: String,
+    overlap: String,
 }
 
 /// A secret value given to a task body. Its `repr` and `str` are redacted,
@@ -135,10 +136,18 @@ fn run(
 /// Ctrl-C. Then it stops the daemon, waits for its runs to let go and raises
 /// that exception.
 #[pyfunction]
-#[pyo3(signature = (flows, store))]
-fn serve(py: Python<'_>, flows: Vec<FlowSpec>, store: Option<PathBuf>) -> PyResult<()> {
+#[pyo3(signature = (flows, store, max_runs))]
+fn serve(
+    py: Python<'_>,
+    flows: Vec<FlowSpec>,
+    store: Option<PathBuf>,
+    max_runs: Option<usize>,
+) -> PyResult<()> {
     log_to_stderr();
     let mut daemon = Daemon::new(Engine::new(store_or_default(store)?));
+    if let Some(max_runs) = max_runs {
+        daemon = daemon.max_runs(max_runs);
+    }
     for spec in flows {
         let schedules = spec
             .schedules
@@ -238,8 +247,18 @@ fn build_flow(spec: FlowSpec) -> PyResult<Flow> {
 fn schedule(spec: &ScheduleSpec) -> PyResult<Schedule> {
     let params: Value = serde_json::from_str(&spec.params)
         .map_err(|err| PyValueError::new_err(format!("params are not JSON: {err}")))?;
+    let overlap = match spec.overlap.as_str() {
+        "skip" => Overlap::Skip,
+        "wait" => Overlap::Wait,
+        "allow" => Overlap::Allow,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown on_overlap {other:?}"
+            )));
+        }
+    };
     let schedule = Schedule::cron(&spec.cron, &spec.tz).map_err(to_py_err)?;
-    Ok(schedule.params(params))
+    Ok(schedule.params(params).on_overlap(overlap))
 }
 
 fn task(spec: TaskSpec) -> PyResult<Task> {

@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 mod common;
 
 use common::TempStore;
-use vetflow_core::{Engine, Flow, Task, TaskError};
+use vetflow_core::{Engine, Flow, SecretRef, Task, TaskError};
+
+const KEY: &str = "sk-live-91c3e0";
 
 fn engine(store: &TempStore) -> Engine {
     Engine::new(&store.0).poll_interval(Duration::from_millis(10))
@@ -41,6 +43,8 @@ async fn failed_attempts_show_up_in_the_log() {
         .with_writer(move || writer.clone())
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
+    let key_file = store.0.with_extension("key");
+    std::fs::write(&key_file, KEY).unwrap();
 
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
@@ -60,7 +64,15 @@ async fn failed_attempts_show_up_in_the_log() {
         )
         .task(Task::new("broken", |_| async {
             Err::<Value, _>(TaskError::msg("boom"))
-        }));
+        }))
+        .task(
+            Task::new("leaky", |ctx| {
+                let key = ctx.secret("key").map(|key| key.expose().to_string());
+                async move { Err::<Value, _>(TaskError::msg(format!("refused {}", key?))) }
+            })
+            .retries(1)
+            .secret("key", SecretRef::file(&key_file)),
+        );
     engine(&store).run(&flow, json!({})).await.unwrap();
 
     let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
@@ -77,4 +89,12 @@ async fn failed_attempts_show_up_in_the_log() {
     assert!(flaky.contains("429 Too Many Requests"), "{log}");
     let broken = line_of("task=broken");
     assert!(broken.contains("ERROR") && broken.contains("boom"), "{log}");
+    let leaky: Vec<_> = log.lines().filter(|l| l.contains("task=leaky")).collect();
+    assert_eq!(leaky.len(), 2, "one retry and one failure: {log}");
+    assert!(
+        leaky.iter().all(|l| l.contains("refused [redacted]")),
+        "{log}"
+    );
+    assert!(!log.contains(KEY), "the secret value is in the log: {log}");
+    let _ = std::fs::remove_file(&key_file);
 }
