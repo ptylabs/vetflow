@@ -245,3 +245,24 @@ def test_ctrl_c_leaves_the_run_ready_to_resume(tmp_path: Path, store: Path) -> N
         check=True,
     )
     assert json.loads(done.stdout) == ["succeeded", {"first": 41, "second": 42}]
+
+
+def test_a_flow_prints_itself_as_a_mermaid_graph() -> None:
+    @vf.task
+    def total(evens: list[int]) -> int:
+        return sum(evens)
+
+    @vf.task(depends_on=["evens"])
+    def clean_up() -> None: ...
+
+    flow = vf.Flow("numbers", [extract, evens, total, clean_up])
+    assert flow.to_mermaid() == (
+        "graph TD\n"
+        "    extract\n"
+        "    evens\n"
+        "    total\n"
+        "    clean_up\n"
+        "    extract --> evens\n"
+        "    evens --> total\n"
+        "    evens --> clean_up\n"
+    )
