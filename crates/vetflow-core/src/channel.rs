@@ -270,7 +270,9 @@ pub async fn connect_inherited(
         ));
     }
     if TAKEN.swap(true, Ordering::SeqCst) {
-        return Err(refused("the channel on file descriptor 3 was already taken"));
+        return Err(refused(
+            "the channel on file descriptor 3 was already taken",
+        ));
     }
     // SAFETY: descriptor 3 is open, as checked above, and it is the socket
     // vetflow handed to this program for the channel. The flag makes sure
