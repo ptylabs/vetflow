@@ -152,6 +152,9 @@ restarted if it stops. The service gets the store and the `PATH` of the shell
 that installed it, and installed from the Python package it starts
 `python -m vetflow`. `--dry-run` prints the service file and the commands
 instead of running them, which also helps to write a system-wide unit by hand.
+If a different service file is already there, for example one installed from
+another Python environment or for another store, the command stops without
+touching it, and `vetflow service uninstall` has to remove it first.
 On Linux a user service stops at logout unless lingering is enabled with
 `loginctl enable-linger`, and the command says so when it is not. Its output
 goes to `journalctl --user -u vetflow` on Linux and to
