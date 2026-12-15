@@ -251,6 +251,37 @@ where
     .await
 }
 
+/// Opens the channel from inside a program that vetflow started as a
+/// `process` task, on the socket it inherited as file descriptor 3. Call it
+/// once, at the start of the program, before it opens any file.
+#[cfg(unix)]
+pub async fn connect_inherited(
+    runner: &str,
+) -> Result<Channel<tokio::net::UnixStream>, ChannelError> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static TAKEN: AtomicBool = AtomicBool::new(false);
+    // `/dev/fd/3` exists exactly while descriptor 3 is open, on Linux as a
+    // link and on macOS as a device.
+    if std::fs::symlink_metadata("/dev/fd/3").is_err() {
+        return Err(refused(
+            "no channel on file descriptor 3, this program was not started by vetflow",
+        ));
+    }
+    if TAKEN.swap(true, Ordering::SeqCst) {
+        return Err(refused("the channel on file descriptor 3 was already taken"));
+    }
+    // SAFETY: descriptor 3 is open, as checked above, and it is the socket
+    // vetflow handed to this program for the channel. The flag makes sure
+    // only one owner ever takes it, so it is closed once.
+    #[allow(unsafe_code)]
+    let fd = unsafe { OwnedFd::from_raw_fd(3) };
+    let socket = std::os::unix::net::UnixStream::from(fd);
+    socket.set_nonblocking(true)?;
+    connect(tokio::net::UnixStream::from_std(socket)?, runner).await
+}
+
 /// The handshake itself, separate from the bootstrap so that tests can send
 /// a wrong key, token or version.
 async fn hello_and_welcome<S>(
