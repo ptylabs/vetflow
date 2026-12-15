@@ -15,7 +15,7 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use vetflow_core::{Control, Store};
 
 #[derive(Parser)]
@@ -110,6 +110,8 @@ enum Command {
         #[command(subcommand)]
         action: ServiceAction,
     },
+    /// Print the completion script for a shell. It needs no store.
+    Completions { shell: clap_complete::Shell },
 }
 
 #[derive(Subcommand)]
@@ -158,6 +160,11 @@ where
 }
 
 fn run(cli: &Cli) -> Result {
+    if let Command::Completions { shell } = &cli.command {
+        let mut stdout = std::io::stdout();
+        clap_complete::generate(*shell, &mut Cli::command(), "vetflow", &mut stdout);
+        return Ok(());
+    }
     let path = match &cli.store {
         Some(path) => path.clone(),
         None => vetflow_core::default_store()?,
@@ -238,7 +245,10 @@ fn run(cli: &Cli) -> Result {
                 .ok_or("expected <run>/<task>, for example 01JF3K8Q/summarize")?;
             control::request(&mut store, run, Some(task), Control::Retry, cli.json)
         }
-        Command::Register { .. } | Command::Supervise | Command::Service { .. } => {
+        Command::Register { .. }
+        | Command::Supervise
+        | Command::Service { .. }
+        | Command::Completions { .. } => {
             unreachable!("handled before opening the store")
         }
         Command::Unregister { name } => projects::unregister(&store, name, cli.json),
