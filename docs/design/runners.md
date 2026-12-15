@@ -12,7 +12,7 @@ reach everything the process can.
 | Runner | Runs | Use |
 | --- | --- | --- |
 | `inline` (today) | The Python or Rust function, in process | Most tasks |
-| `process` | Any executable; JSON messages over an authenticated channel | Shell, Node, Go, legacy scripts |
+| `process` | Any executable, talking JSON over an authenticated channel | Shell, Node, Go, legacy scripts |
 | `wasm` (later) | A WebAssembly component, sandboxed | Untrusted or agent-generated code |
 | `container` (later) | An OCI image | Heavy or isolated environments |
 
