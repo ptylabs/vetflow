@@ -20,7 +20,7 @@ import typing
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pydantic
 from pydantic_core import to_jsonable_python
@@ -165,14 +165,28 @@ class Flow:
         self._schedules: list[_Schedule] = []
 
     def schedule(
-        self, cron: str, *, tz: str = "UTC", params: dict[str, Any] | None = None
+        self,
+        cron: str,
+        *,
+        tz: str = "UTC",
+        params: dict[str, Any] | None = None,
+        on_overlap: Literal["skip", "wait", "allow"] = "skip",
     ) -> Flow:
         """Starts a run whenever ``cron`` comes due in the time zone ``tz``,
         while ``vf.serve`` runs the flow. ``params`` are the run parameters.
 
+        ``on_overlap`` says what happens when the schedule comes due while
+        the flow still has an unfinished run. ``"skip"`` lets that occurrence
+        go, ``"wait"`` starts one run as soon as the flow is free, and
+        ``"allow"`` starts a run anyway.
+
         The cron expression has five fields, or six when the first one is
         seconds. Returns the flow, so calls can be chained.
         """
+        if on_overlap not in ("skip", "wait", "allow"):
+            raise ValueError(
+                f"on_overlap must be 'skip', 'wait' or 'allow', not {on_overlap!r}"
+            )
         params = params or {}
         missing = self.missing_params(params)
         if missing:
@@ -181,7 +195,7 @@ class Flow:
                 f" {', '.join(missing)}"
             )
         self._schedules.append(
-            _Schedule(cron, tz, json.dumps(to_jsonable_python(params)))
+            _Schedule(cron, tz, json.dumps(to_jsonable_python(params)), on_overlap)
         )
         return self
 
@@ -227,7 +241,10 @@ def _run(flow: Flow, store: Any, params: str, run_id: str | None) -> Report:
 
 
 def serve(
-    flows: Iterable[Flow], *, store: str | os.PathLike[str] | None = None
+    flows: Iterable[Flow],
+    *,
+    store: str | os.PathLike[str] | None = None,
+    max_runs: int | None = None,
 ) -> None:
     """Keeps the flows going until Ctrl-C or SIGTERM.
 
@@ -237,11 +254,17 @@ def serve(
     nothing was serving starts one run at once. On Ctrl-C or SIGTERM it lets
     running tasks finish for up to 10 seconds, leaves the rest to be
     continued later and returns.
+
+    ``max_runs`` limits how many runs execute at the same time, all flows
+    together. Other runs that are due wait their turn. There is no limit by
+    default.
     """
+    if max_runs is not None and max_runs < 1:
+        raise ValueError(f"max_runs must be at least 1, not {max_runs}")
     flows = list(flows)
     previous = _raise_on_sigterm()
     try:
-        _core.serve(flows, store)
+        _core.serve(flows, store, max_runs)
     except (KeyboardInterrupt, _Terminated):
         pass
     finally:
@@ -294,6 +317,7 @@ class _Schedule:
     cron: str
     tz: str
     params: str
+    overlap: str
 
 
 class _Spec:
