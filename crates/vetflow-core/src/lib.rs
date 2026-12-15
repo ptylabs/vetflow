@@ -32,7 +32,7 @@ pub use daemon::Daemon;
 pub use engine::{Engine, RunReport};
 pub use flow::{Flow, Task, TaskCtx, TaskError};
 pub use location::{default_store, older_default_stores};
-pub use schedule::Schedule;
+pub use schedule::{Overlap, Schedule};
 pub use schema::STORE_FORMAT;
 pub use secret::{Secret, SecretRef};
 pub use state::{RunState, TaskState};

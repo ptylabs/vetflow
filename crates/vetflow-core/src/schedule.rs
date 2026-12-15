@@ -9,6 +9,20 @@ use serde_json::{Value, json};
 
 use crate::Error;
 
+/// What a schedule does when it comes due while the flow still has an
+/// unfinished run, whether it is running, paused or left by a crash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Overlap {
+    /// Let that occurrence go and wait for the next one.
+    #[default]
+    Skip,
+    /// Start one run as soon as the flow has no unfinished run. However many
+    /// occurrences pass in the meantime, only one run starts.
+    Wait,
+    /// Start a run anyway, so runs of the flow may execute at the same time.
+    Allow,
+}
+
 /// A repeating start time for a flow, with the parameters of its runs.
 #[derive(Debug, Clone)]
 pub struct Schedule {
@@ -16,6 +30,7 @@ pub struct Schedule {
     tz: TimeZone,
     name: String,
     params: Value,
+    overlap: Overlap,
 }
 
 impl Schedule {
@@ -31,6 +46,7 @@ impl Schedule {
             tz: TimeZone::get(tz).map_err(|e| invalid(e.to_string()))?,
             name: format!("cron {expr} {tz}"),
             params: json!({}),
+            overlap: Overlap::default(),
         };
         if schedule.next_after(Timestamp::now()).is_none() {
             return Err(invalid("it never happens".into()));
@@ -44,6 +60,13 @@ impl Schedule {
         self
     }
 
+    /// What to do when the flow still has an unfinished run as this schedule
+    /// comes due. By default the occurrence is skipped.
+    pub fn on_overlap(mut self, overlap: Overlap) -> Self {
+        self.overlap = overlap;
+        self
+    }
+
     /// First occurrence strictly after `t`, or `None` if there are no more.
     pub fn next_after(&self, t: Timestamp) -> Option<Timestamp> {
         let local = t.to_zoned_datetime(self.tz.clone());
@@ -53,6 +76,10 @@ impl Schedule {
 
     pub(crate) fn run_params(&self) -> &Value {
         &self.params
+    }
+
+    pub(crate) fn overlap(&self) -> Overlap {
+        self.overlap
     }
 
     /// Readable form, such as `cron 0 3 * * * Europe/Madrid`.
