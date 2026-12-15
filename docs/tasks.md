@@ -138,10 +138,30 @@ Every flow belongs to a project, the name in the nearest `pyproject.toml`
 unless given with `project=`. [Projects and the store](store.md) explains
 what the project is for.
 
-Task functions are synchronous for now, and each one runs on its own thread
-while it holds the Python interpreter. Several tasks can wait on the network
-or a database at the same time, but pure Python computation runs one task at
-a time.
+A plain task function runs on its own thread while it holds the Python
+interpreter. Several tasks can wait on the network or a database at the same
+time, but pure Python computation runs one task at a time.
+
+A task can also be an `async def` function, mixed with plain ones in the same
+flow. Every async task of the process runs on one shared event loop, on a
+thread of its own, so a flow that makes many slow network calls does not need
+a thread for each of them. Inputs, outputs, retries and the cache work as for
+plain tasks. A timeout or a cancellation cancels the coroutine, so cleanup in
+a `finally` block runs.
+
+```python
+@vf.task(retries=3, timeout=30)
+async def fetch(url: str) -> str:
+    async with httpx.AsyncClient() as client:
+        response = await client.get(url)
+        response.raise_for_status()
+        return response.text
+```
+
+Async tasks are worth it when the work is mostly waiting, as with HTTP calls,
+database queries or language models. Blocking code inside an `async def`,
+such as `time.sleep` or a library without async support, stops every other
+async task while it runs, so that kind of work belongs in a plain task.
 
 ## Running a flow
 
