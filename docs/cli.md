@@ -1,14 +1,13 @@
 # CLI
 
 One command, `vetflow`, installed with `pip install vetflow` or
-`cargo install vetflow-cli`. It has two faces over the same store:
+`cargo install vetflow-cli`, inspects and controls runs. It is meant for
+people at a terminal as much as for scripts, CI and agents, and every command
+accepts `--json`.
 
-- **Commands** for scripts, CI and agents. Every command accepts `--json`.
-- **A terminal UI** (`vetflow ui`) to watch and control runs live.
-
-Both work while a run executes in another process, embedded or in the daemon:
-they read the store directly (SQLite in WAL mode allows readers during
-writes), and control actions are written to the store as requests that the
+It works while a run executes in another process, embedded or in a daemon.
+It reads the store directly, since SQLite in WAL mode lets readers in while a
+run writes, and control actions are written to the store as requests that the
 running process applies at its next scheduling step.
 
 ## Identifiers
@@ -17,28 +16,23 @@ running process applies at its next scheduling step.
 | --- | --- | --- |
 | Run | ULID, sortable by time | `01JF3K8Q2ZB7` |
 | Task | `<run>/<task name>` | `01JF3K8Q2ZB7/summarize` |
-| Dynamic task | `<parent>.<name>#<n>` | `01JF3K8Q2ZB7/plan.step#3` |
 | Attempt | number from 1 | `summarize` attempt 2 |
 
 Prefixes are accepted when unambiguous, as in git.
 
 ## What is shown
 
-For every task:
+For every task, `vetflow show` and `vetflow task` give its name, the attempt
+number, the current and the previous state, when it started and how long it
+took, and the full transition history, each entry with its time, its reason
+and its actor (`scheduler`, `policy` or `user:<name>`). The reason of a
+`pending` entry written by the retry policy carries the error of the attempt
+that failed. `vetflow task` also prints the stored output.
 
-- name, id, runner and attempt number;
-- current state, previous state and the full transition history, each with
-  timestamp, reason and actor (`scheduler`, `policy`, `user`);
-- queued time, start, end and duration, per attempt;
-- cache hit or miss, with input and output hashes;
-- verifier results with their feedback;
-- tokens, cost and the journal entries (LLM and tool calls);
-- logs, per attempt.
-
-States are defined in [Scheduler](scheduler.md#task-states). Metadata is
-readable by anyone with access to the store; inputs, outputs, logs and the
-journal are encrypted and need the key (see [Security](security.md)).
-Secrets are always shown redacted.
+States are defined in [Scheduler](scheduler.md#task-states). Anyone who can
+read the store file can read the runs, their outputs included, since
+encryption at rest is still to come (see [Security](security.md)). Secrets are
+always removed before anything is stored.
 
 ## Commands
 
@@ -58,35 +52,26 @@ starts a new file, and `vetflow runs` and `vetflow ps` mention the files of
 earlier formats left in the folder, whose runs only the older vetflow reads.
 
 ```sh
-vetflow runs [--project P] [--flow F] [--state S]  # list runs
+vetflow runs [--project P] [--flow F] [--limit N]  # list runs, newest first
 vetflow show <run>                          # tasks of a run with states and times
 vetflow watch [<run>]                       # follow a run live until it ends
-vetflow task <run>/<task>                   # one task: history, attempts, checks, cost
-vetflow logs <run>/<task> [--attempt N] [--follow]
-vetflow timeline <run>                      # Gantt of the run in the terminal
+vetflow task <run>/<task>                   # one task: history, attempts, output
 
 vetflow pause <run> [--hard]
 vetflow resume <run>
 vetflow cancel <run>                        # the whole run
 vetflow cancel <run>/<task> [--downstream]  # one task, or the task and its branch
 vetflow retry <run>/<task>                  # re-run it and what depends on it
-vetflow approve <run>/<task>
-vetflow reject <run>/<task> --reason "..."
-
-vetflow replay <run> [--from <task>]        # re-execute with the recorded journal
-vetflow stats <flow> [--since 30d]          # evaluation over many runs
-vetflow audit verify <run>                  # check the hash-chained history
 
 vetflow register [--name N] -- <command>    # let the supervisor start this project
 vetflow unregister <project>
 vetflow ps                                  # registered projects, their process and next run
 vetflow supervise                           # start every registered project and keep it running
 vetflow service install | uninstall         # run the supervisor as a service of this user
-
-vetflow identity init                       # create the user key in the OS keyring
-vetflow peer add <name> <public key>        # trust another daemon
-vetflow peer list | remove <name>
 ```
+
+Logs per task, a timeline, statistics over many runs, approvals, replay and a
+terminal UI are designed in [Operations](design/operations.md).
 
 ## Following a run live
 
@@ -174,39 +159,8 @@ removes it, and registered projects stay.
 | `cancel <run>` | Every unfinished task becomes `cancelled`. |
 | `retry` | A `failed` or `cancelled` task, and its `skipped` dependants, return to `pending` in the same run, with all their retries again. Attempts continue from the last number. A finished run reopens as `running`, and the daemon (or `Engine::resume`) continues it. |
 
-Stopping a task: `process` runners get SIGTERM and, after a grace period,
-SIGKILL. `inline` tasks are cancelled cooperatively at their next `await` or
-`ctx` call. Every action is recorded in the transition history with the user
-who requested it, and signed once signing is enabled.
-
-## Evaluation
-
-`vetflow stats` aggregates runs of a flow, per task:
-
-- success, failure and skip rates;
-- verifier rejection rate and how often `repair` fixed it;
-- duration percentiles (p50, p95), with queue time separated from run time;
-- cache hit ratio;
-- tokens and cost per run;
-- the critical path: the chain of tasks that set the total duration.
-
-## Terminal UI
-
-```text
- vetflow  daily-report  01JF3K8Q2ZB7  running  00:04:12  $0.31        p pause  c cancel  q quit
- ──────────────────────────────────────────────────────────────────────────────────────────────
-  TASK                 STATE      PREV       ATTEMPT  DURATION  CACHE  CHECKS  COST
-  extract              verified   done       1        00:00:08  hit    1/1     -
-  clean                verified   done       1        00:00:02  miss   2/2     -
-  summarize            running    pending    2        00:03:51  miss   1/3     $0.31
-  ├ summarize.doc#41   failed     running    3        00:00:12  miss   0/1     $0.02
-  └ summarize.doc#42   running    pending    1        00:00:05  miss   -       $0.01
-  publish              pending    -          -        -         -      -       -
- ──────────────────────────────────────────────────────────────────────────────────────────────
-  summarize attempt 1  verifier judge rejected: "cites a figure not in the source"
-```
-
-Views: runs list, run detail (above), task detail (history, attempts,
-checks, journal, logs) and timeline. Keys: `enter` open, `esc` back, `p`
-pause, `r` resume, `c` cancel task, `C` cancel branch, `R` retry, `a`
-approve, `x` reject, `t` timeline, `l` logs, `/` filter, `q` quit.
+A cancelled task stops at its next `await` in Rust. A Python function, or
+blocking work in Rust, cannot be interrupted halfway, so the task becomes
+`cancelled` at once while the function keeps running in the background until
+it returns, and its result is thrown away. Every
+action is recorded in the transition history with the user who requested it.
