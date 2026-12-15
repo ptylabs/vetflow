@@ -31,8 +31,14 @@ jobs:
       - name: Create the next tag
         run: |
           # The workspace version in Cargo.toml is the release being prepared.
+          # Once it is released, main keeps it until the next bump, and every
+          # commit after that leads to the next patch at least.
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           [ -n "$version" ] || { echo "no workspace version in Cargo.toml"; exit 1; }
+          if git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
+            IFS=. read -r major minor patch <<< "$version"
+            version="$major.$minor.$((patch + 1))"
+          fi
           last=$(git tag -l "v$version-$CHANNEL.*" | sed 's/.*\.//' | sort -n | tail -n 1)
           tag="v$version-$CHANNEL.$(( ${last:-0} + 1 ))"
           git config user.name "github-actions[bot]"
