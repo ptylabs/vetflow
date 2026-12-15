@@ -59,7 +59,7 @@ Each layer is usable without the ones above it.
 
 ## Roadmap
 
-1. **Core and daemon**, in three slices:
+1. **Core and daemon**, done in 0.2:
    1. Graph, executor, SQLite store with transition history, resume,
       content cache, pause and cancel.
    2. Daemon as a library (`vetflow::Daemon`, cron triggers) and CLI commands

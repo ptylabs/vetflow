@@ -2,14 +2,13 @@
 
 Durable, verifiable task orchestration for Rust and Python, with no server.
 
-> **Status:** early. The Rust core (graph, executor, SQLite store, resume,
-> cache, pause, cancel and retry) works from Rust and from Python, and the CLI
-> can inspect and control runs (`runs`, `show`, `task`, `pause`, `resume`,
-> `cancel`, `retry`). The daemon runs cron schedules from Rust and from Python
-> (`vf.serve`), and `vetflow supervise` keeps the projects of a machine
-> running. Verifiers, budgets and the other ideas below
-> are still to come, and these documents describe what vetflow is meant to
-> become.
+> **Status:** early, version 0.2. The core works from Rust and from Python,
+> with the cache, retries, resume after a crash, pause and cancel, task logs,
+> cron schedules with the daemon, and `vetflow supervise` to keep the projects
+> of a machine running. Any program can be a task through the `process`
+> runner, and flows made only of commands are TOML manifests that
+> `vetflow serve` runs. Verifiers, budgets and the other ideas below are
+> still to come, and the docs mark what is only designed.
 
 ## Quick start
 
@@ -39,8 +38,9 @@ and if the process dies halfway, `vf.resume(flow, run_id)` carries on where it
 stopped. `vetflow runs` and `vetflow show <run>` show what happened, from any
 folder, much like `docker ps`. A full example is in [examples/etl.py](examples/etl.py).
 
-vetflow is not published yet. From a clone, `uv sync` builds it and
-`uv run python examples/etl.py` runs the example.
+Install it with `pip install vetflow`, which brings the `vetflow` command
+too, or with `cargo add vetflow` in a Rust project and
+`cargo install vetflow-cli` for the command.
 
 ## Why
 
