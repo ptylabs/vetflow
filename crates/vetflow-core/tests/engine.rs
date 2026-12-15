@@ -83,6 +83,33 @@ async fn retries_then_fails_and_skips_dependants() {
 }
 
 #[tokio::test]
+async fn a_retry_waits_the_delay_the_task_asks_for() {
+    let store = TempStore::new();
+    let starts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = starts.clone();
+    let flow = Flow::new("f").task(
+        Task::new("flaky", move |_| {
+            let seen = seen.clone();
+            async move {
+                let mut starts = seen.lock().unwrap();
+                starts.push(std::time::Instant::now());
+                if starts.len() == 1 {
+                    Err(TaskError::msg("rate limited"))
+                } else {
+                    Ok(Value::Null)
+                }
+            }
+        })
+        .retries(1)
+        .retry_delay(Duration::from_millis(600)),
+    );
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    let starts = starts.lock().unwrap();
+    assert!(starts[1] - starts[0] >= Duration::from_millis(600));
+}
+
+#[tokio::test]
 async fn timeout_and_panic_fail_the_task() {
     let store = TempStore::new();
     let flow = Flow::new("f")
