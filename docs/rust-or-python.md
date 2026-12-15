@@ -12,7 +12,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | | Rust | Python |
 | --- | --- | --- |
 | Flows, dependencies, parallel tasks | Yes | Yes |
-| Cache, retries, timeouts | Yes | Yes |
+| Cache, retries with their delay, timeouts | Yes | Yes |
 | Resume after a crash | Yes | Yes |
 | Daemon with cron schedules | Yes | Yes, `vf.serve` |
 | Secrets | Yes | Yes |

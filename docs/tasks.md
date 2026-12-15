@@ -98,7 +98,7 @@ and the logs is described in [Security](security.md#1-secrets).
 | --- | --- |
 | `name` | The task's name, the function's name unless set. |
 | `cache` | Reuse a stored result when the cache key matches. |
-| `retries`, `timeout` | Retry on error; fail after a time limit. |
+| `retries`, `retry_delay`, `timeout` | Retry on error, waiting `retry_delay` seconds before the first retry (0.2 unless set) and twice as long after each further failure, and fail after a time limit. |
 | `version` | Replaces the hash of the code in the cache key. |
 | `secrets` | Keys and passwords the task receives; see [Security](security.md). |
 | `depends_on` | Tasks that must finish first without passing their output. |

@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -128,6 +129,24 @@ def test_retries_until_the_task_succeeds(store: Path) -> None:
     report = vf.run(vf.Flow("flaky", [flaky]), store=store)
     assert report.ok
     assert len(attempts) == 3
+
+
+started: list[float] = []
+
+
+@vf.task(retries=1, retry_delay=0.6)
+def rate_limited() -> str:
+    started.append(time.monotonic())
+    if len(started) == 1:
+        raise ConnectionError("429 Too Many Requests")
+    return "ok"
+
+
+def test_a_retry_waits_the_delay_the_task_asks_for(store: Path) -> None:
+    started.clear()
+    report = vf.run(vf.Flow("rate_limited", [rate_limited]), store=store)
+    assert report.ok
+    assert started[1] - started[0] >= 0.6
 
 
 calls: list[int] = []

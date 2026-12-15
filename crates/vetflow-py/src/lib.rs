@@ -43,6 +43,7 @@ struct TaskSpec {
     name: String,
     after: Vec<String>,
     retries: u32,
+    retry_delay: Option<f64>,
     timeout: Option<f64>,
     cache: bool,
     version: String,
@@ -251,6 +252,11 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
     .retries(spec.retries)
     .cache(spec.cache)
     .version(spec.version);
+    if let Some(seconds) = spec.retry_delay {
+        let delay = Duration::try_from_secs_f64(seconds)
+            .map_err(|err| PyValueError::new_err(format!("invalid retry_delay: {err}")))?;
+        task = task.retry_delay(delay);
+    }
     if let Some(seconds) = spec.timeout {
         let timeout = Duration::try_from_secs_f64(seconds)
             .map_err(|err| PyValueError::new_err(format!("invalid timeout: {err}")))?;

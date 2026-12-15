@@ -47,6 +47,7 @@ pub fn install(store: &Path, dry_run: bool) -> Result {
         }
         return Ok(());
     }
+    refuse_to_replace(&file, &contents)?;
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
@@ -98,6 +99,24 @@ pub fn uninstall(dry_run: bool) -> Result {
     }
     println!("removed {}", file.display());
     Ok(())
+}
+
+/// Fails when a different service file is already installed, so that an
+/// install from another environment or store never replaces it silently.
+/// Installing the same file again is fine.
+fn refuse_to_replace(file: &Path, contents: &str) -> Result {
+    match std::fs::read_to_string(file) {
+        Ok(existing) if existing != contents => Err(format!(
+            "{} already exists and starts a different supervisor. Compare them with \
+             vetflow service install --dry-run, and run vetflow service uninstall \
+             first to replace it",
+            file.display()
+        )
+        .into()),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
 }
 
 /// How the service starts this same `vetflow`. From the Python package the
@@ -310,6 +329,20 @@ mod tests {
         );
         assert!(unit.contains("Environment=\"PATH=/usr/bin:/bin\"\n"));
         assert!(unit.contains("Restart=always\n"));
+    }
+
+    #[test]
+    fn an_install_never_replaces_a_different_service_file() {
+        let file = std::env::temp_dir().join(format!("vetflow-unit-{}", std::process::id()));
+        assert!(
+            refuse_to_replace(&file, "new").is_ok(),
+            "nothing installed yet"
+        );
+        std::fs::write(&file, "new").unwrap();
+        assert!(refuse_to_replace(&file, "new").is_ok(), "same file again");
+        let refused = refuse_to_replace(&file, "other").unwrap_err().to_string();
+        std::fs::remove_file(&file).unwrap();
+        assert!(refused.contains("vetflow service uninstall"), "{refused}");
     }
 
     #[test]
