@@ -55,7 +55,7 @@ projects share this one.
 ## Versions
 
 vetflow is at 0.1. Until 1.0, a new minor version can change the API and the
-store format. A new store format means a new file, such as `store-v3.db`, and the old
-one stays untouched, so an upgrade never damages existing runs, but it does
-not carry them over either. The release notes on GitHub say when this
+store format. A new store format means a new file, such as `store-v3.db`, and
+the old one stays untouched, so an upgrade never damages existing runs, but it
+does not carry them over either. The release notes on GitHub say when this
 happens.
