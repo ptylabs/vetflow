@@ -121,7 +121,10 @@ their unfinished runs continue the next time they start. If the supervisor
 alone is killed, its projects keep running and have to be stopped by hand.
 
 `vetflow unregister <project>` stops its process and removes the record, and
-leaves its runs in the store.
+leaves its runs in the store. The process gets SIGTERM first, so a
+`vf.serve` or a Rust daemon can let its tasks finish and free its runs, and it
+is killed only if it is still running 15 seconds later. Registering a project
+again with another command or folder stops the old process the same way.
 
 `vetflow service install` runs the supervisor as a service of the user, a
 systemd user unit on Linux and a launchd agent on macOS, started at login and

@@ -27,5 +27,9 @@ toml.workspace = true
 ulid.workspace = true
 vetflow-core.workspace = true
 
+# Asks projects to stop with SIGTERM before killing them.
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
