@@ -146,6 +146,10 @@ enum Command {
     /// Run a program as a `process` task, with its input as JSON on stdin
     /// and its output as JSON on stdout. vetflow starts it, not a person.
     Shim {
+        /// Send the program's stdout to the log like its stderr, and give
+        /// the task no output.
+        #[arg(long)]
+        log_stdout: bool,
         /// The program and its arguments, after `--`.
         #[arg(last = true, required = true)]
         command: Vec<String>,
@@ -203,8 +207,12 @@ fn run(cli: &Cli) -> Result {
         clap_complete::generate(*shell, &mut Cli::command(), "vetflow", &mut stdout);
         return Ok(());
     }
-    if let Command::Shim { command } = &cli.command {
-        return shim::shim(command);
+    if let Command::Shim {
+        log_stdout,
+        command,
+    } = &cli.command
+    {
+        return shim::shim(command, *log_stdout);
     }
     let path = match &cli.store {
         Some(path) => path.clone(),
