@@ -214,13 +214,14 @@ closure can take a clone of `ctx.cancel` and stop early when
 | --- | --- |
 | `name` | The task's name, the function's name unless set. |
 | `cache` | Reuse a stored result when the cache key matches. |
-| `retries`, `timeout` | Retry on error; fail after a time limit. |
+| `retries`, `retry_delay`, `timeout` | Retry on error, waiting `retry_delay` seconds before the first retry (0.2 unless set) and twice as long after each further failure, and fail after a time limit. |
 | `version` | Replaces the hash of the code in the cache key. |
 | `secrets` | Keys and passwords the task receives, see [Secrets](secrets.md). |
 | `depends_on` | Tasks that must finish first without passing their output. |
 
 In Rust each option is a method of `Task`, as in `.cache(true)`,
-`.retries(3)`, `.timeout(Duration::from_secs(60))`, `.version("2")` and
+`.retries(3)`, `.retry_delay(Duration::from_secs(5))`,
+`.timeout(Duration::from_secs(60))`, `.version("2")` and
 `.secret(name, source)`. Verifiers, budgets and runners other than the
 in-process one are designed but not built, and are described in
 [Design and roadmap](design/README.md).

@@ -23,7 +23,7 @@ timeout reads `timed out after 30s`, and a panic reads `panicked`.
 ## Retries
 
 ```python
-@vf.task(retries=3, timeout=30)
+@vf.task(retries=3, retry_delay=5, timeout=30)
 def fetch(city: str) -> dict:
     return get_json(f"https://api.example.org/weather/{city}")
 ```
@@ -31,14 +31,21 @@ def fetch(city: str) -> dict:
 ```rust
 Task::new("fetch", |ctx| async move { /* ... */ })
     .retries(3)
+    .retry_delay(Duration::from_secs(5))
     .timeout(Duration::from_secs(30))
 ```
 
 `retries` is the number of attempts after the first, so `retries=3` allows
-four attempts in total. Between two attempts the task waits, 200 ms after the
-first failure, then twice as long after each failure that follows, up to
-30 s. During that wait the task is `pending` and the rest of the run carries
-on. Every exception is retried the same way, so there is no way yet to tell
+four attempts in total. Between two attempts the task waits. The first wait
+is `retry_delay`, 200 ms unless set, and each failure after that doubles it,
+up to 256 times the first wait. Here the task waits 5 s, then 10 s, then
+20 s. During that wait the task is `pending` and the rest of the run carries
+on.
+
+The default suits failures that clear up at once, such as a dropped
+connection. A source that answers with a rate limit or restarts for a minute
+needs a longer first wait, or every attempt fails the same way within a
+couple of seconds. Every exception is retried the same way, so there is no way yet to tell
 vetflow that an error is permanent and not worth another attempt.
 
 A `timeout` is in seconds in Python and a `Duration` in Rust, and applies to

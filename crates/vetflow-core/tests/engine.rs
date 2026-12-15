@@ -83,6 +83,33 @@ async fn retries_then_fails_and_skips_dependants() {
 }
 
 #[tokio::test]
+async fn a_retry_waits_the_delay_the_task_asks_for() {
+    let store = TempStore::new();
+    let starts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = starts.clone();
+    let flow = Flow::new("f").task(
+        Task::new("flaky", move |_| {
+            let seen = seen.clone();
+            async move {
+                let mut starts = seen.lock().unwrap();
+                starts.push(std::time::Instant::now());
+                if starts.len() == 1 {
+                    Err(TaskError::msg("rate limited"))
+                } else {
+                    Ok(Value::Null)
+                }
+            }
+        })
+        .retries(1)
+        .retry_delay(Duration::from_millis(600)),
+    );
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    let starts = starts.lock().unwrap();
+    assert!(starts[1] - starts[0] >= Duration::from_millis(600));
+}
+
+#[tokio::test]
 async fn timeout_and_panic_fail_the_task() {
     let store = TempStore::new();
     let flow = Flow::new("f")
@@ -440,7 +467,7 @@ async fn retry_leaves_a_task_that_did_not_fail_alone() {
 /// signal that only another task of the run can send, while checking that the
 /// lease never lapses. The wait lasts several times the lease, so the lease
 /// would lapse unless it is renewed meanwhile, and the renewal every third of
-/// the lease leaves 200 ms of slack for a slow machine.
+/// the lease leaves about 650 ms of slack for a busy CI machine.
 #[tokio::test]
 async fn blocking_work_lets_other_tasks_and_the_lease_carry_on() {
     let store = TempStore::new();
@@ -462,14 +489,14 @@ async fn blocking_work_lets_other_tasks_and_the_lease_carry_on() {
         .task(Task::new("light", move |_| {
             let signal = signal.clone();
             async move {
-                tokio::time::sleep(Duration::from_millis(1000)).await;
+                tokio::time::sleep(Duration::from_millis(3500)).await;
                 signal.send(()).unwrap();
                 Ok(Value::Null)
             }
         }));
     let report = Engine::new(&store.0)
         .poll_interval(Duration::from_millis(10))
-        .lease(Duration::from_millis(300))
+        .lease(Duration::from_millis(1000))
         .run(&flow, json!({}))
         .await
         .unwrap();

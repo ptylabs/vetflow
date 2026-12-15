@@ -705,7 +705,7 @@ impl<'f> Exec<'f> {
             Outcome::Err(message) => {
                 let task = &self.flow.tasks[i].name;
                 if failures < self.flow.tasks[i].retries {
-                    let delay = backoff(failures);
+                    let delay = backoff(self.flow.tasks[i].retry_delay, failures);
                     tracing::warn!(
                         run = %self.run_id,
                         task = %task,
@@ -904,9 +904,10 @@ fn failures_by_task(history: &[HistoryEntry]) -> HashMap<String, u32> {
     failures
 }
 
-/// 200 ms, doubling per failure, capped at 30 s.
-fn backoff(failures: u32) -> Duration {
-    Duration::from_millis(200u64.saturating_mul(1 << failures.min(8))).min(Duration::from_secs(30))
+/// The wait before the next attempt: the first delay, doubled once per
+/// earlier failure, and never more than 256 times the first delay.
+fn backoff(first: Duration, failures: u32) -> Duration {
+    first.saturating_mul(1 << failures.min(8))
 }
 
 #[cfg(test)]

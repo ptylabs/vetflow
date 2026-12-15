@@ -44,6 +44,7 @@ class Task:
         name: str | None = None,
         cache: bool = False,
         retries: int = 0,
+        retry_delay: float | None = None,
         timeout: float | None = None,
         version: str | None = None,
         depends_on: Iterable[Task | str] = (),
@@ -57,6 +58,7 @@ class Task:
         self.name = name or fn.__name__
         self.cache = cache
         self.retries = retries
+        self.retry_delay = retry_delay
         self.timeout = timeout
         self.version = version or _code_hash(fn)
         self.depends_on = [d.name if isinstance(d, Task) else d for d in depends_on]
@@ -82,6 +84,7 @@ def task(
     name: str | None = None,
     cache: bool = False,
     retries: int = 0,
+    retry_delay: float | None = None,
     timeout: float | None = None,
     version: str | None = None,
     depends_on: Iterable[Task | str] = (),
@@ -91,10 +94,12 @@ def task(
 
     ``cache`` reuses a stored output when the code, the inputs and the run
     parameters are the same. ``retries`` gives extra attempts after an
-    error or a timeout, with ``timeout`` in seconds. ``version`` replaces the
-    hash of the function's source in the cache key. ``depends_on`` adds tasks
-    that must finish first without passing their output. ``secrets`` maps
-    parameter names to sources from ``vf.secret``.
+    error or a timeout, with ``timeout`` in seconds. ``retry_delay`` is the
+    wait in seconds before the first retry, 0.2 unless set, and it doubles
+    after each failure. ``version`` replaces the hash of the function's
+    source in the cache key. ``depends_on`` adds tasks that must finish
+    first without passing their output. ``secrets`` maps parameter names to
+    sources from ``vf.secret``.
     """
 
     def wrap(fn: Callable[..., Any]) -> Task:
@@ -103,6 +108,7 @@ def task(
             name=name,
             cache=cache,
             retries=retries,
+            retry_delay=retry_delay,
             timeout=timeout,
             version=version,
             depends_on=depends_on,
@@ -298,6 +304,7 @@ class _Spec:
         self.task = task
         self.name = task.name
         self.retries = task.retries
+        self.retry_delay = task.retry_delay
         self.timeout = task.timeout
         self.cache = task.cache
         self.version = task.version
