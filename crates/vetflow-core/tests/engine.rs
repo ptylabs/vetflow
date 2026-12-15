@@ -266,6 +266,48 @@ async fn resume_continues_an_interrupted_run_without_repeating_done_tasks() {
     ));
 }
 
+#[tokio::test]
+async fn resume_keeps_the_retries_a_task_has_left() {
+    let store = TempStore::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    // Fails on every call, except that the third one hangs when `hang` is set,
+    // which stands for the process dying during that attempt.
+    let build = |hang: bool| {
+        let calls = calls.clone();
+        Flow::new("f").task(
+            Task::new("flaky", move |_| {
+                let calls = calls.clone();
+                async move {
+                    let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    if hang && call == 3 {
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                    }
+                    Err(TaskError::msg("upstream is down"))
+                }
+            })
+            .retries(2),
+        )
+    };
+
+    let e = engine(&store);
+    let crashed =
+        tokio::time::timeout(Duration::from_secs(2), e.run(&build(true), json!({}))).await;
+    assert!(
+        crashed.is_err(),
+        "the third attempt should still be running"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+    let run = latest_run(&Store::open(&store.0).unwrap());
+    let report = e.resume(&build(false), &run).await.unwrap();
+    assert_eq!(report.state, RunState::Failed);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        4,
+        "two retries were used before the crash, so only the interrupted attempt runs again"
+    );
+}
+
 /// Most recent run id in a store (ULIDs sort by creation time).
 fn latest_run(store: &Store) -> String {
     store.runs(1, None, None).unwrap().remove(0).id

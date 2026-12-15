@@ -9,6 +9,11 @@
 //! Only one supervisor works on a store. A second one waits until the lease
 //! of the first lapses, so a restarted service takes over within seconds.
 //!
+//! A project it stops, because it was unregistered or registered again, gets
+//! SIGTERM first and is killed only if it is still running 15 seconds later,
+//! so a `vf.serve` or a Rust daemon can let its tasks finish and free its
+//! runs at once.
+//!
 //! The supervisor does not forward signals. Under systemd or launchd, and
 //! with Ctrl-C in a terminal, stopping it reaches the whole process group, so
 //! the projects stop with it and leave their runs to be resumed.
@@ -34,6 +39,9 @@ const LEASE: Duration = Duration::from_secs(10);
 const HEALTHY: Duration = Duration::from_secs(60);
 /// The longest pause before starting a failing process again.
 const MAX_PAUSE: Duration = Duration::from_secs(60);
+/// How long a process asked to stop may take before it is killed. It is
+/// longer than the 10 seconds a vetflow daemon gives its tasks to finish.
+const STOP_GRACE: Duration = Duration::from_secs(15);
 
 /// A registered project and what the supervisor does with it.
 struct Supervised {
@@ -49,6 +57,14 @@ enum State {
     Waiting { until: Instant },
 }
 
+/// A process that was asked to stop and is killed if it still runs at
+/// `deadline`.
+struct Stopping {
+    name: String,
+    child: Child,
+    deadline: Instant,
+}
+
 /// Runs until the process is stopped or another supervisor takes the store.
 pub fn supervise(store_path: &Path) -> Result {
     let store = Store::open(store_path)?;
@@ -60,9 +76,10 @@ pub fn supervise(store_path: &Path) -> Result {
     eprintln!("supervising projects in {}", store_path.display());
 
     let mut supervised: BTreeMap<String, Supervised> = BTreeMap::new();
+    let mut stopping: Vec<Stopping> = Vec::new();
     loop {
         if !store.claim_supervisor(&owner, LEASE)? {
-            stop_all(&store, &mut supervised)?;
+            stop_all(&store, supervised, stopping)?;
             return Err("another supervisor took over this store".into());
         }
         let registered: BTreeMap<String, RegisteredProject> = store
@@ -78,12 +95,15 @@ pub fn supervise(store_path: &Path) -> Result {
             .map(|(name, _)| name.clone())
             .collect();
         for name in stale {
-            if let Some(mut gone) = supervised.remove(&name) {
-                stop(&mut gone);
+            if let Some(gone) = supervised.remove(&name) {
+                if let State::Running { child, .. } = gone.state {
+                    stopping.push(ask_to_stop(&name, child));
+                }
                 store.clear_project_process(&name)?;
-                eprintln!("{name}: stopped, its registration changed");
+                eprintln!("{name}: stopping, its registration changed");
             }
         }
+        stopping.retain_mut(|s| !has_stopped(s));
 
         for (name, project) in registered {
             let entry = supervised
@@ -173,18 +193,66 @@ fn pause_after(failures: u32) -> Duration {
     Duration::from_secs(seconds).min(MAX_PAUSE)
 }
 
-fn stop(s: &mut Supervised) {
-    if let State::Running { child, .. } = &mut s.state {
-        // Killing a process that already exited fails, and that is fine.
-        let _ = child.kill();
-        let _ = child.wait();
+/// Sends SIGTERM to the process and gives it `STOP_GRACE` to exit.
+fn ask_to_stop(name: &str, mut child: Child) -> Stopping {
+    terminate(&mut child);
+    Stopping {
+        name: name.to_string(),
+        child,
+        deadline: Instant::now() + STOP_GRACE,
     }
 }
 
-fn stop_all(store: &Store, supervised: &mut BTreeMap<String, Supervised>) -> Result {
-    for (name, s) in supervised.iter_mut() {
-        stop(s);
-        store.clear_project_process(name)?;
+/// Whether the process is gone, killing it first when its grace is over.
+fn has_stopped(s: &mut Stopping) -> bool {
+    match s.child.try_wait() {
+        Ok(None) if Instant::now() < s.deadline => false,
+        Ok(None) => {
+            eprintln!(
+                "{}: still running {}s after SIGTERM, killing it",
+                s.name,
+                STOP_GRACE.as_secs()
+            );
+            // Killing a process that exited meanwhile fails, and that is fine.
+            let _ = s.child.kill();
+            let _ = s.child.wait();
+            true
+        }
+        Ok(Some(_)) | Err(_) => true,
+    }
+}
+
+#[cfg(unix)]
+fn terminate(child: &mut Child) {
+    use rustix::process::{Pid, Signal, kill_process};
+    // The process is not reaped until `wait`, so its pid cannot belong to
+    // another process yet. If it already exited the signal fails harmlessly.
+    if let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
+        let _ = kill_process(pid, Signal::TERM);
+    }
+}
+
+/// Windows has no SIGTERM, so the process is killed straight away.
+#[cfg(not(unix))]
+fn terminate(child: &mut Child) {
+    let _ = child.kill();
+}
+
+/// Stops every process before the supervisor gives up the store.
+fn stop_all(
+    store: &Store,
+    supervised: BTreeMap<String, Supervised>,
+    mut stopping: Vec<Stopping>,
+) -> Result {
+    for (name, s) in supervised {
+        if let State::Running { child, .. } = s.state {
+            stopping.push(ask_to_stop(&name, child));
+        }
+        store.clear_project_process(&name)?;
+    }
+    while !stopping.is_empty() {
+        stopping.retain_mut(|s| !has_stopped(s));
+        sleep(Duration::from_millis(100));
     }
     Ok(())
 }

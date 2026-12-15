@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::Shutdown;
-use crate::store::now_ms;
+use crate::store::{Fired, Occurrence, now_ms};
 use crate::{Engine, Error, Flow, RunReport, Schedule, Store};
 
 /// Runs registered flows on their schedules.
@@ -32,6 +32,7 @@ pub struct Daemon {
     flows: Vec<(Arc<Flow>, Vec<Schedule>)>,
     tick: Duration,
     grace: Duration,
+    max_runs: Option<usize>,
 }
 
 impl Daemon {
@@ -41,6 +42,7 @@ impl Daemon {
             flows: Vec::new(),
             tick: Duration::from_secs(1),
             grace: Duration::from_secs(10),
+            max_runs: None,
         }
     }
 
@@ -66,11 +68,20 @@ impl Daemon {
         self
     }
 
+    /// How many runs this daemon executes at the same time, all flows
+    /// together. Other free runs wait until one of them stops. There is no
+    /// limit by default.
+    pub fn max_runs(mut self, max_runs: usize) -> Self {
+        self.max_runs = Some(max_runs);
+        self
+    }
+
     /// Works until `shutdown` is cancelled, then waits for its runs to stop
     /// and leaves the unfinished ones free for the next process.
     ///
     /// A schedule that came due while no daemon was running starts one run
-    /// as soon as the daemon starts, however many times it was missed.
+    /// as soon as the daemon starts, however many times it was missed, unless
+    /// its [`Overlap`](crate::Overlap) says otherwise.
     pub async fn run(self, shutdown: CancellationToken) -> Result<(), Error> {
         let mut store = Store::open(&self.engine.store_path)?;
         let mut flows = BTreeMap::new();
@@ -119,6 +130,9 @@ impl Daemon {
         while !shutdown.is_cancelled() {
             self.fire_due(&mut store)?;
             for (project, run_id, flow) in free_runs(&store, &projects)? {
+                if self.max_runs.is_some_and(|max| mine.len() >= max) {
+                    break;
+                }
                 if mine.contains(&run_id) || broken.contains(&run_id) {
                     continue;
                 }
@@ -151,7 +165,8 @@ impl Daemon {
         Ok(())
     }
 
-    /// Starts one run for every schedule that is due.
+    /// Fires every schedule that is due. Each one starts a run, or skips or
+    /// holds back its occurrence when the flow still has an unfinished run.
     fn fire_due(&self, store: &mut Store) -> Result<(), Error> {
         let now = Timestamp::now();
         for (flow, schedules) in &self.flows {
@@ -164,23 +179,35 @@ impl Daemon {
                     continue;
                 }
                 let next = schedule.next_after(now).map(|t| t.as_millisecond());
-                let fired = store.fire_trigger(
-                    &flow.project,
-                    &flow.name,
-                    &name,
+                let fired = store.fire_trigger(&Occurrence {
+                    project: &flow.project,
+                    flow: &flow.name,
+                    name: &name,
                     due,
                     next,
-                    schedule.run_params(),
-                )?;
-                if let Some(run_id) = fired {
-                    tracing::info!(run = %run_id, flow = %flow.name, schedule = schedule.name(), "schedule fired");
+                    params: schedule.run_params(),
+                    overlap: schedule.overlap(),
+                })?;
+                match fired {
+                    Fired::Started(run_id) => {
+                        tracing::info!(run = %run_id, flow = %flow.name, schedule = schedule.name(), "schedule fired");
+                    }
+                    Fired::Skipped => {
+                        tracing::info!(flow = %flow.name, schedule = schedule.name(), "schedule skipped, the flow has an unfinished run");
+                    }
+                    Fired::Waiting => {
+                        tracing::debug!(flow = %flow.name, schedule = schedule.name(), "schedule waits for the unfinished run");
+                    }
+                    Fired::Taken => {}
                 }
             }
         }
         Ok(())
     }
 
-    /// Until the next due schedule, at most one tick.
+    /// Until the next due schedule, at most one tick. A schedule still due
+    /// at this point waits for an unfinished run, so it is checked again on
+    /// the next tick instead of at once.
     fn wait(&self, store: &Store) -> Result<Duration, Error> {
         let mut wait = self.tick;
         for (flow, schedules) in &self.flows {
@@ -188,8 +215,10 @@ impl Daemon {
                 if let Some(due) =
                     store.trigger_due(&flow.project, &flow.name, &trigger_name(schedule))?
                 {
-                    let ms = u64::try_from(due.saturating_sub(now_ms())).unwrap_or(0);
-                    wait = wait.min(Duration::from_millis(ms));
+                    let ms = due.saturating_sub(now_ms());
+                    if ms > 0 {
+                        wait = wait.min(Duration::from_millis(ms.unsigned_abs()));
+                    }
                 }
             }
         }

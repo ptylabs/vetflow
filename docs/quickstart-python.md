@@ -117,6 +117,43 @@ Only `report` ran again. The same happens if the process dies or you press
 Ctrl-C halfway through a run. `vf.resume` with its id carries on from the last
 state that was stored.
 
+## Keep it running
+
+To fetch the weather every six hours, give the flow a schedule and hand it to
+`vf.serve` instead of calling `vf.run`.
+
+```python
+flow.schedule("10 */6 * * *", tz="Europe/Madrid", params={"city": "Madrid"})
+
+if __name__ == "__main__":
+    vf.serve([flow])
+```
+
+`vf.serve` blocks. It starts a run whenever a schedule comes due, and it also
+finishes any run of these flows that was left halfway, for example by a
+process that was killed. Ctrl-C or SIGTERM stops it cleanly, giving running
+tasks up to ten seconds to end. It prints what it does to stderr, such as each
+schedule that fires and each run it continues. To have it started at boot and restarted if it
+dies, register it once with `vetflow register -- python flow.py` and see
+[CLI](cli.md) for `vetflow service install`.
+
+## Secrets
+
+A task that needs an API key declares where the key comes from, and receives
+it in the parameter of the same name.
+
+```python
+@vf.task(secrets={"api_key": vf.secret.file("~/.config/weather/api_key")})
+def fetch(city: str, api_key: vf.Secret) -> list[float]:
+    return call_the_api(city, key=api_key.expose())
+```
+
+`vf.secret.env("WEATHER_KEY")` reads it from an environment variable instead.
+The value is read again for every attempt, it prints as `[redacted]`, and it is
+removed from the task's outputs and errors before they are stored, so it never
+ends up in the store. The source and an optional `version` are part of the
+cache key, the value is not.
+
 ## What next
 
 - [Tasks](tasks.md) has every option of `@vf.task`, how type hints are used

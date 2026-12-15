@@ -9,6 +9,7 @@ mod projects;
 mod service;
 mod supervise;
 mod view;
+mod watch;
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -48,6 +49,12 @@ enum Command {
     Show {
         /// Run id or a unique prefix of it.
         run: String,
+    },
+    /// Follow a run live until it ends. Without a run, the newest one. It
+    /// exits with an error when the run fails or is cancelled.
+    Watch {
+        /// Run id or a unique prefix of it.
+        run: Option<String>,
     },
     /// One task: its full history, attempts and output.
     Task {
@@ -199,6 +206,7 @@ fn run(cli: &Cli) -> Result {
             )
         }
         Command::Show { run } => show(&store, run, cli.json),
+        Command::Watch { run } => watch::watch(&store, run.as_deref(), cli.json),
         Command::Task { target } => task(&store, target, cli.json),
         Command::Pause { run, hard } => {
             let action = if *hard {

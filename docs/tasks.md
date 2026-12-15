@@ -39,7 +39,10 @@ returns plain JSON values.
 
 A missing run parameter or an unknown dependency is an error before the run
 starts. An exception inside a task fails that attempt with its type and
-message, for example `ValueError: bad row 7`, and retries apply. `vf.run`
+message, for example `ValueError: bad row 7`, and retries apply. Every failed
+attempt is logged with its error, as a warning when the task will try again
+and as an error when it has no retries left, so a run that ends well still
+shows what went wrong on the way. `vf.run`
 returns a report with the run id, the state of the run and of every task, and
 the outputs. `vf.resume(flow, run_id)` continues a run that stopped halfway,
 and Ctrl-C stops waiting and leaves the run ready to resume.
@@ -83,8 +86,10 @@ closure can take a clone of `ctx.cancel` and stop early when
 `is_cancelled()` turns true.
 
 A task that needs a key or a password declares it with `.secret(name,
-source)` and reads it with `ctx.secret(name)`. How secrets are kept out of
-the store and the logs is described in [Security](security.md#1-secrets).
+source)` and reads it with `ctx.secret(name)`. In Python it is
+`@vf.task(secrets={"api_key": vf.secret.env("API_KEY")})`, and the task gets a
+`vf.Secret` in its `api_key` parameter. How secrets are kept out of the store
+and the logs is described in [Security](security.md#1-secrets).
 
 ## Options
 

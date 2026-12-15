@@ -60,6 +60,7 @@ earlier formats left in the folder, whose runs only the older vetflow reads.
 ```sh
 vetflow runs [--project P] [--flow F] [--state S]  # list runs
 vetflow show <run>                          # tasks of a run with states and times
+vetflow watch [<run>]                       # follow a run live until it ends
 vetflow task <run>/<task>                   # one task: history, attempts, checks, cost
 vetflow logs <run>/<task> [--attempt N] [--follow]
 vetflow timeline <run>                      # Gantt of the run in the terminal
@@ -86,6 +87,25 @@ vetflow identity init                       # create the user key in the OS keyr
 vetflow peer add <name> <public key>        # trust another daemon
 vetflow peer list | remove <name>
 ```
+
+## Following a run live
+
+`vetflow watch` follows a run until it ends, the newest one when no run is
+given. In a terminal it keeps one line per task and redraws them as the run
+goes on, with a spinner on the tasks that are running and a mark on those
+that finished.
+
+```text
+⠼ 01M9V4E4RPZB  weather  report  running  2.1s
+  ✔ fetch    done     1.5s
+  ⠸ average  running  0.6s  attempt 2
+  · report   pending
+```
+
+When the output is not a terminal, for example in a pipe or a CI log, it
+prints one line per change of state instead, and with `--json` one history
+entry per line. It exits with an error when the run fails or is cancelled, so
+a script can wait for a run with it.
 
 ## Projects on one machine
 
@@ -121,7 +141,10 @@ their unfinished runs continue the next time they start. If the supervisor
 alone is killed, its projects keep running and have to be stopped by hand.
 
 `vetflow unregister <project>` stops its process and removes the record, and
-leaves its runs in the store.
+leaves its runs in the store. The process gets SIGTERM first, so a
+`vf.serve` or a Rust daemon can let its tasks finish and free its runs, and it
+is killed only if it is still running 15 seconds later. Registering a project
+again with another command or folder stops the old process the same way.
 
 `vetflow service install` runs the supervisor as a service of the user, a
 systemd user unit on Linux and a launchd agent on macOS, started at login and
@@ -146,7 +169,7 @@ removes it, and registered projects stay.
 | `cancel <task>` | The running attempt is stopped; the task becomes `cancelled`, and tasks that need it become `skipped`. |
 | `cancel --downstream` | The task and every task that depends on it become `cancelled`. |
 | `cancel <run>` | Every unfinished task becomes `cancelled`. |
-| `retry` | A `failed` or `cancelled` task, and its `skipped` dependants, return to `pending` in the same run. Attempts continue from the last number. A finished run reopens as `running`, and the daemon (or `Engine::resume`) continues it. |
+| `retry` | A `failed` or `cancelled` task, and its `skipped` dependants, return to `pending` in the same run, with all their retries again. Attempts continue from the last number. A finished run reopens as `running`, and the daemon (or `Engine::resume`) continues it. |
 
 Stopping a task: `process` runners get SIGTERM and, after a grace period,
 SIGKILL. `inline` tasks are cancelled cooperatively at their next `await` or

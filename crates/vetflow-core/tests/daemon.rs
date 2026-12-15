@@ -9,7 +9,8 @@ mod common;
 
 use common::TempStore;
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Error, Flow, RunState, Schedule, Store, Task, TaskState,
+    CancellationToken, Daemon, Engine, Error, Flow, Overlap, RunState, Schedule, Store, Task,
+    TaskState,
 };
 
 fn engine(store: &TempStore) -> Engine {
@@ -22,10 +23,10 @@ fn daemon(store: &TempStore) -> Daemon {
     Daemon::new(engine(store)).tick(Duration::from_millis(20))
 }
 
-/// Polls the store until `done` holds, failing after five seconds.
+/// Polls the store until `done` holds, failing after ten seconds.
 async fn wait_for(store: &TempStore, what: &str, done: impl Fn(&Store) -> bool) {
     let s = Store::open(&store.0).unwrap();
-    for _ in 0..500 {
+    for _ in 0..1_000 {
         if done(&s) {
             return;
         }
@@ -190,4 +191,52 @@ async fn rejects_a_flow_registered_twice() {
         .run(CancellationToken::new())
         .await;
     assert!(matches!(result, Err(Error::InvalidFlow(m)) if m.contains("twice")));
+}
+
+/// Runs a flow every second whose only task takes longer than that, until
+/// two runs have succeeded, and returns how many of its runs were executing
+/// at the same time at most.
+async fn most_runs_at_once(schedule: Schedule, max_runs: Option<usize>) -> usize {
+    let store = TempStore::new();
+    let executing = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let (now, peak) = (Arc::clone(&executing), Arc::clone(&most));
+    let flow = Flow::new("slow").task(Task::new("work", move |_| {
+        let (now, peak) = (Arc::clone(&now), Arc::clone(&peak));
+        async move {
+            let at_once = now.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(at_once, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+            now.fetch_sub(1, Ordering::SeqCst);
+            Ok(Value::Null)
+        }
+    }));
+    let mut daemon = daemon(&store).flow(flow, [schedule]);
+    if let Some(max) = max_runs {
+        daemon = daemon.max_runs(max);
+    }
+    let shutdown = CancellationToken::new();
+    let task = tokio::spawn(daemon.run(shutdown.clone()));
+    wait_for(&store, "two finished runs", |s| finished_runs(s).len() >= 2).await;
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
+    most.load(Ordering::SeqCst)
+}
+
+fn every_second() -> Schedule {
+    Schedule::cron("* * * * * *", "UTC").unwrap()
+}
+
+#[tokio::test]
+async fn a_schedule_does_not_overlap_its_unfinished_run_by_default() {
+    assert_eq!(most_runs_at_once(every_second(), None).await, 1);
+    let waiting = every_second().on_overlap(Overlap::Wait);
+    assert_eq!(most_runs_at_once(waiting, None).await, 1);
+}
+
+#[tokio::test]
+async fn overlapping_runs_are_allowed_up_to_the_daemon_limit() {
+    let allowed = || every_second().on_overlap(Overlap::Allow);
+    assert!(most_runs_at_once(allowed(), None).await >= 2);
+    assert_eq!(most_runs_at_once(allowed(), Some(1)).await, 1);
 }
