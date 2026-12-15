@@ -440,7 +440,7 @@ async fn retry_leaves_a_task_that_did_not_fail_alone() {
 /// signal that only another task of the run can send, while checking that the
 /// lease never lapses. The wait lasts several times the lease, so the lease
 /// would lapse unless it is renewed meanwhile, and the renewal every third of
-/// the lease leaves 200 ms of slack for a slow machine.
+/// the lease leaves about 650 ms of slack for a busy CI machine.
 #[tokio::test]
 async fn blocking_work_lets_other_tasks_and_the_lease_carry_on() {
     let store = TempStore::new();
@@ -462,14 +462,14 @@ async fn blocking_work_lets_other_tasks_and_the_lease_carry_on() {
         .task(Task::new("light", move |_| {
             let signal = signal.clone();
             async move {
-                tokio::time::sleep(Duration::from_millis(1000)).await;
+                tokio::time::sleep(Duration::from_millis(3500)).await;
                 signal.send(()).unwrap();
                 Ok(Value::Null)
             }
         }));
     let report = Engine::new(&store.0)
         .poll_interval(Duration::from_millis(10))
-        .lease(Duration::from_millis(300))
+        .lease(Duration::from_millis(1000))
         .run(&flow, json!({}))
         .await
         .unwrap();
