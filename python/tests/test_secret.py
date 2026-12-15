@@ -15,6 +15,7 @@ VALUE = "sk-live-4f9a2c"
 def call_api(api_key: vf.Secret, city: str) -> str:
     assert repr(api_key) == "Secret([redacted])"
     assert str(api_key) == "[redacted]"
+    vf.log(f"calling with {api_key.expose()}")
     return f"{city} with {api_key.expose()}"
 
 
@@ -46,6 +47,7 @@ def test_the_value_never_reaches_the_store(
     run = report.run_id
     commands = [["runs"], ["show", run]]
     commands += [["task", f"{run}/{task}"] for task in report.tasks]
+    commands += [["logs", f"{run}/{task}"] for task in report.tasks]
     for command in commands:
         for output in ([], ["--json"]):
             shown = subprocess.run(
