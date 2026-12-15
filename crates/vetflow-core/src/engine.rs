@@ -703,7 +703,7 @@ impl<'f> Exec<'f> {
             }
             Outcome::Err(message) => {
                 if failures < self.flow.tasks[i].retries {
-                    let delay = backoff(failures);
+                    let delay = backoff(self.flow.tasks[i].retry_delay, failures);
                     self.slots[i] = Slot::Pending {
                         next_attempt: attempt + 1,
                         failures: failures + 1,
@@ -858,7 +858,8 @@ fn resolve_secrets(task: &Task) -> Result<BTreeMap<String, Arc<Secret>>, String>
     Ok(secrets)
 }
 
-/// 200 ms, doubling per failure, capped at 30 s.
-fn backoff(failures: u32) -> Duration {
-    Duration::from_millis(200u64.saturating_mul(1 << failures.min(8))).min(Duration::from_secs(30))
+/// The wait before the next attempt: the first delay, doubled once per
+/// earlier failure, and never more than 256 times the first delay.
+fn backoff(first: Duration, failures: u32) -> Duration {
+    first.saturating_mul(1 << failures.min(8))
 }
