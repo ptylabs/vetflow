@@ -1,0 +1,19 @@
+# Every minute, count the files in this folder and report the number.
+# Run it with `vetflow serve examples/manifests`.
+name = "files"
+
+[[schedule]]
+cron = "* * * * *"
+
+[[task]]
+name = "count"
+cmd = ["sh", "-c", "ls | wc -l"]
+# The number it prints is JSON, so it becomes the task's output.
+output = "json"
+
+[[task]]
+name = "report"
+after = ["count"]
+# Its input arrives as JSON on stdin, and what it prints goes to the log,
+# here the count it received, as `"count":5`.
+cmd = ["grep", "-o", '"count":[0-9]*']
