@@ -29,6 +29,12 @@ or false, a judge asks a language model a yes or no question about the output,
 and an approval waits for a person. They run in order, and the first rejection
 stops the rest.
 
+What a verifier is, how its verdict and feedback are stored and what each
+policy does belong to the engine, in Rust. The judges that call a model
+provider are written in Python on top of it, since that is where the
+providers' own libraries are. From Rust, a judge is a verifier like any other,
+written with whatever HTTP client the program already uses.
+
 ## Failure policies
 
 - `vf.retry(n)` runs the task again unchanged.

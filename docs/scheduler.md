@@ -113,27 +113,32 @@ next run at the following occurrence after the flow is free. A run counts as
 unfinished whether it is executing, paused or left by a crash, and wherever it
 was started from.
 
-In Rust a schedule can choose otherwise.
+A schedule can choose otherwise.
+
+```python
+flow.schedule("* * * * *", on_overlap="wait")
+```
 
 ```rust
 let every_minute = Schedule::cron("* * * * *", "UTC")?.on_overlap(Overlap::Wait)
 ```
 
-| `Overlap` | When the flow still has an unfinished run |
-| --- | --- |
-| `Skip` (default) | The occurrence is dropped, and the next one is tried |
-| `Wait` | One run starts as soon as the flow is free |
-| `Allow` | A run starts anyway, and the runs overlap |
+| Python | Rust | When the flow still has an unfinished run |
+| --- | --- | --- |
+| `"skip"` (default) | `Overlap::Skip` | The occurrence is dropped, and the next one is tried |
+| `"wait"` | `Overlap::Wait` | One run starts as soon as the flow is free |
+| `"allow"` | `Overlap::Allow` | A run starts anyway, and the runs overlap |
 
-From Python every schedule skips for now. Skipped occurrences only appear in
-the daemon's log, not in the history of any run.
+Skipped occurrences only appear in the daemon's log, not in the history of
+any run.
 
 ## How many runs at once
 
-`Daemon::max_runs(n)` limits how many runs one daemon executes at the same
-time, all flows together. Other runs that are due or free wait their turn.
-There is no limit by default, and each run still limits its own tasks with
-the flow's `max_parallel`. From Python it is not available yet.
+`vf.serve(flows, max_runs=n)` in Python and `Daemon::max_runs(n)` in Rust
+limit how many runs one daemon executes at the same time, all flows together.
+Other runs that are due or free wait their turn, and while they wait they
+already show as running in `vetflow runs`. There is no limit by default, and
+each run still limits its own tasks with the flow's `max_parallel`.
 
 ## Stopping
 

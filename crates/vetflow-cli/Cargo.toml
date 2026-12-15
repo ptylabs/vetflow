@@ -20,6 +20,7 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
+clap_complete.workspace = true
 console.workspace = true
 indicatif.workspace = true
 jiff.workspace = true

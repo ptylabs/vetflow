@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Flow, RunState, Store, Task, TaskError, TaskState,
+    CancellationToken, Daemon, Engine, Flow, RunFilter, RunState, Store, Task, TaskError, TaskState,
 };
 
 struct TempStore(PathBuf);
@@ -164,7 +164,7 @@ async fn wait_for(path: &Path, what: &str, check: impl Fn(&Store, &str) -> bool)
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(store) = Store::open(path)
-            && let Some(run) = store.runs(1, None, None).unwrap().pop()
+            && let Some(run) = store.runs(1, RunFilter::default()).unwrap().pop()
             && check(&store, &run.id)
         {
             return run.id;
@@ -593,4 +593,77 @@ fn the_service_dry_run_shows_a_unit_for_this_store() {
     )));
     assert!(stdout.ends_with("systemctl --user enable --now vetflow.service\n"));
     assert!(!config.exists(), "a dry run writes nothing");
+}
+
+#[test]
+fn completions_need_no_store() {
+    let missing = std::env::temp_dir().join(format!("vetflow-none-{}.db", std::process::id()));
+    for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
+        let (ok, stdout, stderr) = vetflow(&missing, &["completions", shell]);
+        assert!(ok, "{shell}: {stderr}");
+        assert!(stdout.contains("retry"), "{shell} lists the subcommands");
+    }
+    assert!(!missing.exists(), "printing completions created a store");
+}
+
+#[tokio::test]
+async fn runs_filter_by_state_and_age() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-filters-{}.db", std::process::id())),
+    );
+    let engine = Engine::new(&store.0);
+    let good = Flow::new("good").task(Task::new("t", |_| async { Ok(json!(1)) }));
+    let bad = Flow::new("bad").task(Task::new("t", |_| async {
+        Err::<Value, _>(TaskError::msg("no"))
+    }));
+    engine.run(&good, json!({})).await.unwrap();
+    let failed = engine.run(&bad, json!({})).await.unwrap().run_id;
+
+    let ids = |args: &[&str]| -> Vec<String> {
+        let runs = json_of(&store.0, &[&["runs"], args].concat());
+        runs.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().into())
+            .collect()
+    };
+    assert_eq!(ids(&[]).len(), 2);
+    assert_eq!(ids(&["--state", "failed"]), std::slice::from_ref(&failed));
+    assert_eq!(ids(&["--since", "1h"]).len(), 2);
+    assert_eq!(ids(&["--state", "failed", "--since", "2d"]), [failed]);
+    assert!(ids(&["--state", "failed", "--flow", "good"]).is_empty());
+
+    let (ok, _, stderr) = vetflow(&store.0, &["runs", "--state", "broken"]);
+    assert!(!ok && stderr.contains("unknown state `broken`"), "{stderr}");
+    let (ok, _, stderr) = vetflow(&store.0, &["runs", "--since", "2days"]);
+    assert!(!ok && stderr.contains("is not an age"), "{stderr}");
+}
+
+#[tokio::test]
+async fn prune_deletes_old_runs_and_dry_run_only_counts() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-prune-{}.db", std::process::id())),
+    );
+    let engine = Engine::new(&store.0);
+    let flow = Flow::new("f").task(Task::new("t", |_| async { Ok(json!(1)) }));
+    engine.run(&flow, json!({})).await.unwrap();
+    engine.run(&flow, json!({})).await.unwrap();
+    let count = || json_of(&store.0, &["runs"]).as_array().unwrap().len();
+
+    let would = json_of(&store.0, &["prune", "--older-than", "0s", "--dry-run"]);
+    assert_eq!(would, json!({ "runs": 2, "outputs": 1, "dry_run": true }));
+    assert_eq!(count(), 2);
+
+    let (ok, stdout, stderr) = vetflow(&store.0, &["prune", "--older-than", "1d"]);
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout.trim(), "deleted 0 runs and 0 stored outputs");
+    assert_eq!(count(), 2);
+
+    let (ok, stdout, stderr) = vetflow(&store.0, &["prune", "--older-than", "0s"]);
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout.trim(), "deleted 2 runs and 1 stored output");
+    assert_eq!(count(), 0);
+
+    let (ok, _, stderr) = vetflow(&store.0, &["prune"]);
+    assert!(!ok && stderr.contains("--older-than"), "{stderr}");
 }

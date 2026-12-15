@@ -81,3 +81,14 @@ jobs:
           uv run python examples/sales_etl.py 2026-12-01 "$RUNNER_TEMP/sales"
           uv run python examples/sales_etl.py 2026-12-01 "$RUNNER_TEMP/sales"
           uv run python -c "import sqlite3, sys; rows = sqlite3.connect(sys.argv[1]).execute('SELECT count(*) FROM sales_daily').fetchone()[0]; assert rows == 3, rows" "$RUNNER_TEMP/sales/sales.db"
+      - name: The weather example takes its second run from the cache
+        env:
+          # Saved API responses, so CI never depends on the network.
+          WEATHER_SAVED: examples/weather
+        run: |
+          first=$(uv run python examples/weather.py 2026-12-14 "$RUNNER_TEMP/weather")
+          second=$(uv run python examples/weather.py 2026-12-14 "$RUNNER_TEMP/weather")
+          echo "$first" && echo "$second"
+          grep -q "downloading Madrid" <<< "$first"
+          if grep -q downloading <<< "$second"; then exit 1; fi
+          grep -q "| 2026-12-14 |" "$RUNNER_TEMP/weather/weather-2026-12-14.md"
