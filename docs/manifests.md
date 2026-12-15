@@ -1,0 +1,106 @@
+# Flows of commands
+
+Some flows are only a few commands in a row, such as a nightly backup or a
+report that a script builds. They do not need a Python or Rust program of
+their own. A TOML manifest describes them, and `vetflow serve` runs every
+manifest of a folder on its schedule, with the same store, retries, history,
+logs and resume as any other flow.
+
+```toml
+# flows/backup.toml
+project = "server"
+
+[[schedule]]
+cron = "0 3 * * *"
+tz = "Europe/Madrid"
+
+[[task]]
+name = "dump"
+cmd = ["pg_dump", "--file", "db.sql", "app"]
+retries = 2
+retry_delay = "1m"
+timeout = "30m"
+
+[[task]]
+name = "upload"
+cmd = ["./upload.sh", "db.sql"]
+after = ["dump"]
+env = { PATH = "/usr/local/bin:/usr/bin:/bin" }
+```
+
+```sh
+vetflow serve flows/
+```
+
+It keeps running until Ctrl-C or SIGTERM. To have it started at boot and
+restarted when it stops, register it with [the supervisor](supervisor.md),
+from the folder of the project.
+
+```sh
+vetflow register --name server -- vetflow serve flows/
+```
+
+## The manifest
+
+Each `*.toml` file in the folder is one flow. Its name is the file name
+without `.toml` unless `name` says otherwise, and its project is the one of
+the served folder, read from `pyproject.toml` or `Cargo.toml` there or else
+the folder's name, unless `project` says otherwise. `max_parallel` limits the
+tasks that run at once, four by default.
+
+A `[[schedule]]` has a `cron` expression with five fields, or six when the
+first is seconds, and `tz`, an IANA time zone that is `UTC` when left out.
+`params` gives the parameters of the runs it starts, and `on_overlap` decides
+what happens when the flow still has a run going, `skip` by default, or
+`wait` or `allow`, as described in
+[Schedules and the daemon](scheduler.md). A flow without a schedule is still
+continued when one of its runs is left unfinished.
+
+A `[[task]]` has a `name` and a `cmd`, the program and its arguments as a
+list, never through a shell unless the list starts with one. The rest is
+optional.
+
+| Key | Meaning |
+| --- | --- |
+| `after` | Tasks that must finish first. |
+| `retries` | How many times to try again after a failure, 0 by default. |
+| `retry_delay` | Wait before the first retry, such as `30s`, doubling after each one. |
+| `timeout` | Longest time an attempt may take, such as `10m`. |
+| `cache` | Answer from the cache when the command and its inputs are the same. |
+| `dir` | Folder to run in, relative to the manifest's folder, which is the default. |
+| `env` | Variables for the command, whose environment is otherwise empty. |
+| `output` | `log` by default, or `json` to make stdout the task's output. |
+
+## How the commands run
+
+Each command runs as a [`process` task](design/runners.md) through
+`vetflow shim`. It starts in the manifest's folder with an empty environment
+plus `env`. Without `PATH`, programs are looked for in `/bin` and
+`/usr/bin` only, so a program elsewhere needs `PATH` in `env` or a full
+path. Secrets do not belong in `env`. Manifests cannot declare secrets yet,
+so a command that needs one reads it from a file of its own.
+
+The command receives one JSON document on stdin with the run's parameters,
+the outputs of the tasks it runs after, and its attempt. Many commands ignore
+it. With the default `output = "log"`, what the command prints goes to the
+attempt's log, which `vetflow logs <run>/<task>` shows, and the task has no
+output. With `output = "json"`, stdout must be JSON and becomes the output,
+which the tasks after it receive. Stderr always goes to the log, and an exit
+status other than 0 fails the attempt, which is retried if `retries` allows.
+
+The [example](https://github.com/ptylabs/vetflow/blob/main/examples/manifests/files.toml)
+counts the files of its folder every minute in one task and passes the number
+to the next.
+
+## Mistakes in a manifest
+
+`vetflow serve` reads every manifest before it starts anything, and stops
+with every mistake it finds, each with its file and line.
+
+```text
+flows/backup.toml:14: task `upload` runs after `dmup`, which is not a task of this flow
+flows/backup.toml:9: `30 minutes` is not an age, write it like 30m, 6h, 2d or 1w
+```
+
+Unknown keys are mistakes too, so a typo never goes unnoticed. Process tasks,
+and so manifests, need Linux or macOS for now.

@@ -20,12 +20,6 @@ another one in [#67](https://github.com/ptylabs/vetflow/issues/67).
 respecting `max_parallel`
 ([#60](https://github.com/ptylabs/vetflow/issues/60)).
 
-## A daemon without code
-
-`vetflow serve flows/` will load flows made of external commands from a TOML
-manifest, so a project does not need a Python or Rust program of its own to
-be scheduled ([#11](https://github.com/ptylabs/vetflow/issues/11)).
-
 ## Commands to come
 
 ```sh

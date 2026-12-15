@@ -247,6 +247,7 @@ vetflow prune --older-than 30d [--dry-run]  # delete old finished runs
 
 vetflow register [--name N] -- <command>    # let the supervisor start this project
 vetflow unregister <project>
+vetflow serve <folder> [--max-runs N]       # run a folder of TOML manifests on their schedules
 vetflow ps                                  # registered projects, their process and next run
 vetflow supervise                           # start every registered project and keep it running
 vetflow service install | uninstall         # run the supervisor as a service of this user
@@ -255,6 +256,7 @@ vetflow completions <shell>                 # completion script for bash, zsh, f
 vetflow shim -- <program> [args]            # run a program as a process task, started by vetflow
 ```
 
-The last five are explained in [The supervisor](supervisor.md). A timeline,
+The supervisor commands are explained in [The supervisor](supervisor.md), and
+`serve` in [Flows of commands](manifests.md). A timeline,
 statistics over many runs, approvals, replay and a terminal UI are designed in
 [Operations](design/operations.md).
