@@ -30,7 +30,7 @@ mod store;
 
 pub use daemon::Daemon;
 pub use engine::{Engine, RunReport};
-pub use flow::{Flow, Task, TaskCtx, TaskError};
+pub use flow::{Flow, RunIf, Task, TaskCtx, TaskError};
 pub use location::{default_store, older_default_stores};
 pub use schedule::{Overlap, Schedule};
 pub use schema::STORE_FORMAT;

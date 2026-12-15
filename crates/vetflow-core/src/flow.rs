@@ -44,6 +44,10 @@ pub struct TaskCtx {
     pub attempt: u32,
     pub params: Arc<Value>,
     pub inputs: BTreeMap<String, Value>,
+    /// The dependencies that did not succeed, by name, each with its state
+    /// and the reason, such as `failed: timed out after 5s`. Only a task
+    /// that runs with [`RunIf::AllDone`] or [`RunIf::AnyFailed`] can see any.
+    pub failures: BTreeMap<String, String>,
     pub cancel: CancellationToken,
     pub(crate) secrets: BTreeMap<String, Arc<Secret>>,
 }
@@ -100,6 +104,20 @@ impl TaskCtx {
 pub(crate) type TaskFuture = Pin<Box<dyn Future<Output = Result<Value, TaskError>> + Send>>;
 pub(crate) type TaskFn = Arc<dyn Fn(TaskCtx) -> TaskFuture + Send + Sync>;
 
+/// When a task runs, given how its dependencies ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RunIf {
+    /// Every dependency succeeded. One that did not skips the task.
+    #[default]
+    AllSucceeded,
+    /// Every dependency ended, whatever the result. For cleaning up.
+    AllDone,
+    /// Every dependency ended and at least one did not succeed, because it
+    /// failed, was skipped or was cancelled. Otherwise the task is skipped.
+    /// For reporting a failure.
+    AnyFailed,
+}
+
 /// One unit of work: a body plus the options that control how it is run.
 #[derive(Clone)]
 pub struct Task {
@@ -111,6 +129,7 @@ pub struct Task {
     pub(crate) cache: bool,
     pub(crate) version: String,
     pub(crate) secrets: BTreeMap<String, SecretRef>,
+    pub(crate) run_if: RunIf,
     pub(crate) body: TaskFn,
 }
 
@@ -129,6 +148,7 @@ impl Task {
             cache: false,
             version: "1".into(),
             secrets: BTreeMap::new(),
+            run_if: RunIf::AllSucceeded,
             body: Arc::new(move |ctx| Box::pin(body(ctx))),
         }
     }
@@ -173,6 +193,14 @@ impl Task {
     /// outputs before they are stored.
     pub fn secret(mut self, name: impl Into<String>, source: SecretRef) -> Self {
         self.secrets.insert(name.into(), source);
+        self
+    }
+
+    /// When the task runs, given how its dependencies ended. By default only
+    /// when all of them succeeded. With another rule, a dependency that did
+    /// not succeed gives `null` as its input and appears in `ctx.failures`.
+    pub fn run_if(mut self, rule: RunIf) -> Self {
+        self.run_if = rule;
         self
     }
 
