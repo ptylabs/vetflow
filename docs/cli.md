@@ -15,6 +15,7 @@ process applies at its next step, within a quarter of a second.
 ```sh
 vetflow runs
 vetflow runs --project weather --flow report --limit 50
+vetflow runs --state failed --since 2d
 ```
 
 ```text
@@ -23,7 +24,11 @@ RUN                         PROJECT  FLOW  STATE      STARTED
 ```
 
 `runs` lists the newest twenty runs, newest first, and filters by project and
-by flow. A run id is a ULID, which sorts by time. Every command that takes a
+by flow. `--state` keeps the runs in one state, `running`, `paused`,
+`succeeded`, `failed` or `cancelled`, and `--since` the runs created in the
+last `45s`, `30m`, `6h`, `2d` or `1w`. The filters combine, and `--limit`
+counts only the runs that pass them, so `--state failed --limit 1` is the
+latest failure however many runs came after it. A run id is a ULID, which sorts by time. Every command that takes a
 run also takes a prefix of its id, as in git, as long as only one run starts
 with it. A task is named `<run>/<task>`, as in `01M9WETP/peak`.
 
@@ -158,7 +163,7 @@ to the profile that `$PROFILE` names.
 ## All the commands
 
 ```sh
-vetflow runs [--project P] [--flow F] [--limit N]  # list runs, newest first
+vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # list runs, newest first
 vetflow show <run>                          # tasks of a run with states and times
 vetflow watch [<run>]                       # follow a run live until it ends
 vetflow task <run>/<task>                   # one task: history, attempts, output
