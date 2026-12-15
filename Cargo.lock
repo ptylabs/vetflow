@@ -1615,6 +1615,7 @@ dependencies = [
  "toml",
  "ulid",
  "vetflow-core",
+ "zeroize",
 ]
 
 [[package]]

@@ -26,9 +26,11 @@ indicatif.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "process", "rt"] }
 toml.workspace = true
 ulid.workspace = true
 vetflow-core.workspace = true
+zeroize.workspace = true
 
 # Asks projects to stop with SIGTERM before killing them.
 [target.'cfg(unix)'.dependencies]
