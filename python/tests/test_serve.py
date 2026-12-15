@@ -137,3 +137,68 @@ def test_an_invalid_cron_is_reported_when_serving(tmp_path: Path) -> None:
     flow = vf.Flow("bad", [nothing]).schedule("every day")
     with pytest.raises(ValueError, match="every day"):
         vf.serve([flow], store=tmp_path / "runs.db")
+
+
+OVERLAPPING = textwrap.dedent(
+    """
+    import sys, time
+    import vetflow as vf
+
+    # Each run of the task writes when it starts (+1) and ends (-1).
+    @vf.task
+    def slow() -> None:
+        with open(sys.argv[2], "a") as f:
+            f.write(f"{time.time()} 1\\n")
+        time.sleep(2)
+        with open(sys.argv[2], "a") as f:
+            f.write(f"{time.time()} -1\\n")
+
+    flow = vf.Flow("slow", [slow], project="serve-test")
+    flow.schedule("* * * * * *", on_overlap="allow")
+    max_runs = int(sys.argv[3]) if sys.argv[3:] else None
+    vf.serve([flow], store=sys.argv[1], max_runs=max_runs)
+    """
+)
+
+
+def most_at_once(events: Path) -> int:
+    """The most task bodies that were running at the same time."""
+    changes = sorted(
+        (float(at), int(change))
+        for at, change in (line.split() for line in events.read_text().splitlines())
+    )
+    running = most = 0
+    for _, change in changes:
+        running += change
+        most = max(most, running)
+    return most
+
+
+@pytest.mark.parametrize("max_runs", [None, 1])
+def test_on_overlap_and_max_runs(tmp_path: Path, max_runs: int | None) -> None:
+    script = tmp_path / "flows.py"
+    script.write_text(OVERLAPPING)
+    store = tmp_path / "runs.db"
+    events = tmp_path / "events.txt"
+    args = [sys.executable, str(script), str(store), str(events)]
+    if max_runs is not None:
+        args.append(str(max_runs))
+    child = subprocess.Popen(args, stderr=subprocess.PIPE, text=True)
+    time.sleep(7)
+    child.send_signal(signal.SIGTERM)
+    _, stderr = child.communicate(timeout=20)
+    assert child.returncode == 0, stderr
+    if max_runs is None:
+        assert most_at_once(events) >= 2
+    else:
+        assert most_at_once(events) == 1
+
+
+def test_on_overlap_and_max_runs_reject_bad_values(tmp_path: Path) -> None:
+    @vf.task
+    def nothing() -> None: ...
+
+    with pytest.raises(ValueError, match="on_overlap"):
+        vf.Flow("bad", [nothing]).schedule("* * * * *", on_overlap="queue")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="max_runs"):
+        vf.serve([vf.Flow("bad", [nothing])], store=tmp_path / "runs.db", max_runs=0)
