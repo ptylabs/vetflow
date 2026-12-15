@@ -10,12 +10,12 @@
 use std::future::Future;
 use std::io::IsTerminal;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pyo3::exceptions::{PyLookupError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyCFunction, PyDict, PyTuple};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
@@ -49,7 +49,9 @@ struct TaskSpec {
     version: String,
     secrets: Vec<(String, SecretSpec)>,
     run_if: String,
+    is_async: bool,
     call: Py<PyAny>,
+    call_async: Py<PyAny>,
 }
 
 /// Where a secret comes from, read from `vetflow.secret.SecretRef`.
@@ -243,11 +245,12 @@ fn schedule(spec: &ScheduleSpec) -> PyResult<Schedule> {
 }
 
 fn task(spec: TaskSpec) -> PyResult<Task> {
-    let call = Arc::new(spec.call);
+    let is_async = spec.is_async;
+    let call = Arc::new(if is_async { spec.call_async } else { spec.call });
     let secret_names: Vec<String> = spec.secrets.iter().map(|(name, _)| name.clone()).collect();
     let secret_names = Arc::new(secret_names);
     let mut task = Task::new(spec.name, move |ctx| {
-        call_python(Arc::clone(&call), Arc::clone(&secret_names), ctx)
+        call_python(Arc::clone(&call), is_async, Arc::clone(&secret_names), ctx)
     })
     .after(spec.after)
     .retries(spec.retries)
@@ -297,6 +300,7 @@ fn secret_ref(spec: SecretSpec) -> PyResult<SecretRef> {
 /// its type and message, for example `ValueError: bad row`.
 async fn call_python(
     call: Arc<Py<PyAny>>,
+    is_async: bool,
     secret_names: Arc<Vec<String>>,
     ctx: TaskCtx,
 ) -> Result<Value, TaskError> {
@@ -308,21 +312,87 @@ async fn call_python(
         let value = SecretString::from(ctx.secret(name)?.expose());
         secrets.push((name.clone(), PySecret { value }));
     }
-    let output = ctx
-        .blocking(move || {
+    let arguments = (inputs, params, secrets, failures);
+    let output = if is_async {
+        call_coroutine(&call, arguments).await
+    } else {
+        ctx.blocking(move || {
             Python::attach(|py| {
-                let given = PyDict::new(py);
-                for (name, secret) in secrets {
-                    given.set_item(name, Py::new(py, secret)?)?;
-                }
-                call.call1(py, (inputs, params, given, failures))?
+                let (inputs, params, secrets, failures) = arguments;
+                let secrets = secrets_dict(py, secrets)?;
+                call.call1(py, (inputs, params, secrets, failures))?
                     .extract::<String>(py)
             })
             .map_err(|err| err.to_string())
         })
         .await?
-        .map_err(TaskError::msg)?;
+    }
+    .map_err(TaskError::msg)?;
     Ok(serde_json::from_str(&output)?)
+}
+
+/// What a Python task body receives: inputs, run parameters and failed
+/// dependencies as JSON text, and its secrets.
+type Arguments = (String, String, Vec<(String, PySecret)>, String);
+
+fn secrets_dict(py: Python<'_>, secrets: Vec<(String, PySecret)>) -> PyResult<Bound<'_, PyDict>> {
+    let given = PyDict::new(py);
+    for (name, secret) in secrets {
+        given.set_item(name, Py::new(py, secret)?)?;
+    }
+    Ok(given)
+}
+
+/// Starts an `async def` task with `call_async`, which returns a
+/// `concurrent.futures.Future` running on the shared event loop, and waits
+/// for it without holding a thread. Dropping this future, as a timeout or a
+/// cancellation does, cancels the coroutine.
+async fn call_coroutine(call: &Py<PyAny>, arguments: Arguments) -> Result<String, String> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let future = Python::attach(|py| -> PyResult<Py<PyAny>> {
+        let (inputs, params, secrets, failures) = arguments;
+        let secrets = secrets_dict(py, secrets)?;
+        let future = call.call1(py, (inputs, params, secrets, failures))?;
+        let sender = Mutex::new(Some(sender));
+        let done = PyCFunction::new_closure(
+            py,
+            None,
+            None,
+            move |args: &Bound<'_, PyTuple>, _: Option<&Bound<'_, PyDict>>| -> PyResult<()> {
+                let outcome = match args.get_item(0)?.call_method0("result") {
+                    Ok(json) => json.extract::<String>().map_err(|err| err.to_string()),
+                    Err(err) => Err(err.to_string()),
+                };
+                if let Some(sender) = sender
+                    .lock()
+                    .map_err(|_| PyRuntimeError::new_err("poisoned"))?
+                    .take()
+                {
+                    let _ = sender.send(outcome);
+                }
+                Ok(())
+            },
+        )?;
+        future.call_method1(py, "add_done_callback", (done,))?;
+        Ok(future)
+    })
+    .map_err(|err| err.to_string())?;
+    let _cancel = CancelOnDrop(future);
+    receiver
+        .await
+        .map_err(|_| "the event loop of async tasks stopped".to_string())?
+}
+
+/// Cancels a `concurrent.futures.Future` when dropped. Once the future has
+/// finished, cancelling it does nothing.
+struct CancelOnDrop(Py<PyAny>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        Python::attach(|py| {
+            let _ = self.0.call_method0(py, "cancel");
+        });
+    }
 }
 
 /// Runs the `vetflow` command with `args`, the first being the program name,

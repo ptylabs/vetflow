@@ -1,3 +1,4 @@
+from concurrent.futures import Future
 from os import PathLike
 from typing import Protocol, final
 
@@ -22,9 +23,13 @@ class _TaskSpec(Protocol):
     version: str
     secrets: list[tuple[str, _SecretRef]]
     run_if: str
+    is_async: bool
     def call(
         self, inputs: str, params: str, secrets: dict[str, Secret], failures: str
     ) -> str: ...
+    def call_async(
+        self, inputs: str, params: str, secrets: dict[str, Secret], failures: str
+    ) -> Future[str]: ...
 
 class _ScheduleSpec(Protocol):
     cron: str
