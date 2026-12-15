@@ -1,7 +1,16 @@
 from os import PathLike
-from typing import Protocol
+from typing import Protocol, final
 
 __version__: str
+
+@final
+class Secret:
+    def expose(self) -> str: ...
+
+class _SecretRef(Protocol):
+    kind: str
+    location: str
+    version: str | None
 
 class _TaskSpec(Protocol):
     name: str
@@ -10,15 +19,26 @@ class _TaskSpec(Protocol):
     timeout: float | None
     cache: bool
     version: str
-    def call(self, inputs: str, params: str) -> str: ...
+    secrets: list[tuple[str, _SecretRef]]
+    def call(self, inputs: str, params: str, secrets: dict[str, Secret]) -> str: ...
+
+class _ScheduleSpec(Protocol):
+    cron: str
+    tz: str
+    params: str
+
+class _FlowSpec(Protocol):
+    project: str
+    name: str
+    max_parallel: int
+    _specs: list[_TaskSpec]
+    _schedules: list[_ScheduleSpec]
 
 def run(
-    project: str,
-    name: str,
-    max_parallel: int,
-    tasks: list[_TaskSpec],
+    flow: _FlowSpec,
     params: str,
     store: str | PathLike[str] | None,
     run_id: str | None = None,
 ) -> tuple[str, str, list[tuple[str, str]], str]: ...
+def serve(flows: list[_FlowSpec], store: str | PathLike[str] | None) -> None: ...
 def cli(args: list[str]) -> int: ...
