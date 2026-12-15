@@ -10,7 +10,7 @@ mod common;
 
 use common::TempStore;
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Error, Flow, RunState, Schedule, Store, Task,
+    CancellationToken, Daemon, Engine, Error, Flow, RunFilter, RunState, Schedule, Store, Task,
 };
 
 /// A flow called `etl` in `project` whose cached task counts its calls.
@@ -69,7 +69,7 @@ async fn runs_are_listed_with_their_project_and_filtered_by_it() {
 
     let s = Store::open(&store.0).unwrap();
     let all: Vec<_> = s
-        .runs(10, None, None)
+        .runs(10, RunFilter::default())
         .unwrap()
         .into_iter()
         .map(|r| (r.id, r.project))
@@ -81,7 +81,16 @@ async fn runs_are_listed_with_their_project_and_filtered_by_it() {
             (weather.run_id.clone(), "weather".to_string())
         ]
     );
-    let only_weather = s.runs(10, Some("weather"), Some("etl")).unwrap();
+    let only_weather = s
+        .runs(
+            10,
+            RunFilter {
+                project: Some("weather"),
+                flow: Some("etl"),
+                ..RunFilter::default()
+            },
+        )
+        .unwrap();
     assert_eq!(only_weather.len(), 1);
     assert_eq!(only_weather[0].id, weather.run_id);
     assert_eq!(s.run_info(&sales.run_id).unwrap().project, "sales");
@@ -137,11 +146,17 @@ async fn one_daemon_runs_the_schedules_of_same_named_flows_in_two_projects() {
 
     let s = Store::open(&store.0).unwrap();
     let succeeded = |project: &str| {
-        s.runs(100, Some(project), None)
-            .unwrap()
-            .iter()
-            .filter(|r| r.state == Some(RunState::Succeeded))
-            .count()
+        s.runs(
+            100,
+            RunFilter {
+                project: Some(project),
+                ..RunFilter::default()
+            },
+        )
+        .unwrap()
+        .iter()
+        .filter(|r| r.state == Some(RunState::Succeeded))
+        .count()
     };
     for _ in 0..500 {
         if succeeded("weather") >= 1 && succeeded("sales") >= 1 {
