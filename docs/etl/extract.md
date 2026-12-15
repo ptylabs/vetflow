@@ -32,8 +32,16 @@ and some block clients that do not send one.
 ## Let retries handle the short outages
 
 `raise_for_status` turns an error response into an exception, which fails
-the attempt, and `retries` tries again after 200 ms, then 400 ms, 800 ms and
-so on up to 30 s. That covers a dropped connection or a server that restarts.
+the attempt, and `retries` tries again after `retry_delay`, 200 ms by default,
+then twice as long after every further failure. With `retry_delay=5` the waits
+are 5 s, 10 s, 20 s and so on, which covers a dropped connection or a server
+that restarts.
+
+```python
+@vf.task(retries=4, retry_delay=5, timeout=120)
+def news(topic: str) -> list[dict]: ...
+```
+
 In the newsroom test, Google News answered `429 Too Many Requests` in seven of
 the 34 runs of one flow during the night, and every time a later attempt went
 through. Each of those failures is in the daemon's log and in the history of
@@ -41,12 +49,14 @@ the task, as [Failures and retries](../failures.md) shows.
 
 ## Handle rate limits inside the task
 
-A limit that says "wait 30 seconds" is not a short outage. Retries 200 ms
-later fail the same way and use up the task's attempts in a couple of
+A limit that says "wait 30 seconds" is not a short outage. Retries with the
+default wait fail the same way and use up the task's attempts in a couple of
 seconds. That is what happened with PubMed in the newsroom test, where four
 tasks asking at the same time used all their retries within two seconds and
-the run had to be retried by hand. A rate limit is better handled where the
-request is made, by waiting as long as the server asks.
+the run had to be retried by hand. A longer `retry_delay` helps, but it waits
+the same whatever the server said, and it repeats the whole task. A rate
+limit is better handled where the request is made, by waiting as long as the
+server asks.
 
 ```python
 import time
