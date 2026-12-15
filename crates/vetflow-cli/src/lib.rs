@@ -69,6 +69,16 @@ enum Command {
         /// `<run>/<task>`; the run may be a unique prefix.
         target: String,
     },
+    /// Delete finished runs older than an age, with their history and the
+    /// outputs nothing else uses. Running and paused runs and the cache stay.
+    Prune {
+        /// Such as `30d`, `12h` or `2w`.
+        #[arg(long, value_parser = parse_age)]
+        older_than: Duration,
+        /// Only print what would be deleted.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Start no new task in a run; running tasks finish.
     Pause {
         run: String,
@@ -223,6 +233,10 @@ fn run(cli: &Cli) -> Result {
             runs(&store, filter, *limit, cli.json)
         }
         Command::Show { run } => show(&store, run, cli.json),
+        Command::Prune {
+            older_than,
+            dry_run,
+        } => prune(&mut store, *older_than, *dry_run, cli.json),
         Command::Watch { run } => watch::watch(&store, run.as_deref(), cli.json),
         Command::Task { target } => task(&store, target, cli.json),
         Command::Pause { run, hard } => {
@@ -295,6 +309,30 @@ fn open(path: &Path) -> Result<Store> {
         .into());
     }
     Ok(Store::open(path)?)
+}
+
+fn prune(store: &mut Store, older_than: Duration, dry_run: bool, json: bool) -> Result {
+    let pruned = store.prune(ago(older_than), dry_run)?;
+    if json {
+        let report = serde_json::json!({
+            "runs": pruned.runs,
+            "outputs": pruned.blobs,
+            "dry_run": dry_run,
+        });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        let verb = if dry_run { "would delete" } else { "deleted" };
+        let runs = plural(pruned.runs, "run", "runs");
+        let outputs = plural(pruned.blobs, "stored output", "stored outputs");
+        println!("{verb} {runs} and {outputs}");
+    }
+    Ok(())
+}
+
+/// `1 run`, `2 runs`.
+fn plural(count: usize, one: &str, many: &str) -> String {
+    let word = if count == 1 { one } else { many };
+    format!("{count} {word}")
 }
 
 fn runs(store: &Store, filter: RunFilter<'_>, limit: u32, json: bool) -> Result {
