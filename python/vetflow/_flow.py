@@ -233,6 +233,12 @@ class Flow:
         )
         return self
 
+    def to_mermaid(self) -> str:
+        """The flow as a Mermaid graph, one node per task in the order they
+        were given and one arrow per dependency. GitHub, GitLab and many
+        documentation sites draw it."""
+        return _core.to_mermaid(self)
+
     def missing_params(self, params: dict[str, Any]) -> list[str]:
         """Run parameters some task needs that ``params`` does not give."""
         missing = []

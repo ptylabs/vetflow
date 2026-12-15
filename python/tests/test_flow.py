@@ -272,3 +272,24 @@ def test_raise_for_failure_names_the_run_and_the_failed_tasks(store: Path) -> No
         f"run {bad.run_id} failed at broken, see `vetflow show {bad.run_id}`"
     )
     assert repr(bad) == f"Report({bad.run_id} failed, 1 done, 1 failed, 1 skipped)"
+
+
+def test_a_flow_prints_itself_as_a_mermaid_graph() -> None:
+    @vf.task
+    def total(evens: list[int]) -> int:
+        return sum(evens)
+
+    @vf.task(depends_on=["evens"])
+    def clean_up() -> None: ...
+
+    flow = vf.Flow("numbers", [extract, evens, total, clean_up])
+    assert flow.to_mermaid() == (
+        "graph TD\n"
+        "    extract\n"
+        "    evens\n"
+        "    total\n"
+        "    clean_up\n"
+        "    extract --> evens\n"
+        "    evens --> total\n"
+        "    evens --> clean_up\n"
+    )
