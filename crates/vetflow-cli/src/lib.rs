@@ -486,6 +486,16 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
     Ok(())
 }
 
+/// The command that starts this same `vetflow` from another process. From
+/// the Python package the program is the Python interpreter, so it is
+/// `python -m vetflow`.
+fn this_vetflow() -> Result<Vec<String>> {
+    Ok(match std::env::var("VETFLOW_PYTHON") {
+        Ok(python) if !python.is_empty() => vec![python, "-m".into(), "vetflow".into()],
+        _ => vec![std::env::current_exe()?.to_string_lossy().into_owned()],
+    })
+}
+
 fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
