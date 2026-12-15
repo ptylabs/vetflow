@@ -102,6 +102,33 @@ A task that has to wait for another one without using its output names it in
 def load(clean: list[Row]) -> int: ...
 ```
 
+`flow.to_mermaid()` returns the flow as a Mermaid graph, which GitHub, GitLab
+and this site draw, so the shape of a flow can go straight into a README or a
+pull request. In Rust it is `Flow::to_mermaid`, and both give the same text.
+For a flow of `create_table`, `extract`, `clean` and `load` it prints this.
+
+```text
+graph TD
+    create_table
+    extract
+    clean
+    load
+    extract --> clean
+    clean --> load
+    create_table --> load
+```
+
+```mermaid
+graph TD
+    create_table
+    extract
+    clean
+    load
+    extract --> clean
+    clean --> load
+    create_table --> load
+```
+
 The flow is checked before anything runs. Two tasks with the same name, a
 dependency on a task that is not in the flow, a cycle, or a run parameter
 that a task needs and the run does not give, are all errors raised by

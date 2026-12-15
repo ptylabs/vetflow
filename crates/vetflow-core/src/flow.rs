@@ -262,6 +262,48 @@ impl Flow {
         self
     }
 
+    /// The flow as a Mermaid graph, which GitHub, GitLab and many
+    /// documentation sites draw. Each task is a node, in the order the tasks
+    /// were added, followed by one arrow per dependency.
+    ///
+    /// A task keeps its name as the node id when Mermaid accepts it as one.
+    /// Otherwise, as with spaces, dashes or the word `end`, the node gets the
+    /// id `t` plus its position and shows the name as its label.
+    pub fn to_mermaid(&self) -> String {
+        let ids: HashMap<&str, String> = self
+            .tasks
+            .iter()
+            .enumerate()
+            .map(|(i, task)| {
+                let id = if is_mermaid_id(&task.name) {
+                    task.name.clone()
+                } else {
+                    format!("t{i}")
+                };
+                (task.name.as_str(), id)
+            })
+            .collect();
+        let mut graph = String::from("graph TD\n");
+        for task in &self.tasks {
+            let id = &ids[task.name.as_str()];
+            if *id == task.name {
+                graph.push_str(&format!("    {id}\n"));
+            } else {
+                let label = task.name.replace('"', "#quot;");
+                graph.push_str(&format!("    {id}[\"{label}\"]\n"));
+            }
+        }
+        for task in &self.tasks {
+            for dep in &task.after {
+                // An unknown dependency has no node. Running the flow reports it.
+                if let Some(from) = ids.get(dep.as_str()) {
+                    graph.push_str(&format!("    {from} --> {}\n", ids[task.name.as_str()]));
+                }
+            }
+        }
+        graph
+    }
+
     /// Checks names, dependencies and cycles, and indexes the graph.
     pub(crate) fn plan(&self) -> Result<Plan, Error> {
         let invalid = |msg: String| Err(Error::InvalidFlow(format!("{}: {msg}", self.name)));
@@ -358,12 +400,76 @@ fn program_name() -> String {
         .unwrap_or_else(|| "default".into())
 }
 
+/// Whether Mermaid can use `name` as a node id as it is. Ids that look like
+/// the generated `t0`, `t1`… are left out too, so the two never collide.
+fn is_mermaid_id(name: &str) -> bool {
+    const KEYWORDS: [&str; 10] = [
+        "end",
+        "graph",
+        "flowchart",
+        "subgraph",
+        "style",
+        "class",
+        "classDef",
+        "click",
+        "linkStyle",
+        "direction",
+    ];
+    let mut chars = name.chars();
+    let starts_with_letter = chars.next().is_some_and(|c| c.is_ascii_alphabetic());
+    let generated =
+        name.len() > 1 && name.starts_with('t') && name[1..].chars().all(|c| c.is_ascii_digit());
+    starts_with_letter
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !generated
+        && !KEYWORDS.contains(&name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn noop(name: &str) -> Task {
         Task::new(name, |_| async { Ok(Value::Null) })
+    }
+
+    #[test]
+    fn mermaid_of_a_chain_a_diamond_and_a_lone_task() {
+        let chain = Flow::new("f")
+            .task(noop("extract"))
+            .task(noop("transform").after(["extract"]))
+            .task(noop("load").after(["transform"]));
+        assert_eq!(
+            chain.to_mermaid(),
+            "graph TD\n    extract\n    transform\n    load\n    \
+             extract --> transform\n    transform --> load\n"
+        );
+
+        let diamond = Flow::new("f")
+            .task(noop("a"))
+            .task(noop("b").after(["a"]))
+            .task(noop("c").after(["a"]))
+            .task(noop("d").after(["b", "c"]))
+            .task(noop("alone"));
+        assert_eq!(
+            diamond.to_mermaid(),
+            "graph TD\n    a\n    b\n    c\n    d\n    alone\n    \
+             a --> b\n    a --> c\n    b --> d\n    c --> d\n"
+        );
+    }
+
+    #[test]
+    fn mermaid_labels_names_it_cannot_use_as_ids() {
+        let flow = Flow::new("f")
+            .task(noop("fetch-data"))
+            .task(noop("say \"hi\"").after(["fetch-data"]))
+            .task(noop("end").after(["say \"hi\""]))
+            .task(noop("t0"));
+        assert_eq!(
+            flow.to_mermaid(),
+            "graph TD\n    t0[\"fetch-data\"]\n    t1[\"say #quot;hi#quot;\"]\n    \
+             t2[\"end\"]\n    t3[\"t0\"]\n    t0 --> t1\n    t1 --> t2\n"
+        );
     }
 
     #[test]
