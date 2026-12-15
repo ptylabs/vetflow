@@ -1,0 +1,413 @@
+//! Flows made only of commands, written as TOML manifests for `vetflow serve`.
+//!
+//! One file is one flow:
+//!
+//! ```toml
+//! name = "backup"            # by default the file name without `.toml`
+//! project = "server"         # by default the project of the served folder
+//!
+//! [[schedule]]
+//! cron = "0 3 * * *"
+//! tz = "Europe/Madrid"       # UTC by default
+//!
+//! [[task]]
+//! name = "dump"
+//! cmd = ["pg_dump", "--file", "db.sql"]
+//! retries = 2
+//! timeout = "10m"
+//!
+//! [[task]]
+//! name = "upload"
+//! cmd = ["./upload.sh", "db.sql"]
+//! after = ["dump"]
+//! ```
+//!
+//! Every command runs through `vetflow shim`, in the manifest's folder unless
+//! `dir` says otherwise, with an empty environment plus `env`. By default
+//! its stdout and stderr go to the log and the task has no output. With
+//! `output = "json"` stdout is the task's output instead, as JSON.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use toml::Spanned;
+use vetflow_core::{Flow, Overlap, Process, Schedule, Task};
+
+use crate::{Result, parse_age};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    name: Option<String>,
+    project: Option<String>,
+    max_parallel: Option<usize>,
+    #[serde(default)]
+    schedule: Vec<Spanned<ScheduleEntry>>,
+    #[serde(default)]
+    task: Vec<Spanned<TaskEntry>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleEntry {
+    cron: String,
+    #[serde(default = "utc")]
+    tz: String,
+    #[serde(default)]
+    params: toml::Table,
+    #[serde(default)]
+    on_overlap: OverlapEntry,
+}
+
+fn utc() -> String {
+    "UTC".into()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum OverlapEntry {
+    #[default]
+    Skip,
+    Wait,
+    Allow,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskEntry {
+    name: String,
+    cmd: Vec<String>,
+    #[serde(default)]
+    after: Vec<Spanned<String>>,
+    #[serde(default)]
+    retries: u32,
+    retry_delay: Option<Spanned<String>>,
+    timeout: Option<Spanned<String>>,
+    #[serde(default)]
+    cache: bool,
+    dir: Option<PathBuf>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    output: OutputEntry,
+}
+
+#[derive(Deserialize, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum OutputEntry {
+    #[default]
+    Log,
+    Json,
+}
+
+/// A flow read from a manifest, with its schedules.
+pub struct Served {
+    pub flow: Flow,
+    pub schedules: Vec<Schedule>,
+}
+
+/// Reads every `*.toml` file in `folder`, in name order. Every problem in
+/// every file is reported at once, each as `file:line: what is wrong`.
+pub fn load_folder(folder: &Path, project: &str, shim: &[String]) -> Result<Vec<Served>> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(folder)
+        .map_err(|err| format!("cannot read {}: {err}", folder.display()))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+        .collect();
+    paths.sort();
+    if paths.is_empty() {
+        return Err(format!("no manifests (*.toml) in {}", folder.display()).into());
+    }
+    let mut served = Vec::new();
+    let mut problems = Vec::new();
+    for path in &paths {
+        match load(path, project, shim) {
+            Ok(flow) => served.push(flow),
+            Err(mut found) => problems.append(&mut found),
+        }
+    }
+    if problems.is_empty() {
+        Ok(served)
+    } else {
+        Err(problems.join("\n").into())
+    }
+}
+
+/// Reads one manifest. The errors are complete lines, ready to print.
+fn load(
+    path: &Path,
+    default_project: &str,
+    shim: &[String],
+) -> std::result::Result<Served, Vec<String>> {
+    let text =
+        std::fs::read_to_string(path).map_err(|err| vec![format!("{}: {err}", path.display())])?;
+    let at = |span: Option<Range<usize>>, message: &str| match span {
+        Some(span) => format!(
+            "{}:{}: {message}",
+            path.display(),
+            line_of(&text, span.start)
+        ),
+        None => format!("{}: {message}", path.display()),
+    };
+    let manifest: Manifest =
+        toml::from_str(&text).map_err(|err| vec![at(err.span(), err.message())])?;
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let name = match manifest.name {
+        Some(name) => name,
+        None => path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default()
+            .to_string(),
+    };
+    let mut flow =
+        Flow::new(name).in_project(manifest.project.as_deref().unwrap_or(default_project));
+    if let Some(n) = manifest.max_parallel {
+        flow = flow.max_parallel(n);
+    }
+
+    let mut problems = Vec::new();
+    let names: BTreeSet<&str> = manifest
+        .task
+        .iter()
+        .map(|t| t.get_ref().name.as_str())
+        .collect();
+    let mut seen = BTreeSet::new();
+    for entry in &manifest.task {
+        let span = Some(entry.span());
+        let task = entry.get_ref();
+        if !seen.insert(task.name.as_str()) {
+            problems.push(at(
+                span.clone(),
+                &format!("task `{}` is defined twice", task.name),
+            ));
+        }
+        if task.cmd.is_empty() {
+            problems.push(at(
+                span.clone(),
+                &format!("task `{}` has an empty cmd", task.name),
+            ));
+        }
+        for dep in &task.after {
+            if !names.contains(dep.get_ref().as_str()) {
+                problems.push(at(
+                    Some(dep.span()),
+                    &format!(
+                        "task `{}` runs after `{}`, which is not a task of this flow",
+                        task.name,
+                        dep.get_ref()
+                    ),
+                ));
+            }
+        }
+        let duration = |value: &Option<Spanned<String>>, problems: &mut Vec<String>| {
+            let value = value.as_ref()?;
+            match parse_age(value.get_ref()) {
+                Ok(duration) => Some(duration),
+                Err(err) => {
+                    problems.push(at(Some(value.span()), &err));
+                    None
+                }
+            }
+        };
+        let retry_delay = duration(&task.retry_delay, &mut problems);
+        let timeout = duration(&task.timeout, &mut problems);
+        flow = flow.task(build_task(task, folder, shim, retry_delay, timeout));
+    }
+
+    let mut schedules = Vec::new();
+    for entry in &manifest.schedule {
+        let schedule = entry.get_ref();
+        let params = match serde_json::to_value(&schedule.params) {
+            Ok(params) => params,
+            Err(err) => {
+                problems.push(at(Some(entry.span()), &err.to_string()));
+                continue;
+            }
+        };
+        let overlap = match schedule.on_overlap {
+            OverlapEntry::Skip => Overlap::Skip,
+            OverlapEntry::Wait => Overlap::Wait,
+            OverlapEntry::Allow => Overlap::Allow,
+        };
+        match Schedule::cron(&schedule.cron, &schedule.tz) {
+            Ok(cron) => schedules.push(cron.params(params).on_overlap(overlap)),
+            Err(err) => problems.push(at(Some(entry.span()), &err.to_string())),
+        }
+    }
+    // Cycles and the like, which have no single line to point at.
+    if problems.is_empty()
+        && let Err(err) = flow.check()
+    {
+        problems.push(at(None, &err.to_string()));
+    }
+    if problems.is_empty() {
+        Ok(Served { flow, schedules })
+    } else {
+        Err(problems)
+    }
+}
+
+/// The task for one `[[task]]` entry: its command through the shim.
+fn build_task(
+    task: &TaskEntry,
+    folder: &Path,
+    shim: &[String],
+    retry_delay: Option<std::time::Duration>,
+    timeout: Option<std::time::Duration>,
+) -> Task {
+    let (program, shim_args) = shim.split_first().expect("the shim command has a program");
+    let mut process = Process::new(program).args(shim_args).arg("shim");
+    if task.output == OutputEntry::Log {
+        process = process.arg("--log-stdout");
+    }
+    process = process
+        .arg("--")
+        .args(task.cmd.iter().cloned())
+        .dir(folder.join(task.dir.as_deref().unwrap_or(Path::new(""))));
+    for (name, value) in &task.env {
+        process = process.env(name, value);
+    }
+    let mut built = Task::process(&task.name, process)
+        .after(task.after.iter().map(|dep| dep.get_ref().clone()))
+        .retries(task.retries)
+        .cache(task.cache);
+    if let Some(delay) = retry_delay {
+        built = built.retry_delay(delay);
+    }
+    if let Some(limit) = timeout {
+        built = built.timeout(limit);
+    }
+    built
+}
+
+/// The line, counting from 1, of the byte at `offset`.
+fn line_of(text: &str, offset: usize) -> usize {
+    text.get(..offset).unwrap_or(text).matches('\n').count() + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Loads `text` as `flows/<file>` and returns the problems found, or an
+    /// empty list when it is valid.
+    fn problems(file: &str, text: &str) -> Vec<String> {
+        let folder =
+            std::env::temp_dir().join(format!("vetflow-manifest-{}", ulid::Ulid::generate()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join(file);
+        std::fs::write(&path, text).unwrap();
+        let result = load(&path, "proj", &["vetflow".into()]);
+        std::fs::remove_dir_all(&folder).unwrap();
+        let prefix = format!("{}:", path.display());
+        match result {
+            Ok(_) => Vec::new(),
+            Err(problems) => problems
+                .into_iter()
+                .map(|p| p.strip_prefix(&prefix).unwrap_or(&p).to_string())
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_full_manifest_loads() {
+        let text = r#"
+name = "backup"
+project = "server"
+max_parallel = 2
+
+[[schedule]]
+cron = "0 3 * * *"
+tz = "Europe/Madrid"
+params = { target = "offsite" }
+on_overlap = "wait"
+
+[[task]]
+name = "dump"
+cmd = ["pg_dump", "--file", "db.sql"]
+retries = 2
+retry_delay = "30s"
+timeout = "10m"
+env = { PGHOST = "localhost" }
+
+[[task]]
+name = "upload"
+cmd = ["./upload.sh"]
+after = ["dump"]
+cache = true
+dir = "scripts"
+output = "json"
+"#;
+        assert_eq!(problems("backup.toml", text), Vec::<String>::new());
+    }
+
+    #[test]
+    fn syntax_and_type_errors_point_at_their_line() {
+        let found = problems("bad.toml", "[[task]]\nname = \"a\"\ncmd = \"not a list\"\n");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with("3: invalid type"), "{found:?}");
+
+        let found = problems("bad.toml", "\n\nnmae = \"typo\"\n");
+        assert!(found[0].starts_with("3: unknown field `nmae`"), "{found:?}");
+
+        let found = problems(
+            "bad.toml",
+            "[[schedule]]\ncron = \"0 3 * * *\"\non_overlap = \"sometimes\"\n",
+        );
+        assert!(
+            found[0].starts_with("3: unknown variant `sometimes`"),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn every_problem_of_a_file_is_reported_with_its_line() {
+        let text = r#"
+[[schedule]]
+cron = "every day"
+
+[[task]]
+name = "a"
+cmd = []
+timeout = "soon"
+
+[[task]]
+name = "b"
+cmd = ["true"]
+after = ["a", "ghost"]
+"#;
+        let found = problems("many.toml", text);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(
+            found[0].starts_with("5: task `a` has an empty cmd"),
+            "{found:?}"
+        );
+        assert!(found[1].starts_with("8: `soon` is not an age"), "{found:?}");
+        assert!(
+            found[2].starts_with("13: task `b` runs after `ghost`"),
+            "{found:?}"
+        );
+        assert!(
+            found[3].starts_with("2: invalid schedule `every day`"),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_cycle_is_reported_for_the_file() {
+        let text = "[[task]]\nname = \"a\"\ncmd = [\"true\"]\nafter = [\"b\"]\n\n[[task]]\nname = \"b\"\ncmd = [\"true\"]\nafter = [\"a\"]\n";
+        let found = problems("loop.toml", text);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("cycle"), "{found:?}");
+    }
+
+    #[test]
+    fn lines_count_from_one() {
+        assert_eq!(line_of("a\nb\nc", 0), 1);
+        assert_eq!(line_of("a\nb\nc", 2), 2);
+        assert_eq!(line_of("a\nb\nc", 4), 3);
+    }
+}
