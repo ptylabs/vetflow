@@ -252,6 +252,7 @@ vetflow supervise                           # start every registered project and
 vetflow service install | uninstall         # run the supervisor as a service of this user
 
 vetflow completions <shell>                 # completion script for bash, zsh, fish, powershell or elvish
+vetflow shim -- <program> [args]            # run a program as a process task, started by vetflow
 ```
 
 The last five are explained in [The supervisor](supervisor.md). A timeline,

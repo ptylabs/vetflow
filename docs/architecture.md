@@ -44,7 +44,7 @@ Each layer is usable without the ones above it.
 - **Content addressing.** Outputs are stored by hash; a task result is a
   pointer, which makes caching and replay the same mechanism.
 - **Process boundary as the polyglot contract.** JSON messages over a
-  Noise channel opened by a handshake (`vetflow-shim` for programs without an
+  Noise channel opened by a handshake (`vetflow shim` for programs without an
   SDK); WebAssembly components (WIT interfaces) when sandboxing matters.
 - **Transitions are an append-only log.** The current state of a task is its
   last transition; history, previous state and timings come for free, and
@@ -64,7 +64,7 @@ Each layer is usable without the ones above it.
       content cache, pause and cancel.
    2. Daemon as a library (`vetflow::Daemon`, cron triggers) and CLI commands
       (`runs`, `show`, `task`, `logs`, `pause`, `resume`, `cancel`, `retry`).
-   3. `process` runner with the handshake, `vetflow-shim`, and a TOML manifest
+   3. `process` runner with the handshake, `vetflow shim`, and a TOML manifest
       so `vetflow serve` can schedule flows made of external commands.
 
    Plus `Secret` and redaction, and the Python bindings.
