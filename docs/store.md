@@ -1,9 +1,9 @@
 # Projects and the store
 
 Everything vetflow knows lives in one SQLite file, the store. It holds the
-runs, the history of every task, the outputs, the cache, the control requests
-from the command line and the registered projects. There is no server in
-front of it. Every program and every `vetflow` command opens the file
+runs, the history and the logs of every task, the outputs, the cache, the
+control requests from the command line and the registered projects. There is
+no server in front of it. Every program and every `vetflow` command opens the file
 directly.
 
 ## Which store

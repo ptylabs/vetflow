@@ -16,6 +16,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Resume after a crash | Yes | Yes |
 | Daemon with cron schedules | Yes | Yes, `vf.serve` |
 | Secrets | Yes | Yes |
+| Task logs | `ctx.log` | `vf.log` |
 | Cooperative cancellation (`ctx.cancel`) | Yes | Not yet |
 | Cache invalidated when the task code changes | By hand, with `.version()` | Yes, from a hash of the source |
 | Type checks | When an input is read, with `serde` | Inputs and outputs, from the type hints |
