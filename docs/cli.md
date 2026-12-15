@@ -1,77 +1,82 @@
-# CLI
+# Watching and steering runs
 
-One command, `vetflow`, installed with `pip install vetflow` or
-`cargo install vetflow-cli`, inspects and controls runs. It is meant for
-people at a terminal as much as for scripts, CI and agents, and every command
-accepts `--json`.
+One command, `vetflow`, inspects and controls runs. It comes with
+`pip install vetflow`, and with `cargo install vetflow-cli` for Rust. It is
+meant for people at a terminal as much as for scripts, CI and agents, and
+every command accepts `--json`.
 
 It works while a run executes in another process, embedded or in a daemon.
-It reads the store directly, since SQLite in WAL mode lets readers in while a
-run writes, and control actions are written to the store as requests that the
-running process applies at its next scheduling step.
+It reads the store directly, since SQLite lets readers in while a run writes,
+and control actions are written to the store as requests that the running
+process applies at its next step, within a quarter of a second.
 
-## Identifiers
-
-| Item | Format | Example |
-| --- | --- | --- |
-| Run | ULID, sortable by time | `01JF3K8Q2ZB7` |
-| Task | `<run>/<task name>` | `01JF3K8Q2ZB7/summarize` |
-| Attempt | number from 1 | `summarize` attempt 2 |
-
-Prefixes are accepted when unambiguous, as in git.
-
-## What is shown
-
-For every task, `vetflow show` and `vetflow task` give its name, the attempt
-number, the current and the previous state, when it started and how long it
-took, and the full transition history, each entry with its time, its reason
-and its actor (`scheduler`, `policy` or `user:<name>`). The reason of a
-`pending` entry written by the retry policy carries the error of the attempt
-that failed. `vetflow task` also prints the stored output.
-
-States are defined in [Scheduler](scheduler.md#task-states). Anyone who can
-read the store file can read the runs, their outputs included, since
-encryption at rest is still to come (see [Security](security.md)). Secrets are
-always removed before anything is stored.
-
-## Commands
-
-Every command takes `--json`, and `--store <file>` to read another store.
-Without it the command reads `VETFLOW_STORE` when set, and otherwise the store
-every vetflow program on the machine uses by default, so it works from any
-folder. A missing store is an error, never created.
-
-| System | Default store |
-| --- | --- |
-| Linux | `$XDG_DATA_HOME/vetflow/store-v1.db`, or `~/.local/share/vetflow/store-v1.db` |
-| macOS | `~/Library/Application Support/vetflow/store-v1.db` |
-| Windows | `%LOCALAPPDATA%\vetflow\store-v1.db` |
-
-The number in the file name is the store format. A vetflow with a new format
-starts a new file, and `vetflow runs` and `vetflow ps` mention the files of
-earlier formats left in the folder, whose runs only the older vetflow reads.
+## Finding a run
 
 ```sh
-vetflow runs [--project P] [--flow F] [--limit N]  # list runs, newest first
-vetflow show <run>                          # tasks of a run with states and times
-vetflow watch [<run>]                       # follow a run live until it ends
-vetflow task <run>/<task>                   # one task: history, attempts, output
-
-vetflow pause <run> [--hard]
-vetflow resume <run>
-vetflow cancel <run>                        # the whole run
-vetflow cancel <run>/<task> [--downstream]  # one task, or the task and its branch
-vetflow retry <run>/<task>                  # re-run it and what depends on it
-
-vetflow register [--name N] -- <command>    # let the supervisor start this project
-vetflow unregister <project>
-vetflow ps                                  # registered projects, their process and next run
-vetflow supervise                           # start every registered project and keep it running
-vetflow service install | uninstall         # run the supervisor as a service of this user
+vetflow runs
+vetflow runs --project weather --flow report --limit 50
 ```
 
-Logs per task, a timeline, statistics over many runs, approvals, replay and a
-terminal UI are designed in [Operations](design/operations.md).
+```text
+RUN                         PROJECT  FLOW  STATE      STARTED
+01M9WETP3WQCHG77GEWZ7BTWYS  vetflow  etl   succeeded  2026-12-15 09:59:10
+```
+
+`runs` lists the newest twenty runs, newest first, and filters by project and
+by flow. A run id is a ULID, which sorts by time. Every command that takes a
+run also takes a prefix of its id, as in git, as long as only one run starts
+with it. A task is named `<run>/<task>`, as in `01M9WETP/peak`.
+
+The commands read the store given with `--store`, or `VETFLOW_STORE` when it
+is set, or the default store of the user, so they work from any folder.
+[Projects and the store](store.md) says where that is.
+
+## What happened in a run
+
+```sh
+vetflow show 01M9WETP
+```
+
+```text
+01M9WETP3WQCHG77GEWZ7BTWYS  vetflow  etl  succeeded  started 2026-12-15 09:59:10  duration 303ms
+
+TASK     STATE  PREV     ATTEMPT  STARTED              DURATION
+extract  done   running  1        2026-12-15 09:59:10  301ms
+total    done   running  1        2026-12-15 09:59:10  0ms
+peak     done   running  1        2026-12-15 09:59:10  1ms
+load     done   running  1        2026-12-15 09:59:10  0ms
+```
+
+`show` lists the tasks of a run with their state, the state before it, the
+attempt number, when they started and how long they took. `task` shows the
+full history of one task and its stored output.
+
+```sh
+vetflow task 01M9WETP/peak
+```
+
+```text
+01M9WETP3WQCHG77GEWZ7BTWYS/peak  done  attempt 1  duration 1ms
+
+AT                   ATTEMPT  STATE    ACTOR      REASON
+2026-12-15 09:59:10  0        pending  scheduler
+2026-12-15 09:59:10  1        running  scheduler
+2026-12-15 09:59:10  1        done     scheduler
+
+output
+{
+  "sensor": "b",
+  "value": 42.0
+}
+```
+
+Each entry of the history has its time, the attempt, the new state, who
+caused it and why. The actor is `scheduler` for the engine's own steps,
+`policy` for a retry and `user:<name>` for a request from the command line.
+The reason of a retry carries the error of the attempt that failed, as in
+`retry in 200ms: ConnectionError: 429 Too Many Requests`, and the reason of a
+failure carries the last error. States are described in
+[Tasks and flows](tasks.md#task-states).
 
 ## Following a run live
 
@@ -92,72 +97,67 @@ prints one line per change of state instead, and with `--json` one history
 entry per line. It exits with an error when the run fails or is cancelled, so
 a script can wait for a run with it.
 
-## Projects on one machine
-
-`vetflow register` records a project, its folder and the command that serves
-its flows, such as a Rust binary with a `Daemon`, so that one supervisor per
-machine can start it and keep it running. The name comes from `pyproject.toml`
-or `Cargo.toml` in the folder, the same name its flows carry, and `--name`
-sets another one. The program is looked up in `PATH` when registering, so the
-supervisor does not depend on the environment it starts with. Registering is
-the only command that creates the store when it does not exist yet.
+## Steering a run
 
 ```sh
-vetflow service install          # once per machine
-cd ~/src/weather
-vetflow register -- ./target/release/weather-daemon
-vetflow ps
+vetflow pause 01M9WETP
+vetflow resume 01M9WETP
+vetflow cancel 01M9WETP/load --downstream
+vetflow retry 01M9WETP/clean
 ```
-
-```text
-PROJECT  STATE    PID    SINCE                NEXT RUN             FOLDER
-weather  running  41872  2026-12-14 18:02:11  2026-12-15 06:00:00  /home/me/src/weather
-```
-
-`vetflow supervise` starts the command of every registered project in its
-folder, with `VETFLOW_STORE` pointing to its own store so their runs land
-where `vetflow ps` looks. A process that exits is started again after a pause
-that doubles from one second up to a minute, and `ps` shows it as
-`restarting` with the reason. Registering, changing or unregistering a
-project takes effect within a second. Only one supervisor works on a store,
-and a second one waits until the first stops. Stopping the supervisor with
-Ctrl-C, or through the service that runs it, stops the projects with it, and
-their unfinished runs continue the next time they start. If the supervisor
-alone is killed, its projects keep running and have to be stopped by hand.
-
-`vetflow unregister <project>` stops its process and removes the record, and
-leaves its runs in the store. The process gets SIGTERM first, so a
-`vf.serve` or a Rust daemon can let its tasks finish and free its runs, and it
-is killed only if it is still running 15 seconds later. Registering a project
-again with another command or folder stops the old process the same way.
-
-`vetflow service install` runs the supervisor as a service of the user, a
-systemd user unit on Linux and a launchd agent on macOS, started at login and
-restarted if it stops. The service gets the store and the `PATH` of the shell
-that installed it, and installed from the Python package it starts
-`python -m vetflow`. `--dry-run` prints the service file and the commands
-instead of running them, which also helps to write a system-wide unit by hand.
-On Linux a user service stops at logout unless lingering is enabled with
-`loginctl enable-linger`, and the command says so when it is not. Its output
-goes to `journalctl --user -u vetflow` on Linux and to
-`~/Library/Logs/vetflow.log` on macOS. On Windows, start `vetflow supervise`
-from Task Scheduler for now. `vetflow service uninstall` stops the service and
-removes it, and registered projects stay.
-
-## Control semantics
 
 | Action | Effect |
 | --- | --- |
-| `pause` | No new task starts. Running tasks finish; their results are kept. |
+| `pause` | No new task starts. Running tasks finish, and their results are kept. |
 | `pause --hard` | Running tasks are also stopped and return to `pending`. |
 | `resume` | Scheduling continues from the current state. |
-| `cancel <task>` | The running attempt is stopped; the task becomes `cancelled`, and tasks that need it become `skipped`. |
-| `cancel --downstream` | The task and every task that depends on it become `cancelled`. |
+| `cancel <run>/<task>` | The running attempt is stopped, the task becomes `cancelled`, and the tasks that need it become `skipped`. |
+| `cancel <run>/<task> --downstream` | The task and every task that depends on it become `cancelled`. |
 | `cancel <run>` | Every unfinished task becomes `cancelled`. |
-| `retry` | A `failed` or `cancelled` task, and its `skipped` dependants, return to `pending` in the same run, with all their retries again. Attempts continue from the last number. A finished run reopens as `running`, and the daemon (or `Engine::resume`) continues it. |
+| `retry <run>/<task>` | A `failed` or `cancelled` task, and its `skipped` dependants, return to `pending` in the same run, with all their retries again. Attempts continue from the last number. A finished run reopens as `running`, and a daemon or `vf.resume` continues it. |
 
 A cancelled task stops at its next `await` in Rust. A Python function, or
 blocking work in Rust, cannot be interrupted halfway, so the task becomes
 `cancelled` at once while the function keeps running in the background until
-it returns, and its result is thrown away. Every
-action is recorded in the transition history with the user who requested it.
+it returns, and its result is thrown away. Every action is recorded in the
+history with the user who requested it.
+
+`resume` on the command line continues a paused run. A run whose process died
+is continued by a daemon or by `vf.resume`, as
+[Crashes and resume](durability.md) explains.
+
+## In scripts
+
+With `--json` every command prints JSON instead of a table, a list of runs for
+`runs`, and an object with the run, its parameters and its tasks for `show`,
+or with the history and the output for `task`. Times are in Unix
+milliseconds.
+
+```sh
+vetflow runs --json --flow report --limit 1 | jq -r '.[0].state'
+```
+
+## All the commands
+
+```sh
+vetflow runs [--project P] [--flow F] [--limit N]  # list runs, newest first
+vetflow show <run>                          # tasks of a run with states and times
+vetflow watch [<run>]                       # follow a run live until it ends
+vetflow task <run>/<task>                   # one task: history, attempts, output
+
+vetflow pause <run> [--hard]
+vetflow resume <run>
+vetflow cancel <run>                        # the whole run
+vetflow cancel <run>/<task> [--downstream]  # one task, or the task and its branch
+vetflow retry <run>/<task>                  # re-run it and what depends on it
+
+vetflow register [--name N] -- <command>    # let the supervisor start this project
+vetflow unregister <project>
+vetflow ps                                  # registered projects, their process and next run
+vetflow supervise                           # start every registered project and keep it running
+vetflow service install | uninstall         # run the supervisor as a service of this user
+```
+
+The last five are explained in [The supervisor](supervisor.md). Logs per
+task, a timeline, statistics over many runs, approvals, replay and a terminal
+UI are designed in [Operations](design/operations.md).
