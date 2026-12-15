@@ -60,6 +60,7 @@ earlier formats left in the folder, whose runs only the older vetflow reads.
 ```sh
 vetflow runs [--project P] [--flow F] [--state S]  # list runs
 vetflow show <run>                          # tasks of a run with states and times
+vetflow watch [<run>]                       # follow a run live until it ends
 vetflow task <run>/<task>                   # one task: history, attempts, checks, cost
 vetflow logs <run>/<task> [--attempt N] [--follow]
 vetflow timeline <run>                      # Gantt of the run in the terminal
@@ -86,6 +87,25 @@ vetflow identity init                       # create the user key in the OS keyr
 vetflow peer add <name> <public key>        # trust another daemon
 vetflow peer list | remove <name>
 ```
+
+## Following a run live
+
+`vetflow watch` follows a run until it ends, the newest one when no run is
+given. In a terminal it keeps one line per task and redraws them as the run
+goes on, with a spinner on the tasks that are running and a mark on those
+that finished.
+
+```text
+⠼ 01M9V4E4RPZB  weather  report  running  2.1s
+  ✔ fetch    done     1.5s
+  ⠸ average  running  0.6s  attempt 2
+  · report   pending
+```
+
+When the output is not a terminal, for example in a pipe or a CI log, it
+prints one line per change of state instead, and with `--json` one history
+entry per line. It exits with an error when the run fails or is cancelled, so
+a script can wait for a run with it.
 
 ## Projects on one machine
 

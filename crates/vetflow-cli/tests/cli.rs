@@ -101,6 +101,55 @@ async fn inspects_a_run_with_a_retry_and_a_skip() {
     );
 }
 
+#[tokio::test]
+async fn watch_follows_a_run_until_it_ends() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-watch-{}.db", ulid::Ulid::generate())),
+    );
+    let flow = Flow::new("watched")
+        .task(Task::new("slow", |_| async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            Ok(json!(1))
+        }))
+        .task(
+            Task::new("broken", |_| async {
+                Err::<Value, _>(TaskError::msg("always"))
+            })
+            .after(["slow"]),
+        );
+    let engine = Engine::new(&store.0);
+    let running = tokio::spawn(async move { engine.run(&flow, json!({})).await });
+    let run_id = wait_for(&store.0, "the run to start", |_, _| true).await;
+
+    // Not a terminal here, so it prints one line per change of state.
+    let path = store.0.clone();
+    let (ok, stdout, stderr) =
+        tokio::task::spawn_blocking(move || vetflow(&path, &["watch", &run_id[..10]]))
+            .await
+            .unwrap();
+    running.await.unwrap().unwrap();
+    assert!(!ok, "a failed run is an error");
+    assert!(stderr.contains("failed"), "{stderr}");
+    assert!(stdout.contains("slow  done  attempt 1"), "{stdout}");
+    assert!(
+        stdout.contains("broken  failed  attempt 1  always"),
+        "{stdout}"
+    );
+    assert!(stdout.trim_end().ends_with("run  failed"), "{stdout}");
+
+    // Without a run it follows the newest, and `--json` gives one entry per line.
+    let (_, stdout, _) = vetflow(&store.0, &["watch", "--json"]);
+    let entries: Vec<Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one JSON entry per line"))
+        .collect();
+    let last = entries.last().unwrap();
+    assert_eq!(
+        (&last["task"], &last["state"]),
+        (&Value::Null, &json!("failed"))
+    );
+}
+
 #[test]
 fn reports_a_missing_store_without_creating_it() {
     let path = std::env::temp_dir().join(format!("vetflow-cli-missing-{}.db", std::process::id()));
