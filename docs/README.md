@@ -20,22 +20,25 @@ vetflow is aimed at pipelines that are slow, expensive or flaky, such as ETL
 jobs, scrapers and chains of calls to language models. Agent features are
 opt-in per task, and a flow can be plain code from start to end.
 
-## Where to start
+## How this book is organised
 
-- [Python quick start](quickstart-python.md) or
-  [Rust quick start](quickstart-rust.md). Both are first-class, and
-  [Rust or Python](rust-or-python.md) helps you choose.
-- [Tasks](tasks.md) and [Scheduler](scheduler.md) for how tasks and flows
-  behave, and [CLI](cli.md) for the command line.
+- **Getting started** builds a first flow in Python or in Rust, and helps you
+  choose between them.
+- **Building blocks** explains each piece of vetflow on its own, what it does
+  and how to use it.
+- **Design and roadmap** describes what is designed and not built yet, and the
+  decisions behind the architecture.
+
+Everything outside the last part works in the current release.
 
 ## Status
 
-vetflow is at an early stage, in version 0.0.x. The engine, the cache, resume,
-pause, cancel, retry, the Python API and the CLI work today. Verifiers,
-budgets for agents, conditional dependencies, external process runners and
-encryption at rest are designed but not built yet. The pages on tasks,
-scheduler, CLI and security describe both, and say which parts are still to
-come. The API and the store format can change between versions until 1.0.
+vetflow is at an early stage, in version 0.1. The engine, the cache, resume,
+retries, pause, cancel, schedules, the daemon, secrets, the supervisor, the
+Python API and the CLI work today. Verifiers, budgets for agents, conditional
+dependencies, external process runners and encryption at rest are designed
+but not built yet. The API and the store format can change between versions
+until 1.0.
 
 The code, the issues and the roadmap are on
 [GitHub](https://github.com/ptylabs/vetflow).
