@@ -8,6 +8,9 @@ __version__: str
 class Secret:
     def expose(self) -> str: ...
 
+class TaskLog:
+    def write(self, line: str) -> None: ...
+
 class _SecretRef(Protocol):
     kind: str
     location: str
@@ -25,10 +28,20 @@ class _TaskSpec(Protocol):
     run_if: str
     is_async: bool
     def call(
-        self, inputs: str, params: str, secrets: dict[str, Secret], failures: str
+        self,
+        inputs: str,
+        params: str,
+        secrets: dict[str, Secret],
+        failures: str,
+        task_log: TaskLog,
     ) -> str: ...
     def call_async(
-        self, inputs: str, params: str, secrets: dict[str, Secret], failures: str
+        self,
+        inputs: str,
+        params: str,
+        secrets: dict[str, Secret],
+        failures: str,
+        task_log: TaskLog,
     ) -> Future[str]: ...
 
 class _ScheduleSpec(Protocol):

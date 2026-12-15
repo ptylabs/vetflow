@@ -19,8 +19,8 @@ use pyo3::types::{PyCFunction, PyDict, PyTuple};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Error, Flow, Overlap, RunIf, RunReport, Schedule, SecretRef,
-    Task, TaskCtx, TaskError,
+    CancellationToken, Daemon, Engine, Error, Flow, Logger, Overlap, RunIf, RunReport, Schedule,
+    SecretRef, Task, TaskCtx, TaskError,
 };
 
 /// A flow as declared in Python, read from the attributes of `vetflow.Flow`.
@@ -92,6 +92,19 @@ impl PySecret {
 
     fn __str__(&self) -> &'static str {
         "[redacted]"
+    }
+}
+
+/// The log of the attempt a task body runs in. `vf.log` writes to it.
+#[pyclass(frozen, module = "vetflow")]
+struct TaskLog {
+    logger: Logger,
+}
+
+#[pymethods]
+impl TaskLog {
+    fn write(&self, line: &str) {
+        self.logger.log(line);
     }
 }
 
@@ -338,15 +351,18 @@ async fn call_python(
         let value = SecretString::from(ctx.secret(name)?.expose());
         secrets.push((name.clone(), PySecret { value }));
     }
-    let arguments = (inputs, params, secrets, failures);
+    let log = TaskLog {
+        logger: ctx.logger(),
+    };
+    let arguments = (inputs, params, secrets, failures, log);
     let output = if is_async {
         call_coroutine(&call, arguments).await
     } else {
         ctx.blocking(move || {
             Python::attach(|py| {
-                let (inputs, params, secrets, failures) = arguments;
+                let (inputs, params, secrets, failures, log) = arguments;
                 let secrets = secrets_dict(py, secrets)?;
-                call.call1(py, (inputs, params, secrets, failures))?
+                call.call1(py, (inputs, params, secrets, failures, log))?
                     .extract::<String>(py)
             })
             .map_err(|err| err.to_string())
@@ -358,8 +374,8 @@ async fn call_python(
 }
 
 /// What a Python task body receives: inputs, run parameters and failed
-/// dependencies as JSON text, and its secrets.
-type Arguments = (String, String, Vec<(String, PySecret)>, String);
+/// dependencies as JSON text, its secrets, and the attempt's log.
+type Arguments = (String, String, Vec<(String, PySecret)>, String, TaskLog);
 
 fn secrets_dict(py: Python<'_>, secrets: Vec<(String, PySecret)>) -> PyResult<Bound<'_, PyDict>> {
     let given = PyDict::new(py);
@@ -376,9 +392,9 @@ fn secrets_dict(py: Python<'_>, secrets: Vec<(String, PySecret)>) -> PyResult<Bo
 async fn call_coroutine(call: &Py<PyAny>, arguments: Arguments) -> Result<String, String> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let future = Python::attach(|py| -> PyResult<Py<PyAny>> {
-        let (inputs, params, secrets, failures) = arguments;
+        let (inputs, params, secrets, failures, log) = arguments;
         let secrets = secrets_dict(py, secrets)?;
-        let future = call.call1(py, (inputs, params, secrets, failures))?;
+        let future = call.call1(py, (inputs, params, secrets, failures, log))?;
         let sender = Mutex::new(Some(sender));
         let done = PyCFunction::new_closure(
             py,
@@ -444,6 +460,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cli, m)?)?;
     m.add_function(wrap_pyfunction!(to_mermaid, m)?)?;
     m.add_class::<PySecret>()?;
+    m.add_class::<TaskLog>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

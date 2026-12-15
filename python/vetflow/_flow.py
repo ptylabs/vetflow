@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextvars
 import hashlib
 import inspect
 import json
@@ -38,6 +39,27 @@ else:
 
 
 RunIf = Literal["all_succeeded", "all_done", "any_failed"]
+
+# The log of the attempt running in this thread or this asyncio task.
+_current_log: contextvars.ContextVar[_core.TaskLog | None] = contextvars.ContextVar(
+    "vetflow_log", default=None
+)
+
+
+def log(message: object) -> None:
+    """Adds ``message`` to the log of the task attempt that is running, which
+    ``vetflow logs`` shows. The task's secrets are replaced in it before it
+    is saved. Outside a task, as when a test calls the function directly, it
+    prints the message to stderr instead.
+
+    Limit: it finds the attempt through a context variable, so a thread the
+    task starts itself writes to stderr unless it runs in a copy of the
+    context, as ``contextvars.copy_context().run`` gives."""
+    task_log = _current_log.get()
+    if task_log is None:
+        print(message, file=sys.stderr)
+    else:
+        task_log.write(str(message))
 
 
 class Failures(dict[str, str]):
@@ -439,12 +461,17 @@ class _Spec:
         params: str,
         secrets: dict[str, _core.Secret],
         failures: str,
+        task_log: _core.TaskLog,
     ) -> str:
         """Runs the body of a plain task. Called by the engine with JSON text,
-        the task's secrets and the dependencies that did not succeed, on a
-        thread of its own."""
+        the task's secrets, the dependencies that did not succeed and the
+        attempt's log, on a thread of its own."""
         kwargs = self._arguments(inputs, params, secrets, failures)
-        return self._output(self.task.fn(**kwargs))
+        token = _current_log.set(task_log)
+        try:
+            return self._output(self.task.fn(**kwargs))
+        finally:
+            _current_log.reset(token)
 
     def call_async(
         self,
@@ -452,6 +479,7 @@ class _Spec:
         params: str,
         secrets: dict[str, _core.Secret],
         failures: str,
+        task_log: _core.TaskLog,
     ) -> concurrent.futures.Future[str]:
         """Starts the body of an ``async def`` task on the shared event loop
         and returns at once. The engine waits for the future, and cancels it
@@ -459,6 +487,9 @@ class _Spec:
         kwargs = self._arguments(inputs, params, secrets, failures)
 
         async def body() -> str:
+            # Each asyncio task has its own copy of the context, so this
+            # reaches only the coroutines of this attempt.
+            _current_log.set(task_log)
             return self._output(await self.task.fn(**kwargs))
 
         return asyncio.run_coroutine_threadsafe(body(), _event_loop())
