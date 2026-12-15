@@ -25,17 +25,23 @@ path = "../../examples/daemon.rs"
 [dependencies]
 blake3.workspace = true
 croner.workspace = true
+getrandom.workspace = true
 jiff.workspace = true
 rusqlite.workspace = true
 secrecy.workspace = true
+snow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "process"] }
 tokio-util.workspace = true
 tracing.workspace = true
 ulid.workspace = true
 zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+command-fds.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "signal"] }

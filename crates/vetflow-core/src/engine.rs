@@ -12,6 +12,7 @@ use tokio::task::{Id, JoinError, JoinSet};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::channel::RunKey;
 use crate::flow::{Plan, RunIf, Task, TaskCtx, TaskError, TaskFuture};
 use crate::logs::{LogLine, Logger};
 use crate::secret::{redact_text, redact_value};
@@ -231,8 +232,21 @@ enum Stop {
 
 enum Outcome {
     Ok(Value),
-    Err(String),
+    /// The attempt failed, and `retry` says whether retries left apply.
+    Err {
+        message: String,
+        retry: bool,
+    },
     Stopped,
+}
+
+impl Outcome {
+    fn failed(message: impl Into<String>) -> Self {
+        Self::Err {
+            message: message.into(),
+            retry: true,
+        }
+    }
 }
 
 /// Proof that this execution owns the run.
@@ -262,6 +276,9 @@ struct Exec<'f> {
     /// takes them from to save them.
     log_sender: Sender<LogLine>,
     log_receiver: Receiver<LogLine>,
+    /// Made for this execution and dropped with it, so a key never outlives
+    /// the process that runs the run.
+    run_key: Arc<RunKey>,
 }
 
 /// Covers errors and a dropped run future. The run becomes free at once
@@ -309,6 +326,7 @@ impl<'f> Exec<'f> {
             lease,
             log_sender,
             log_receiver,
+            run_key: Arc::new(RunKey::generate()),
         }
     }
 
@@ -692,6 +710,7 @@ impl<'f> Exec<'f> {
                         cancel: cancel.clone(),
                         secrets: secrets.clone(),
                         logger,
+                        run_key: Arc::clone(&self.run_key),
                     };
                     ((task.body)(ctx), secrets.into_values().collect())
                 }
@@ -704,13 +723,16 @@ impl<'f> Exec<'f> {
                     let result = match timeout {
                         Some(limit) => match tokio::time::timeout(limit, work).await {
                             Ok(result) => result,
-                            Err(_) => return Outcome::Err(format!("timed out after {limit:?}")),
+                            Err(_) => return Outcome::failed(format!("timed out after {limit:?}")),
                         },
                         None => work.await,
                     };
                     match result {
                         Ok(value) => Outcome::Ok(value),
-                        Err(err) => Outcome::Err(err.to_string()),
+                        Err(err) => Outcome::Err {
+                            message: err.to_string(),
+                            retry: err.retry,
+                        },
                     }
                 };
                 tokio::select! {
@@ -738,10 +760,10 @@ impl<'f> Exec<'f> {
             Ok(pair) => pair,
             Err(err) => (
                 err.id(),
-                Outcome::Err(if err.is_panic() {
-                    "panicked".into()
+                Outcome::failed(if err.is_panic() {
+                    "panicked"
                 } else {
-                    "aborted".into()
+                    "aborted"
                 }),
             ),
         };
@@ -766,7 +788,10 @@ impl<'f> Exec<'f> {
         let secrets: Vec<&Secret> = secrets.iter().map(Arc::as_ref).collect();
         let outcome = match outcome {
             Outcome::Ok(value) => Outcome::Ok(redact_value(value, &secrets)),
-            Outcome::Err(message) => Outcome::Err(redact_text(&message, &secrets)),
+            Outcome::Err { message, retry } => Outcome::Err {
+                message: redact_text(&message, &secrets),
+                retry,
+            },
             Outcome::Stopped => Outcome::Stopped,
         };
         match outcome {
@@ -793,9 +818,9 @@ impl<'f> Exec<'f> {
                     Some(&hash),
                 )?;
             }
-            Outcome::Err(message) => {
+            Outcome::Err { message, retry } => {
                 let task = &self.flow.tasks[i].name;
-                if failures < self.flow.tasks[i].retries {
+                if retry && failures < self.flow.tasks[i].retries {
                     let delay = backoff(self.flow.tasks[i].retry_delay, failures);
                     tracing::warn!(
                         run = %self.run_id,

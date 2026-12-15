@@ -18,11 +18,13 @@
 //! # Ok(()) }
 //! ```
 
+pub mod channel;
 mod daemon;
 mod engine;
 mod flow;
 mod location;
 mod logs;
+mod process;
 mod schedule;
 mod schema;
 mod secret;
@@ -34,6 +36,7 @@ pub use engine::{Engine, RunReport};
 pub use flow::{Flow, RunIf, Task, TaskCtx, TaskError};
 pub use location::{default_store, older_default_stores};
 pub use logs::{LogEntry, Logger};
+pub use process::Process;
 pub use schedule::{Overlap, Schedule};
 pub use schema::STORE_FORMAT;
 pub use secret::{Secret, SecretRef};

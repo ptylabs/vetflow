@@ -17,6 +17,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Daemon with cron schedules | Yes | Yes, `vf.serve` |
 | Secrets | Yes | Yes |
 | Task logs | `ctx.log` | `vf.log` |
+| Programs as tasks, with the `process` runner | `Task::process` | Not yet |
 | Cooperative cancellation (`ctx.cancel`) | Yes | Not yet |
 | Cache invalidated when the task code changes | By hand, with `.version()` | Yes, from a hash of the source |
 | Type checks | When an input is read, with `serde` | Inputs and outputs, from the type hints |
@@ -34,7 +35,7 @@ with model providers, the integration is written in Python on top of the
 engine instead of being rebuilt in Rust. A Rust program gets the same
 behaviour by plugging its own client into the same engine interface.
 
-Tasks in other languages will run through the process runner, which starts
-any executable as a task and talks to it over an authenticated channel, so
-one flow can mix Rust, Python and anything else. Until then, the CLI with
-`--json` and the SQLite store can be read from any language.
+Tasks in other languages run through the [process runner](design/runners.md),
+which starts any executable as a task and talks to it over an authenticated
+channel, so one flow can mix Rust, Python and anything else. Besides, the CLI
+with `--json` and the SQLite store can be read from any language.

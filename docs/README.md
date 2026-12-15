@@ -37,9 +37,9 @@ Everything outside the last part works in the current release.
 
 vetflow is at an early stage, in version 0.1. The engine, the cache, resume,
 retries, pause, cancel, schedules, the daemon, secrets, the supervisor, the
-Python API and the CLI work today. Verifiers, budgets for agents, conditional
-dependencies, external process runners and encryption at rest are designed
-but not built yet. The API and the store format can change between versions
+Python API, the CLI and process tasks from Rust work today. Verifiers,
+budgets for agents, conditional dependencies and encryption at rest are
+designed but not built yet. The API and the store format can change between versions
 until 1.0.
 
 The code, the issues and the roadmap are on
