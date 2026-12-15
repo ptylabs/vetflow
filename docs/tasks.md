@@ -1,7 +1,8 @@
 # Tasks
 
-A task is the unit vetflow schedules, caches, verifies and records. This page
-describes the module level: how a task is declared and what it can execute.
+A task is the unit vetflow schedules, caches and records. This page describes
+how a task is declared, what it receives and returns, and the options that
+change how it runs.
 
 ## Declaring a task
 
@@ -95,14 +96,15 @@ and the logs is described in [Security](security.md#1-secrets).
 
 | Option | Meaning |
 | --- | --- |
+| `name` | The task's name, the function's name unless set. |
 | `cache` | Reuse a stored result when the cache key matches. |
 | `retries`, `timeout` | Retry on error; fail after a time limit. |
-| `verify` | Verifiers that must pass before the task counts as done. |
-| `on_fail` | What to do when a verifier fails (see below). |
-| `budget` | Limits on tokens, cost, wall time and steps. |
-| `runner` | Where the task executes (see below). |
-| `secrets`, `allow`, `labels` | Secrets, granted network and files, data labels; see [Security](security.md). |
-| `depends_on` | Extra dependencies; see [Scheduler](scheduler.md). |
+| `version` | Replaces the hash of the code in the cache key. |
+| `secrets` | Keys and passwords the task receives; see [Security](security.md). |
+| `depends_on` | Tasks that must finish first without passing their output. |
+
+Verifiers, budgets and runners other than the in-process one are designed but
+not built, and are described in [Design and roadmap](design/README.md).
 
 ## Projects
 
@@ -127,62 +129,3 @@ In Python the task code is a hash of the function's source, so editing a task
 runs it again. The helpers it calls are not part of that hash, and
 `@vf.task(version="2")` replaces it when one of them changes. Rust closures
 cannot be hashed, so in Rust the version is set by hand with `.version(...)`.
-
-## Verification
-
-A task that ran ends as `done` (it declares no verifiers), `verified` (every
-verifier passed) or `failed` (an error or a rejected check that its policy
-could not fix). The full list of states is in
-[Scheduler](scheduler.md#task-states).
-
-```python
-@vf.task(
-    verify=[
-        vf.schema(Summary),                         # structure
-        vf.check(lambda s: len(s.text) < 2000),     # assertion
-        vf.judge("Does it cite only the source?"),  # LLM judge
-        vf.approve(by="ops"),                       # human gate
-    ],
-    on_fail=vf.repair(max_attempts=2),
-)
-def summarize(docs: list[Doc]) -> Summary: ...
-```
-
-Failure policies:
-
-- `vf.retry(n)` runs the task again unchanged.
-- `vf.repair(n)` runs it again with the verifier's feedback as an extra input,
-  so an agent can correct its own output.
-- `vf.escalate()` pauses the run until a human decides.
-- `vf.abort()` fails the run.
-
-## Runners
-
-| Runner | Runs | Use |
-| --- | --- | --- |
-| `inline` (default) | The Python or Rust function, in process | Most tasks |
-| `process` | Any executable; JSON messages over an authenticated channel | Shell, Node, Go, legacy scripts |
-| `wasm` (later) | A WebAssembly component, sandboxed | Untrusted or agent-generated code |
-| `container` (later) | An OCI image | Heavy or isolated environments |
-
-```python
-notify = vf.process("notify", cmd=["node", "notify.js"], depends_on=[publish])
-```
-
-## Dynamic tasks
-
-A task can emit new tasks while it runs. They are stored, cached, verified and
-replayed like static ones.
-
-```python
-@vf.task
-def plan(goal: str, ctx: vf.Context) -> None:
-    for step in agent.plan(goal):
-        ctx.spawn(do_step, step)
-```
-
-## Budgets and the journal
-
-Every LLM call, tool call and external effect inside a task is written to the
-run journal with its cost. Budgets are checked against it, and
-`vetflow replay` uses it to re-execute a run with the recorded responses.
