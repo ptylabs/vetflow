@@ -692,3 +692,27 @@ async fn a_fatal_error_skips_the_retries_left() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(report.tasks["doomed"], TaskState::Failed);
 }
+
+#[tokio::test]
+async fn a_large_output_succeeds_with_a_note_in_the_history() {
+    let store = TempStore::new();
+    let flow = Flow::new("f")
+        .task(Task::new("big", |_| async {
+            Ok(json!("x".repeat(2 * 1024 * 1024)))
+        }))
+        .task(Task::new("small", |_| async { Ok(json!("x")) }));
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    let s = Store::open(&store.0).unwrap();
+    let done_reason = |task: &str| {
+        s.history(&report.run_id)
+            .unwrap()
+            .into_iter()
+            .rfind(|h| h.task.as_deref() == Some(task))
+            .unwrap()
+            .reason
+    };
+    let note = done_reason("big").expect("a note on the large output");
+    assert!(note.starts_with("large output of 2.0 MB"), "{note}");
+    assert_eq!(done_reason("small"), None);
+}

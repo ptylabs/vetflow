@@ -81,11 +81,37 @@ email would not happen again even when you wanted it to.
 A cached output is one of the outputs in the store, kept by the hash of its
 content, so two tasks that produce the same value share one copy. Entries do
 not expire, and a store keeps every cached output until the file is deleted.
-Large outputs make the store grow, which is one more reason to write big data
-to a file or a table and return where it is. Pruning old runs and outputs is
-tracked in [#56](https://github.com/ptylabs/vetflow/issues/56), and keeping
-large outputs outside the store in
-[#48](https://github.com/ptylabs/vetflow/issues/48).
+`vetflow prune` deletes old runs and the outputs only they used, but it keeps
+the cache whole, as [Watching and steering runs](cli.md#cleaning-up-old-runs)
+explains.
+
+## Large outputs
+
+Every output is kept in the store, so an output of many megabytes grows the
+file by that much on every run that produces something new. vetflow still
+stores it, and the task succeeds, but an output over 1 MB gets a note in its
+history, such as `large output of 2.0 MB kept in the store, write big data to
+a file and return its path`, and a warning in the log.
+
+Large data belongs in a file, a table or an object store, with the task
+returning where it put it, such as a path, a URL or a row id. The
+[Large files](etl/large-files.md) chapter shows the pattern. With the cache,
+that reference needs care. A cache hit returns the reference stored the first
+time without running the task, so whatever it points to has to still be
+there. Two habits keep it safe.
+
+- Put something that identifies the content in the name, such as the day or
+  the hash of the inputs, as in `orders-2026-12-01.json`, so a different input
+  never reuses an old file by mistake.
+- Do not delete those files while the cache can still return them. When they
+  have to go, give the task a new `version` so it runs again and writes them
+  anew.
+
+vetflow does not store files for you. Where large data should live depends on
+where it goes next, a local folder, a bucket or a database, and a store of
+files kept by vetflow would be one more place to keep in step with the cache
+and with `prune`. A task that writes the file itself, under a name it chooses,
+stays simple and works with any of them.
 
 Two projects never share cached outputs, even when both have a flow and a
 task with the same name and the same inputs.
