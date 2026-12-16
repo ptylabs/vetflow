@@ -30,6 +30,7 @@ Issues = "https://github.com/ptylabs/vetflow/issues"
 [dependency-groups]
 dev = [
     "pytest>=8",
+    "pytest-cov>=6",
     "ruff>=0.8",
 ]
 
@@ -62,3 +63,8 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.coverage.run]
+source = ["vetflow"]
+# Also measures the Python processes the tests start, such as `python -m vetflow`.
+patch = ["subprocess"]
