@@ -442,7 +442,7 @@ fn show(store: &Store, run: &str, json: bool) -> Result {
                 output::or_dash(t.previous),
                 t.attempt.to_string(),
                 output::or_dash(t.started_at.map(output::time)),
-                output::or_dash(t.duration_ms.map(output::duration)),
+                output::or_dash(t.attempt_ms.map(output::duration)),
             ]
         })
         .collect();
@@ -480,9 +480,10 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
         return Ok(());
     }
     println!(
-        "{run_id}/{name}  {}  attempt {}  duration {}\n",
+        "{run_id}/{name}  {}  attempt {}  took {}  total {}\n",
         row.state,
         row.attempt,
+        output::or_dash(row.attempt_ms.map(output::duration)),
         output::or_dash(row.duration_ms.map(output::duration)),
     );
     let rows: Vec<Vec<String>> = history

@@ -110,7 +110,7 @@ fn draw(bar: &ProgressBar, task: &TaskRow, width: usize) {
     let state = task.state.parse::<TaskState>().ok();
     // `cancelled`, the longest state, has 9 characters.
     let mut text = format!("{:<width$}  {:<9}", task.task, task.state);
-    if let Some(ms) = task.duration_ms {
+    if let Some(ms) = task.attempt_ms {
         text.push_str(&format!("  {}", output::duration(ms)));
     }
     if task.attempt > 1 {
