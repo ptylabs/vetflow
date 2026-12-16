@@ -1,0 +1,3 @@
+[registry]
+# New crate versions are picked only once they have been public this long.
+global-min-publish-age = "7 days"
