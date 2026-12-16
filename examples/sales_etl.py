@@ -53,9 +53,6 @@ def fetch_rates(day: str) -> dict[str, float]:
     return {"EUR": 1.0, "USD": round(rng.uniform(0.9, 0.95), 4), "GBP": 1.17}
 
 
-# The flow.
-
-
 @dataclass
 class Total:
     product: str
