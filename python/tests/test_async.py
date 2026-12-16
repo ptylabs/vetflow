@@ -8,6 +8,7 @@ import sys
 import textwrap
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,7 @@ def store(tmp_path: Path) -> Path:
 
 
 def reasons(store: Path, task: str) -> list[str]:
-    with sqlite3.connect(store) as conn:
+    with closing(sqlite3.connect(store)) as conn:
         rows = conn.execute(
             "SELECT reason FROM transitions WHERE task = ? AND reason IS NOT NULL",
             (task,),

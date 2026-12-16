@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -67,7 +68,7 @@ def test_two_projects_with_the_same_flow_keep_their_own_cache(tmp_path: Path) ->
     assert vf.run(weather, store=store).ok
     assert CALLS == ["extract", "extract"]
 
-    with sqlite3.connect(store) as db:
+    with closing(sqlite3.connect(store)) as db:
         projects = [row[0] for row in db.execute("SELECT project FROM runs")]
     assert sorted(projects) == ["sales", "weather", "weather"]
 
@@ -97,7 +98,7 @@ def test_without_a_store_runs_go_to_the_user_data_folder(tmp_path: Path) -> None
     subprocess.run([sys.executable, str(script)], env=env, check=True)
 
     store = tmp_path / ".local" / "share" / "vetflow" / "store-v2.db"
-    with sqlite3.connect(store) as db:
+    with closing(sqlite3.connect(store)) as db:
         assert db.execute("SELECT project, flow FROM runs").fetchall() == [
             ("home", "etl")
         ]
