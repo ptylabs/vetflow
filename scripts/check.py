@@ -1,6 +1,6 @@
 """Runs every check a change has to pass, the same way locally and in CI.
 
-    python3 scripts/check.py [rust | deny | python | docs] ...
+    python3 scripts/check.py [rust | deny | python | installed | docs] ...
 
 With no group it runs them all. It stops at the first command that fails and
 exits with its code. CI runs one group per job, and the pre-push hook in
@@ -60,6 +60,9 @@ CHECKS = {
             "--cov",
             f"--cov-fail-under={PYTHON_COVERAGE}",
         ],
+    ],
+    "installed": [
+        [sys.executable, "scripts/check_installed.py"],
     ],
     "docs": [
         ["uvx", "typos@1.53.0"],
