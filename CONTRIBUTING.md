@@ -113,7 +113,8 @@ python3 scripts/check.py rust deny
 ```
 
 It needs the Rust toolchain, [uv](https://docs.astral.sh/uv/), Node.js for
-`npx`, `cargo install cargo-deny` and `cargo install mdbook`. Turn on the
+`npx`, and the tools from `cargo install cargo-deny cargo-llvm-cov mdbook`.
+Turn on the
 pre-push hook once per clone, so a push that would fail CI stops on your
 machine:
 
@@ -124,3 +125,7 @@ git config core.hooksPath .githooks
 Pull requests merge only when the `gate` check is green and the branch is up
 to date with `main`. The `gate` job passes only when every other CI job
 passed, so no check can be skipped or left optional.
+
+The Rust and Python tests also measure line coverage and fail below the
+minimums at the top of `scripts/check.py`. When a change raises the coverage,
+raise the minimum with it. It is never lowered.
