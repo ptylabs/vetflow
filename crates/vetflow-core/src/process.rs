@@ -1,9 +1,6 @@
-//! The `process` runner: a task whose body is another program.
-//!
-//! The program starts with an empty environment, in a new empty folder that
-//! is deleted when the attempt ends, with stdin closed. It finds the runner
-//! channel on file descriptor 3 (see [`crate::channel`]), and everything it
-//! writes to stdout or stderr goes to the attempt's log line by line.
+//! The `process` runner: a task whose body is another program. It starts with
+//! an empty environment, in a temporary folder, with stdin closed and the
+//! runner channel on file descriptor 3.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -82,9 +79,7 @@ impl Process {
 }
 
 impl Task {
-    /// A task that runs `process`. The command is part of the task's version,
-    /// so changing it runs the task again instead of answering from the
-    /// cache.
+    /// A task that runs `process`. The command is part of the task's version.
     pub fn process(name: impl Into<String>, process: Process) -> Self {
         let version = blake3::hash(json!(process).to_string().as_bytes())
             .to_hex()
@@ -139,13 +134,11 @@ async fn run(process: &Process, ctx: TaskCtx) -> Result<Value, TaskError> {
     ];
     let result = talk(ours, &ctx).await;
     if result.is_err() {
-        // The attempt is over, whatever the program meant to do next.
         let _ = child.start_kill();
     }
     let status = child.wait().await?;
-    // The last lines are logged before the attempt ends. A program that left
-    // something running in the background with its output open would keep
-    // the readers going, so they get a moment and no more.
+    // The readers get a moment for the last lines and no more, since a program
+    // that left a background child with its output open would keep them going.
     let _ = tokio::time::timeout(OUTPUT_GRACE, wait_for_all(readers)).await;
     match result? {
         Some(value) if status.success() => Ok(value),
@@ -164,9 +157,8 @@ async fn run(process: &Process, ctx: TaskCtx) -> Result<Value, TaskError> {
     }
 }
 
-/// Opens the channel and runs the attempt over it: `start` out, then log
-/// lines until `output` or `error`. `None` means the program closed the
-/// channel without a result, which the exit status then explains.
+/// Runs the attempt over the channel. `None` means the program closed it
+/// without a result, which the exit status then explains.
 #[cfg(unix)]
 async fn talk(
     socket: std::os::unix::net::UnixStream,
@@ -227,7 +219,6 @@ async fn wait_for_all(readers: [tokio::task::JoinHandle<()>; 2]) {
     }
 }
 
-/// Sends every line of `stream` to the log until it ends.
 #[cfg(unix)]
 async fn log_lines<R: AsyncRead + Unpin>(stream: R, logger: Logger) {
     let mut lines = BufReader::new(stream).lines();

@@ -1,6 +1,3 @@
-//! Secrets reach the task body and nothing else: not the store file, not the
-//! history, not the outputs passed to other tasks.
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

@@ -1,6 +1,4 @@
-//! SQLite store: runs, the append-only transition history, content-addressed
-//! outputs, the cache and control requests. The format and its versions are
-//! in `schema.rs`.
+//! The SQLite store. Its format is in `schema.rs`.
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -12,24 +10,21 @@ use serde_json::Value;
 use crate::logs::{LogEntry, LogLine};
 use crate::{Error, Overlap, RunState, TaskState, schema};
 
-/// How long a connection waits for another one to finish writing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A pause, resume, cancel or retry request for a run, written by any process (CLI,
-/// daemon) and applied by the process that executes the run.
+/// A request written by any process and applied by the one running the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
-    /// Start no new task; running ones finish.
+    /// Running tasks finish, no new ones start.
     Pause,
-    /// Also stop running tasks; they return to `pending`.
+    /// Running tasks stop and go back to `pending`.
     PauseHard,
     Resume,
     /// Cancel the run, or one task when a task is given.
     Cancel,
     /// Cancel a task and every task that depends on it.
     CancelDownstream,
-    /// Run a failed or cancelled task again, with the tasks skipped because
-    /// of it.
+    /// Run a failed or cancelled task again, with the tasks skipped because of it.
     Retry,
 }
 
@@ -78,7 +73,6 @@ pub struct TaskSnapshot {
     pub output: Option<String>,
 }
 
-/// What a run is, as read by [`Store::run_info`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunInfo {
     pub project: String,
@@ -86,13 +80,11 @@ pub struct RunInfo {
     pub params: Value,
 }
 
-/// A project registered to be started by the supervisor: the program that
-/// serves its flows, run in its folder.
+/// A project the supervisor starts by running `command` in its folder.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct RegisteredProject {
     pub name: String,
     pub folder: PathBuf,
-    /// The program and its arguments.
     pub command: Vec<String>,
     /// Unix milliseconds.
     pub registered_at: i64,
@@ -111,28 +103,23 @@ pub struct ProjectProcess {
     pub detail: Option<String>,
 }
 
-/// Which runs [`Store::runs`] lists. Every field left as `None` lets all
-/// runs through.
+/// Which runs [`Store::runs`] lists. `None` fields let every run through.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RunFilter<'a> {
     pub project: Option<&'a str>,
-    /// Flows with this name.
     pub flow: Option<&'a str>,
-    /// Runs whose current state is this one.
     pub state: Option<RunState>,
     /// Runs created at this time or later, in Unix milliseconds.
     pub since: Option<i64>,
 }
 
-/// How many runs and stored outputs [`Store::prune`] deleted, or would
-/// delete.
+/// What [`Store::prune`] deleted, or would delete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Pruned {
     pub runs: usize,
     pub blobs: usize,
 }
 
-/// A run as listed by [`Store::runs`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct RunSummary {
     pub id: String,
@@ -144,7 +131,6 @@ pub struct RunSummary {
     pub state: Option<RunState>,
 }
 
-/// One row of the history of a run, as read back by [`Store::history`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct HistoryEntry {
     /// Position in the store; orders entries across tasks.
@@ -161,7 +147,6 @@ pub struct HistoryEntry {
     pub at: i64,
 }
 
-/// One row of the history, as written by the engine.
 pub(crate) struct Transition<'a> {
     pub run_id: &'a str,
     /// `None` for run-level transitions.
@@ -178,15 +163,12 @@ pub struct Store {
 }
 
 impl Store {
-    /// Opens or creates a store. Several processes may open the same file:
-    /// WAL lets readers work while one writer commits. A store of another
-    /// format than [`crate::STORE_FORMAT`] is refused with
-    /// [`Error::StoreFormat`] and left as it is.
+    /// Opens or creates a store. A store of another format is refused with
+    /// [`Error::StoreFormat`] and left untouched.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        // The format is checked first, so that a store this build refuses is
-        // not even switched to WAL.
+        // Checked first, so a refused store is not even switched to WAL.
         schema::prepare(&mut conn)?;
         enable_wal(&conn)?;
         conn.pragma_update(None, "foreign_keys", true)?;
@@ -247,9 +229,8 @@ impl Store {
         Ok(())
     }
 
-    /// Makes the stored triggers of a flow match `due`, a list of trigger
-    /// names with their next occurrence. Known triggers keep their due time,
-    /// so one that is overdue still fires. Triggers no longer listed go away.
+    /// Makes the stored triggers of a flow match `due`. Known triggers keep their
+    /// due time, so an overdue one still fires.
     pub(crate) fn sync_triggers(
         &mut self,
         project: &str,
@@ -274,7 +255,6 @@ impl Store {
         Ok(())
     }
 
-    /// When the trigger fires next, if it still exists.
     pub(crate) fn trigger_due(
         &self,
         project: &str,
@@ -291,11 +271,8 @@ impl Store {
             .optional()?)
     }
 
-    /// Fires an occurrence of a trigger. It starts a
-    /// run unless `overlap` says otherwise while the flow has an unfinished
-    /// run, then moves the trigger to `next`, or removes it when it has no
-    /// next occurrence. A waiting occurrence leaves the trigger as it is, so
-    /// it fires again on the next check.
+    /// Fires one occurrence and moves the trigger to `next`. A waiting occurrence
+    /// leaves the trigger as it is, so it fires again on the next check.
     pub(crate) fn fire_trigger(&mut self, occurrence: &Occurrence<'_>) -> Result<Fired, Error> {
         let Occurrence {
             project,
@@ -337,8 +314,7 @@ impl Store {
         Ok(Fired::Started(id))
     }
 
-    /// Unfinished runs of one project that nobody is executing, oldest first,
-    /// with the flow of each.
+    /// Unfinished runs of a project nobody executes, oldest first, with their flow.
     pub(crate) fn free_runs(&self, project: &str) -> Result<Vec<(String, String)>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT a.run_id, r.flow FROM active_runs a JOIN runs r ON r.id = a.run_id
@@ -365,7 +341,6 @@ impl Store {
         Ok(true)
     }
 
-    /// Project, flow and parameters of a run.
     pub fn run_info(&self, run_id: &str) -> Result<RunInfo, Error> {
         let row: Option<(String, String, String)> = self
             .conn
@@ -383,8 +358,7 @@ impl Store {
         })
     }
 
-    /// Full id of the only run whose id starts with `prefix` (ULIDs are
-    /// uppercase; the prefix is matched case-insensitively).
+    /// Full id of the only run whose id starts with `prefix`, ignoring case.
     pub fn resolve_run(&self, prefix: &str) -> Result<String, Error> {
         let prefix = prefix.to_ascii_uppercase();
         if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_alphanumeric()) {
@@ -403,8 +377,7 @@ impl Store {
         }
     }
 
-    /// Up to `limit` runs that pass `filter`, the most recent first. The
-    /// filter is applied in the query, so the limit counts matching runs.
+    /// Up to `limit` runs that pass `filter`, newest first.
     pub fn runs(&self, limit: u32, filter: RunFilter<'_>) -> Result<Vec<RunSummary>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, project, flow, created_at, state FROM (
@@ -442,17 +415,12 @@ impl Store {
         .collect()
     }
 
-    /// Deletes the finished runs created before `before`, in Unix
-    /// milliseconds, with their history, logs, control requests and the
-    /// outputs no other run and no cache entry uses. Running and paused runs
-    /// stay whatever their age, and so does the cache, which is what saves
-    /// work in later runs. With `dry_run` it only counts what it would
-    /// delete. Either way it runs as one transaction.
+    /// Deletes finished runs created before `before`, in Unix milliseconds, with
+    /// their history, logs, requests and the outputs nothing else uses. The cache
+    /// stays. With `dry_run` it only counts.
     pub fn prune(&mut self, before: i64, dry_run: bool) -> Result<Pruned, Error> {
         let tx = self.conn.transaction()?;
-        // The runs to delete and the outputs they point at, in temporary
-        // tables of this connection, emptied first in case an earlier call
-        // left rows behind.
+        // Emptied first in case an earlier call left rows behind.
         tx.execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS pruned_runs (id TEXT PRIMARY KEY);
              CREATE TEMP TABLE IF NOT EXISTS pruned_blobs (hash TEXT PRIMARY KEY);
@@ -522,7 +490,6 @@ impl Store {
         Ok(removed == 1)
     }
 
-    /// Registered projects by name.
     pub fn registered_projects(&self) -> Result<Vec<RegisteredProject>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT name, folder, command, registered_at FROM registered_projects ORDER BY name",
@@ -560,14 +527,6 @@ impl Store {
         Ok(taken == 1)
     }
 
-    /// Gives up the supervisor lease so another one can take over at once.
-    pub fn release_supervisor(&self, owner: &str) -> Result<(), Error> {
-        self.conn
-            .execute("DELETE FROM supervisor WHERE owner = ?1", [owner])?;
-        Ok(())
-    }
-
-    /// Whether some supervisor holds an unexpired lease on this store.
     pub fn supervised(&self) -> Result<bool, Error> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM supervisor WHERE lease_until > ?1)",
@@ -576,7 +535,6 @@ impl Store {
         )?)
     }
 
-    /// Records what the process of a project is doing now.
     pub fn set_project_process(
         &self,
         project: &str,
@@ -594,7 +552,6 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets the process of a project, once it is no longer supervised.
     pub fn clear_project_process(&self, project: &str) -> Result<(), Error> {
         self.conn.execute(
             "DELETE FROM project_processes WHERE project = ?1",
@@ -603,7 +560,6 @@ impl Store {
         Ok(())
     }
 
-    /// The recorded process of a project, if any.
     pub fn project_process(&self, project: &str) -> Result<Option<ProjectProcess>, Error> {
         Ok(self
             .conn
@@ -654,7 +610,6 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Saves log lines of a run in one transaction.
     pub(crate) fn add_logs(&mut self, run_id: &str, lines: &[LogLine]) -> Result<(), Error> {
         let tx = self.conn.transaction()?;
         {
@@ -669,9 +624,8 @@ impl Store {
         Ok(())
     }
 
-    /// The log lines of a task in a run, oldest first. `attempt` keeps only
-    /// that attempt's lines, and `after` only the lines saved after the one
-    /// with that `seq`, which is how a reader follows a log, starting at 0.
+    /// Log lines of a task, oldest first. `attempt` keeps one attempt and `after`
+    /// only the lines after that `seq`, which is how a reader follows a log.
     pub fn logs(
         &self,
         run_id: &str,
@@ -700,8 +654,8 @@ impl Store {
         insert_transition(&self.conn, t)
     }
 
-    /// Stores a value once, under the BLAKE3 hash of its JSON encoding.
-    /// Stores `value` as JSON and returns its hash and its size in bytes.
+    /// Stores `value` once, under the BLAKE3 hash of its JSON, and returns the
+    /// hash and the size in bytes.
     pub(crate) fn put_blob(&self, value: &Value) -> Result<(String, usize), Error> {
         let data = serde_json::to_vec(value)?;
         let hash = blake3::hash(&data).to_hex().to_string();
@@ -772,10 +726,8 @@ impl Store {
         run_state(&self.conn, run_id)
     }
 
-    /// Queues a control request for the process executing `run_id`.
-    ///
-    /// A retry of a finished run also reopens it, so that a daemon (or
-    /// [`crate::Engine::resume`]) picks it up and applies the request.
+    /// Queues a control request. A retry of a finished run also reopens it, so a
+    /// daemon or [`crate::Engine::resume`] applies it.
     pub fn request(
         &mut self,
         run_id: &str,
@@ -813,9 +765,9 @@ impl Store {
         Ok(())
     }
 
-    /// Returns the pending requests of a run in order and marks them applied.
-    /// Limit: a crash between this call and recording their effect drops the
-    /// requests; the window is one scheduling step.
+    /// Takes the pending requests of a run in order and marks them applied.
+    /// Limit: a crash before their effect is recorded drops them, a window of one
+    /// scheduling step.
     pub(crate) fn take_controls(&mut self, run_id: &str) -> Result<Vec<ControlRequest>, Error> {
         // Immediate: take the write lock first, so no request can slip in
         // between the read and the update.
@@ -854,21 +806,17 @@ impl Store {
 pub(crate) struct Occurrence<'a> {
     pub project: &'a str,
     pub flow: &'a str,
-    /// The trigger's name in the store.
     pub name: &'a str,
-    /// When the occurrence was due, in unix ms.
+    /// In Unix milliseconds.
     pub due: i64,
     /// When the trigger fires next, or `None` when it never does again.
     pub next: Option<i64>,
-    /// Parameters of the run it starts.
     pub params: &'a Value,
     pub overlap: Overlap,
 }
 
-/// What firing a trigger did.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Fired {
-    /// A run started, with this id.
     Started(String),
     /// The flow had an unfinished run, so the occurrence was let go.
     Skipped,
@@ -945,10 +893,9 @@ fn insert_transition(conn: &Connection, t: &Transition<'_>) -> Result<(), Error>
     Ok(())
 }
 
-/// Switches the store to WAL. On a new file SQLite answers `database is
-/// locked` straight away, without waiting for the busy timeout, when another
-/// connection is switching it at the same moment, so this retries for as long
-/// as the busy timeout would have waited.
+/// Switches the store to WAL. On a new file SQLite reports `database is locked`
+/// at once when another connection switches it too, so this retries for as
+/// long as the busy timeout would wait.
 fn enable_wal(conn: &Connection) -> Result<(), Error> {
     let deadline = Instant::now() + BUSY_TIMEOUT;
     loop {
@@ -1101,11 +1048,6 @@ mod tests {
             "a lapsed lease supervises nothing"
         );
         assert!(store.claim_supervisor("b", TTL).unwrap());
-
-        store.release_supervisor("a").unwrap();
-        assert!(store.supervised().unwrap(), "only the owner releases");
-        store.release_supervisor("b").unwrap();
-        assert!(store.claim_supervisor("c", TTL).unwrap());
     }
 
     #[test]
