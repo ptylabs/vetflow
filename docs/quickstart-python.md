@@ -5,7 +5,7 @@ most of what vetflow does today. It takes about ten minutes.
 
 ## Install
 
-vetflow needs Python 3.10 or newer.
+vetflow needs Python 3.11 or newer.
 
 ```sh
 pip install vetflow
