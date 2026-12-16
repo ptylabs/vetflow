@@ -1,8 +1,4 @@
-//! Durable, verifiable task orchestration. Declare flows of tasks, run them
-//! with their state in one SQLite file, and resume, pause, cancel or retry
-//! them from any process.
-//!
-//! This crate is the name to depend on. Everything lives in
+//! Durable, verifiable task orchestration. Everything lives in
 //! [`vetflow_core`] and is re-exported here.
 //!
 //! ```no_run

@@ -1,11 +1,5 @@
-//! Python bindings. The `vetflow` package declares tasks in Python and hands
-//! them to this module, which builds a `vetflow_core::Flow` and runs it with
-//! the Rust engine. Rust keeps all state, scheduling and hashing, and Python
-//! only runs the task bodies.
-//!
-//! Values cross the boundary as JSON text, so the Python side decides how to
-//! validate and convert them from the type hints. Secrets are the exception,
-//! they reach a task body as a `Secret` object and never become JSON.
+//! Python bindings. Values cross as JSON text, except secrets, which reach a
+//! task body as `Secret` objects and never become JSON.
 
 use std::future::Future;
 use std::io::IsTerminal;
@@ -35,9 +29,8 @@ struct FlowSpec {
     schedules: Vec<ScheduleSpec>,
 }
 
-/// A task as declared in Python. `call` takes the inputs and the run
-/// parameters as JSON objects in text, plus a dict of `Secret` objects, and
-/// returns the output as JSON text.
+/// A task as declared in Python. `call` takes inputs and parameters as JSON
+/// text plus a dict of `Secret` objects, and returns the output as JSON text.
 #[derive(FromPyObject)]
 struct TaskSpec {
     name: String,
@@ -71,9 +64,8 @@ struct ScheduleSpec {
     overlap: String,
 }
 
-/// A secret value given to a task body. Its `repr` and `str` are redacted,
-/// and it cannot be turned into JSON, so it only leaves the object through
-/// `expose()`.
+/// A secret value for a task body. Its `repr` and `str` are redacted and it
+/// cannot become JSON, so only `expose()` gives the value.
 #[pyclass(frozen, module = "vetflow", name = "Secret")]
 struct PySecret {
     value: SecretString,
@@ -81,7 +73,6 @@ struct PySecret {
 
 #[pymethods]
 impl PySecret {
-    /// The value itself, for handing it to the code that needs it.
     fn expose(&self) -> &str {
         self.value.expose_secret()
     }
@@ -112,9 +103,8 @@ impl TaskLog {
 /// and the outputs of the finished tasks as one JSON object in text.
 type Report = (String, String, Vec<(String, String)>, String);
 
-/// Starts a new run of the flow, or continues `run_id` when given, and blocks
-/// until it ends. Ctrl-C stops waiting and leaves the run to be resumed.
-/// Without `store` it uses the default store of the machine.
+/// Starts a run, or continues `run_id`, and blocks until it ends. Ctrl-C stops
+/// waiting and leaves the run to be resumed.
 #[pyfunction]
 #[pyo3(signature = (flow, params, store, run_id=None))]
 fn run(
@@ -146,10 +136,8 @@ fn run(
     Ok((report.run_id, report.state.to_string(), tasks, outputs))
 }
 
-/// Runs the flows on their schedules and continues their unfinished runs
-/// until a Python signal handler raises, usually `KeyboardInterrupt` on
-/// Ctrl-C. Then it stops the daemon, waits for its runs to let go and raises
-/// that exception.
+/// Runs the flows until a Python signal handler raises, usually
+/// `KeyboardInterrupt`, then stops the daemon and raises that exception.
 #[pyfunction]
 #[pyo3(signature = (flows, store, max_runs))]
 fn serve(
@@ -193,10 +181,8 @@ fn to_mermaid(flow: FlowSpec) -> PyResult<String> {
     Ok(build_flow(flow)?.to_mermaid())
 }
 
-/// Prints what the daemon does, such as a schedule that fired or was skipped
-/// and a run it continues, to stderr. Nothing else in the process listens to
-/// these events, so without it a served project says nothing. A second call,
-/// or one after the program installed its own subscriber, changes nothing.
+/// Prints daemon events to stderr, since nothing else in the process listens.
+/// Does nothing when a subscriber is already set.
 fn log_to_stderr() {
     let _ = tracing_subscriber::fmt()
         .with_target(false)
@@ -217,9 +203,7 @@ fn block_on<T: Send>(
             .build()
             .map_err(|err| PyRuntimeError::new_err(format!("cannot start the runtime: {err}")))?;
         let outcome = runtime.block_on(work);
-        // A task body may still be running Python code after Ctrl-C. Waiting
-        // for it here could take as long as the task itself, so it is left to
-        // end on its own.
+        // A body may still run Python after Ctrl-C, so it is left to end on its own.
         runtime.shutdown_background();
         outcome
     })
@@ -237,9 +221,8 @@ async fn start_or_resume(
     }
 }
 
-/// Resolves with the Python exception (usually `KeyboardInterrupt`) once a
-/// signal handler raises one. Python only runs its signal handlers when the
-/// interpreter is entered, so this enters it every 100 ms.
+/// The Python exception a signal handler raises. Handlers only run inside the
+/// interpreter, so this enters it every 100 ms.
 async fn interrupted() -> PyErr {
     loop {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -334,9 +317,8 @@ fn secret_ref(spec: SecretSpec) -> PyResult<SecretRef> {
     })
 }
 
-/// Runs a Python task body on a blocking thread, since it holds the
-/// interpreter for as long as it runs. A Python exception fails the task with
-/// its type and message, for example `ValueError: bad row`.
+/// Runs a Python body on a blocking thread, since it holds the interpreter.
+/// An exception fails the task as `Type: message`.
 async fn call_python(
     call: Arc<Py<PyAny>>,
     is_async: bool,
@@ -385,10 +367,8 @@ fn secrets_dict(py: Python<'_>, secrets: Vec<(String, PySecret)>) -> PyResult<Bo
     Ok(given)
 }
 
-/// Starts an `async def` task with `call_async`, which returns a
-/// `concurrent.futures.Future` running on the shared event loop, and waits
-/// for it without holding a thread. Dropping this future, as a timeout or a
-/// cancellation does, cancels the coroutine.
+/// Starts an `async def` body with `call_async` and waits for its future
+/// without holding a thread. Dropping this cancels the coroutine.
 async fn call_coroutine(call: &Py<PyAny>, arguments: Arguments) -> Result<String, String> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let future = Python::attach(|py| -> PyResult<Py<PyAny>> {
@@ -437,9 +417,8 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// Runs the `vetflow` command with `args`, the first being the program name,
-/// and returns its exit code. It is what the `vetflow` script installed with
-/// the Python package calls.
+/// Runs the `vetflow` command with `args` and returns its exit code, for the
+/// script the Python package installs.
 #[pyfunction]
 fn cli(py: Python<'_>, args: Vec<String>) -> u8 {
     py.detach(|| vetflow_cli::main_with_args(args))

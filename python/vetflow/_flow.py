@@ -1,12 +1,4 @@
-"""Tasks, flows and runs, on top of the Rust engine in ``vetflow._core``.
-
-A task is a plain function. A parameter named like another task of the flow
-receives that task's output and makes it a dependency. A parameter named like
-one of the task's secrets receives it as a ``Secret``. Any other parameter
-comes from the run parameters given to ``run``. Values travel between tasks
-as JSON, and the type hints of each function decide how its inputs are
-converted and how its output is checked.
-"""
+"""Tasks, flows and runs, on top of the Rust engine in ``vetflow._core``."""
 
 from __future__ import annotations
 
@@ -47,14 +39,12 @@ _current_log: contextvars.ContextVar[_core.TaskLog | None] = contextvars.Context
 
 
 def log(message: object) -> None:
-    """Adds ``message`` to the log of the task attempt that is running, which
-    ``vetflow logs`` shows. The task's secrets are replaced in it before it
-    is saved. Outside a task, as when a test calls the function directly, it
-    prints the message to stderr instead.
+    """Adds ``message`` to the running attempt's log, with the task's secrets
+    replaced. Outside a task it prints to stderr.
 
-    Limit: it finds the attempt through a context variable, so a thread the
-    task starts itself writes to stderr unless it runs in a copy of the
-    context, as ``contextvars.copy_context().run`` gives."""
+    Limit: a thread the task starts itself writes to stderr unless it runs in a
+    copy of the context, as ``contextvars.copy_context().run`` gives.
+    """
     task_log = _current_log.get()
     if task_log is None:
         print(message, file=sys.stderr)
@@ -63,10 +53,10 @@ def log(message: object) -> None:
 
 
 class Failures(dict[str, str]):
-    """The dependencies of a task that did not succeed, by name, each with its
-    state and the reason, such as ``failed: disk full``. A task receives it
-    in a parameter annotated with this type. It is only ever non-empty for a
-    task with ``run_if="all_done"`` or ``run_if="any_failed"``."""
+    """Dependencies that did not succeed, with their state and reason. A
+    parameter annotated with this type receives them when ``run_if`` is not the
+    default.
+    """
 
     __module__ = "vetflow"
 
@@ -203,8 +193,7 @@ _TASK_STATES = ["done", "failed", "skipped", "cancelled", "running", "pending"]
 
 
 class RunFailed(Exception):
-    """A run that did not succeed, raised by ``Report.raise_for_failure``.
-    The report itself is in ``report``."""
+    """Raised by ``Report.raise_for_failure``, with the report in ``report``."""
 
     __module__ = "vetflow"
 
@@ -219,12 +208,10 @@ class RunFailed(Exception):
 
 
 class Flow:
-    """A named set of tasks. Up to ``max_parallel`` of them run at once.
+    """A named set of tasks, up to ``max_parallel`` running at once.
 
-    The flow belongs to ``project``. Runs are listed by project, and two
-    projects never share cached outputs, even with flows of the same name.
-    By default it is the name in the nearest ``pyproject.toml`` above the file
-    that creates the flow.
+    ``project`` defaults to the name in the nearest ``pyproject.toml``, and two
+    projects never share cached outputs.
     """
 
     def __init__(
@@ -284,9 +271,7 @@ class Flow:
         return self
 
     def to_mermaid(self) -> str:
-        """The flow as a Mermaid graph, one node per task in the order they
-        were given and one arrow per dependency. GitHub, GitLab and many
-        documentation sites draw it."""
+        """The flow as a Mermaid graph, a node per task and an arrow per dependency."""
         return _core.to_mermaid(self)
 
     def missing_params(self, params: dict[str, Any]) -> list[str]:
@@ -305,10 +290,8 @@ def run(
 ) -> Report:
     """Runs the flow until it ends and returns how it went.
 
-    Keyword arguments other than ``store`` are the run parameters. They are
-    stored with the run, so they must be convertible to JSON. Without a
-    ``store``, the run goes to the store every vetflow program on this machine
-    shares, given by ``VETFLOW_STORE`` or kept in the user's data folder.
+    Keyword arguments other than ``store`` are the run parameters and must be
+    convertible to JSON. Without ``store`` the run goes to the default store.
     """
     missing = flow.missing_params(params)
     if missing:
@@ -338,16 +321,9 @@ def serve(
 ) -> None:
     """Keeps the flows going until Ctrl-C or SIGTERM.
 
-    It starts a run whenever a schedule of a flow comes due, and continues
-    the unfinished runs of these flows that no other process is executing,
-    such as one left by a process that was killed. A schedule missed while
-    nothing was serving starts one run at once. On Ctrl-C or SIGTERM it lets
-    running tasks finish for up to 10 seconds, leaves the rest to be
-    continued later and returns.
-
-    ``max_runs`` limits how many runs execute at the same time, all flows
-    together. Other runs that are due wait their turn. There is no limit by
-    default.
+    It starts runs as schedules come due and continues unfinished runs nobody
+    executes. On a stop, running tasks get up to 10 seconds. ``max_runs``
+    limits how many runs execute at once, unlimited by default.
     """
     if max_runs is not None and max_runs < 1:
         raise ValueError(f"max_runs must be at least 1, not {max_runs}")
@@ -367,9 +343,9 @@ class _Terminated(Exception):
 
 
 def _raise_on_sigterm() -> Any:
-    """Makes SIGTERM stop ``serve`` cleanly, as Ctrl-C does, and returns the
-    handler it replaced. Handlers can only be set from the main thread, so
-    elsewhere SIGTERM keeps its usual effect and this returns ``None``."""
+    """Makes SIGTERM stop ``serve`` like Ctrl-C and returns the old handler, or
+    ``None`` off the main thread, where handlers cannot be set.
+    """
 
     def stop(signum: int, frame: Any) -> None:
         raise _Terminated
@@ -381,8 +357,7 @@ def _raise_on_sigterm() -> Any:
 
 
 def _caller_folder() -> Path:
-    """Folder of the file that created the flow, or the current folder when
-    there is no file, as in an interactive session."""
+    """Folder of the file that created the flow, or the current one in a session."""
     caller = sys._getframe(2).f_globals.get("__file__")
     return Path(caller).resolve().parent if caller else Path.cwd()
 
@@ -411,8 +386,7 @@ class _Schedule:
 
 
 class _Spec:
-    """What the Rust side reads from a task: its options, secrets and
-    ``call``."""
+    """What the Rust side reads from a task."""
 
     def __init__(self, task: Task, flow_tasks: set[str]) -> None:
         self.task = task
@@ -463,9 +437,7 @@ class _Spec:
         failures: str,
         task_log: _core.TaskLog,
     ) -> str:
-        """Runs the body of a plain task. Called by the engine with JSON text,
-        the task's secrets, the dependencies that did not succeed and the
-        attempt's log, on a thread of its own."""
+        """Runs a plain task body on its own thread. Called by the engine."""
         kwargs = self._arguments(inputs, params, secrets, failures)
         token = _current_log.set(task_log)
         try:
@@ -481,9 +453,9 @@ class _Spec:
         failures: str,
         task_log: _core.TaskLog,
     ) -> concurrent.futures.Future[str]:
-        """Starts the body of an ``async def`` task on the shared event loop
-        and returns at once. The engine waits for the future, and cancels it
-        on a timeout or a cancellation, which cancels the coroutine."""
+        """Starts an ``async def`` body on the shared loop and returns its future,
+        which the engine cancels on a timeout or a cancel.
+        """
         kwargs = self._arguments(inputs, params, secrets, failures)
 
         async def body() -> str:
@@ -532,9 +504,7 @@ _loop_lock = threading.Lock()
 
 
 def _event_loop() -> asyncio.AbstractEventLoop:
-    """The event loop that runs every ``async def`` task of this process, on a
-    thread of its own, started the first time it is needed. Sharing one loop
-    lets many tasks wait on the network at once without a thread each."""
+    """The one event loop, on its own thread, that runs every ``async def`` task."""
     global _loop
     with _loop_lock:
         if _loop is None:
@@ -563,8 +533,7 @@ def _first_error(err: pydantic.ValidationError) -> str:
 def _code_hash(fn: Callable[..., Any]) -> str:
     """Hash of the function's source, so editing a task invalidates its cache.
 
-    Limit: only the function itself is hashed, not the helpers it calls. Pass
-    ``version`` to invalidate the cache when one of those changes.
+    Limit: the helpers it calls are not hashed. Pass ``version`` when one changes.
     """
     try:
         code = inspect.getsource(fn).encode()
