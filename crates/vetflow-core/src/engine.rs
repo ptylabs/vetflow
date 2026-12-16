@@ -15,7 +15,7 @@ use crate::channel::RunKey;
 use crate::flow::{Plan, RunIf, Task, TaskCtx, TaskError, TaskFuture};
 use crate::logs::{LogLine, Logger};
 use crate::secret::{redact_text, redact_value};
-use crate::store::{Control, ControlRequest, Transition, millis, now_ms};
+use crate::store::{Control, ControlRequest, MAX_NESTING, Transition, millis, now_ms, too_deep};
 use crate::{Error, Flow, HistoryEntry, RunState, Secret, Store, TaskState};
 
 const SCHEDULER: &str = "scheduler";
@@ -777,6 +777,17 @@ impl<'f> Exec<'f> {
                 retry,
             },
             Outcome::Stopped => Outcome::Stopped,
+        };
+        // Kept, such a value would break the cache and resume, and trying
+        // again gives the same value.
+        let outcome = match outcome {
+            Outcome::Ok(value) if too_deep(&value) => Outcome::Err {
+                message: format!(
+                    "the output nests JSON deeper than {MAX_NESTING} levels, more than the store can read back"
+                ),
+                retry: false,
+            },
+            other => other,
         };
         match outcome {
             Outcome::Ok(value) => {

@@ -12,6 +12,10 @@ use crate::{Error, Overlap, RunState, TaskState, schema};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// serde_json refuses to read JSON nested deeper than this, so the store
+/// refuses to write it rather than keep a value it cannot read back.
+pub(crate) const MAX_NESTING: usize = 127;
+
 /// A request written by any process and applied by the one running the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
@@ -842,6 +846,9 @@ fn insert_run(
     params: &Value,
     cause: Option<&str>,
 ) -> Result<String, Error> {
+    if too_deep(params) {
+        return Err(Error::TooDeep("the params".into()));
+    }
     let id = ulid::Ulid::generate().to_string();
     conn.execute(
         "INSERT INTO runs (id, project, flow, params, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -912,6 +919,25 @@ fn enable_wal(conn: &Connection) -> Result<(), Error> {
     }
 }
 
+/// True when `value` nests arrays and objects more than [`MAX_NESTING`] deep.
+/// It walks with its own stack, so a very deep value cannot overflow the
+/// thread's stack, and stops at the first container past the limit.
+pub(crate) fn too_deep(value: &Value) -> bool {
+    let mut stack = vec![(value, 1)];
+    while let Some((value, depth)) = stack.pop() {
+        let children: Vec<&Value> = match value {
+            Value::Array(items) => items.iter().collect(),
+            Value::Object(fields) => fields.values().collect(),
+            _ => continue,
+        };
+        if depth > MAX_NESTING {
+            return true;
+        }
+        stack.extend(children.into_iter().map(|child| (child, depth + 1)));
+    }
+    false
+}
+
 fn parse<T: FromStr<Err = String>>(s: &str) -> Result<T, Error> {
     s.parse().map_err(Error::Corrupt)
 }
@@ -931,6 +957,19 @@ pub(crate) fn millis(d: Duration) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn too_deep_matches_what_serde_json_can_read() {
+        for depth in [MAX_NESTING, MAX_NESTING + 1] {
+            let text = "[".repeat(depth) + &"]".repeat(depth);
+            let mut value = Value::Array(Vec::new());
+            for _ in 1..depth {
+                value = Value::Array(vec![value]);
+            }
+            let readable = serde_json::from_str::<Value>(&text).is_ok();
+            assert_eq!(too_deep(&value), !readable, "depth {depth}");
+        }
+    }
 
     const TTL: Duration = Duration::from_secs(60);
 

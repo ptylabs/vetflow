@@ -50,6 +50,11 @@ pub enum Error {
     Store(#[from] rusqlite::Error),
     #[error("serialisation: {0}")]
     Json(#[from] serde_json::Error),
+    #[error(
+        "{0} nest JSON deeper than {max} levels, more than the store can read back",
+        max = store::MAX_NESTING
+    )]
+    TooDeep(String),
     #[error("corrupt store: {0}")]
     Corrupt(String),
     #[error(
