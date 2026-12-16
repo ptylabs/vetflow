@@ -1,5 +1,3 @@
-//! The daemon against a real store and the real clock.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -196,9 +194,8 @@ async fn rejects_a_flow_registered_twice() {
     assert!(matches!(result, Err(Error::InvalidFlow(m)) if m.contains("twice")));
 }
 
-/// Runs a flow every second whose only task takes longer than that, until
-/// two runs have succeeded, and returns how many of its runs were executing
-/// at the same time at most.
+/// Runs a flow every second whose task takes longer, until two runs succeed,
+/// and returns the most runs that executed at once.
 async fn most_runs_at_once(schedule: Schedule, max_runs: Option<usize>) -> usize {
     let store = TempStore::new();
     let executing = Arc::new(AtomicUsize::new(0));

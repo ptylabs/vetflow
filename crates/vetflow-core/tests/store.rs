@@ -1,5 +1,3 @@
-//! Read API of the store, as used by the CLI.
-
 mod common;
 
 use common::TempStore;

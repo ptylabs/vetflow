@@ -1,25 +1,14 @@
-//! The runner channel: how the engine and a task in another process talk.
-//!
-//! Protocol v1, from the first byte on the wire:
-//!
-//! 1. The engine sends a plain bootstrap frame with the run's public key and
-//!    the attempt's one-time token, `{"protocol": "vetflow-runner",
-//!    "public_key": "<hex>", "token": "<hex>"}`. It travels on a socket only
-//!    the task process inherits, file descriptor 3.
-//! 2. The task opens a Noise `IK` handshake towards that key. Its first
-//!    message carries `hello`, encrypted, with the token, the protocol
-//!    versions it speaks and its runner kind.
-//! 3. The engine checks the token and the versions. If anything is wrong it
-//!    closes the socket without a word. Otherwise it answers with `welcome`
-//!    and the chosen version, which completes the handshake.
-//! 4. From then on every message is a [`Message`] in JSON, encrypted and
-//!    authenticated, so a message that is changed, replayed or reordered is
-//!    refused. The engine sends `start` with the inputs and the secrets, the
-//!    task sends `log` lines and ends with `output` or `error`.
+//! The runner channel between the engine and a task in another process. The
+//! handshake is described in `docs/security.md`. On the wire, the engine first
+//! sends a plain JSON bootstrap on file descriptor 3,
+//! `{"protocol": "vetflow-runner", "public_key": "<hex>", "token": "<hex>"}`.
+//! The task opens a Noise `IK` handshake whose first message carries `hello`,
+//! and the engine answers `welcome` or closes the socket. After that every
+//! [`Message`] is JSON, encrypted and authenticated.
 //!
 //! Every frame is a 2-byte big-endian length and that many bytes. A message
-//! longer than one Noise frame is split, and the first byte of each frame's
-//! plaintext says whether more of the message follows.
+//! longer than one frame is split, and the first plaintext byte of each frame
+//! says whether more follows.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -39,14 +28,11 @@ const BOOTSTRAP: &str = "vetflow-runner";
 /// The most a Noise frame can hold, and the room its tag takes.
 const MAX_FRAME: usize = 65535;
 const TAG: usize = 16;
-/// Plaintext per frame: what is left after the tag and the flag byte.
 const CHUNK: usize = MAX_FRAME - TAG - 1;
-/// Limit: one message, such as the inputs or the output, may be up to
-/// 64 MiB, so a broken peer cannot make the other side buffer without end.
-/// Bigger data belongs in a file whose path travels instead.
+/// Limit: one message may be up to 64 MiB, so a broken peer cannot make the
+/// other side buffer without end. Bigger data travels as a file path.
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 
-/// Why a channel could not be opened or used.
 #[derive(Debug, thiserror::Error)]
 pub enum ChannelError {
     #[error("{0}")]
@@ -156,7 +142,6 @@ fn params() -> NoiseParams {
     NOISE.parse().expect("a valid Noise pattern")
 }
 
-/// An open channel, after the handshake.
 pub struct Channel<S> {
     stream: S,
     noise: TransportState,
@@ -164,9 +149,8 @@ pub struct Channel<S> {
     pub version: u32,
 }
 
-/// The engine side: sends the bootstrap, then accepts the handshake only
-/// from a task that presents `token` and speaks a version this build knows.
-/// The caller puts a time limit on it.
+/// The engine side. Accepts only a task that presents `token` and speaks a
+/// known version. The caller puts a time limit on it.
 pub(crate) async fn accept<S>(
     mut stream: S,
     key: &RunKey,
@@ -486,7 +470,6 @@ mod tests {
             .send(&Message::Log { line: "hi".into() })
             .await
             .unwrap();
-        // Bigger than one frame, so it is split and joined again.
         let big = "x".repeat(200_000);
         channel
             .send(&Message::Output { value: json(&big) })
