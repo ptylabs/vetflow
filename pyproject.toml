@@ -36,6 +36,8 @@ python-source = "python"
 module-name = "vetflow._core"
 
 [tool.uv]
+# New package versions are picked only once they have been public this long.
+exclude-newer = "7 days"
 # Rebuild the extension when the Rust code changes.
 cache-keys = [
     { file = "pyproject.toml" },
