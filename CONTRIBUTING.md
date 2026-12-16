@@ -104,11 +104,23 @@ most, even if `schema.sql` changes several times before it.
 
 ## Checks
 
-The same checks as CI, before opening a pull request:
+Every check lives in `scripts/check.py`, and CI runs that same script, so a
+change that passes it locally passes CI too. Run all of it, or one group:
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo deny check   # needs cargo install cargo-deny
+python3 scripts/check.py
+python3 scripts/check.py rust deny
 ```
+
+It needs the Rust toolchain, [uv](https://docs.astral.sh/uv/), Node.js for
+`npx`, `cargo install cargo-deny` and `cargo install mdbook`. Turn on the
+pre-push hook once per clone, so a push that would fail CI stops on your
+machine:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+Pull requests merge only when the `gate` check is green and the branch is up
+to date with `main`. The `gate` job passes only when every other CI job
+passed, so no check can be skipped or left optional.
