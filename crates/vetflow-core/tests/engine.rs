@@ -1,5 +1,3 @@
-//! End-to-end behaviour of the engine against a real SQLite file.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -351,7 +349,6 @@ async fn the_lease_is_renewed_while_a_long_task_runs() {
     assert_eq!(report.unwrap().state, RunState::Succeeded);
 }
 
-/// Fails on its first attempt and succeeds afterwards.
 fn fails_once(name: &str) -> Task {
     Task::new(name, |ctx| async move {
         if ctx.attempt == 1 {
@@ -464,12 +461,9 @@ async fn retry_leaves_a_task_that_did_not_fail_alone() {
     );
 }
 
-/// `#[tokio::test]` runs on one thread, so blocking work done directly in a
-/// task body would stall the whole run. Inside `ctx.blocking` it waits for a
-/// signal that only another task of the run can send, while checking that the
-/// lease never lapses. The wait lasts several times the lease, so the lease
-/// would lapse unless it is renewed meanwhile, and the renewal every third of
-/// the lease leaves about 650 ms of slack for a busy CI machine.
+/// The test runtime has one thread, so the body blocks inside `ctx.blocking`
+/// for several leases while another task must still run and the lease must
+/// never lapse.
 #[tokio::test]
 async fn blocking_work_lets_other_tasks_and_the_lease_carry_on() {
     let store = TempStore::new();
@@ -506,9 +500,8 @@ async fn blocking_work_lets_other_tasks_and_the_lease_carry_on() {
     assert_eq!(report.outputs["heavy"], json!("heavy done"));
 }
 
-/// Watches the run's lease from another connection until `wait` gets a
-/// signal, which must arrive within five seconds. Returns whether the lease
-/// was ever found expired.
+/// Watches the run's lease until `wait` gets a signal, at most five seconds,
+/// and returns whether it was ever found expired.
 fn lease_lapsed_until(path: &std::path::Path, wait: &std::sync::mpsc::Receiver<()>) -> bool {
     let conn = rusqlite::Connection::open(path).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -551,7 +544,6 @@ async fn a_panic_in_blocking_work_fails_the_task_with_its_message() {
     );
 }
 
-/// A task that returns the dependency failures it was given.
 fn reports_failures(name: &str, after: &str, rule: RunIf) -> Task {
     Task::new(name, |ctx| async move { Ok(json!(ctx.failures)) })
         .after([after])

@@ -1,6 +1,3 @@
-//! Store formats: a new store gets this build's format, and a store of any
-//! other format is refused and left exactly as it was.
-
 mod common;
 
 use common::TempStore;
