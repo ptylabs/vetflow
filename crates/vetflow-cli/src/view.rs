@@ -1,5 +1,4 @@
-//! Turns the append-only history of a run into what the CLI shows: the
-//! current and previous state of each task and of the run, and their timings.
+//! Turns the history of a run into current and previous states and timings.
 
 use std::collections::HashMap;
 
@@ -11,9 +10,9 @@ use vetflow_core::{HistoryEntry, RunState, TaskState};
 pub struct TaskRow {
     pub task: String,
     pub state: String,
-    /// State before the last transition; `None` if it only has one.
+    /// State before the last transition, `None` if it only has one.
     pub previous: Option<String>,
-    /// Highest attempt started; 0 if it never ran.
+    /// Highest attempt started, 0 if it never ran.
     pub attempt: u32,
     /// First time it started running (unix ms).
     pub started_at: Option<i64>,
@@ -26,7 +25,6 @@ pub struct TaskRow {
     pub attempt_ms: Option<i64>,
 }
 
-/// The run itself, from its run-level transitions.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RunRow {
     pub state: Option<String>,

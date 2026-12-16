@@ -1,8 +1,4 @@
-//! Registered projects: `vetflow register`, `unregister` and `ps`.
-//!
-//! Registering a project records the folder it lives in and the command that
-//! serves its flows, so that one supervisor per machine can start it. The
-//! record lives in the store, next to the runs of the project.
+//! `vetflow register`, `unregister` and `ps`.
 
 use std::path::{Path, PathBuf};
 
@@ -10,9 +6,8 @@ use vetflow_core::Store;
 
 use crate::{Result, output};
 
-/// Records `command`, run in `folder`, as the way to start `name`. The
-/// program is looked up now, so the supervisor does not depend on the `PATH`
-/// it happens to have.
+/// Records `command`, run in `folder`, as how to start `name`. The program is
+/// resolved now, so the supervisor does not depend on its own `PATH`.
 pub fn register(
     store: &Store,
     name: Option<&str>,
@@ -58,9 +53,8 @@ pub fn unregister(store: &Store, name: &str, json: bool) -> Result {
     Ok(())
 }
 
-/// Registered projects, what their process is doing and when each one runs a
-/// schedule next. Without a live supervisor no process is running, whatever
-/// the store last recorded.
+/// Registered projects with their process and next schedule. Without a live
+/// supervisor no process shows as running, whatever the store last recorded.
 pub fn ps(store: &Store, json: bool) -> Result {
     let projects = store.registered_projects()?;
     let supervised = store.supervised()?;

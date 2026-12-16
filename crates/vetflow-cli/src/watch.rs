@@ -1,11 +1,5 @@
-//! `vetflow watch`: follows a run live until it ends.
-//!
-//! In a terminal it draws one line per task and redraws them as the run
-//! goes on, with a spinner on the tasks that are running. When the output is
-//! not a terminal, or with `--json`, it prints every change of state as a
-//! line instead, so it can be piped or logged. Either way it reads the store
-//! every 100 ms and exits once the run has finished, with an error when the
-//! run did not succeed.
+//! `vetflow watch`: follows a run live until it ends, drawing a line per task
+//! in a terminal and printing each change as a line otherwise.
 
 use std::collections::HashMap;
 use std::thread::sleep;
@@ -18,9 +12,7 @@ use vetflow_core::{RunFilter, RunInfo, RunState, Store, TaskState};
 use crate::view::{self, TaskRow};
 use crate::{Result, now_ms, output};
 
-/// How often the store is read.
 const POLL: Duration = Duration::from_millis(100);
-/// Frames of the spinner of a running task.
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "✔"];
 
 /// Follows `run`, or the newest run of the store when it is `None`.
@@ -55,7 +47,6 @@ fn finished(store: &Store, run_id: &str) -> Result<Option<RunState>> {
     Ok(store.run_state(run_id)?.filter(|s| s.is_terminal()))
 }
 
-/// Redraws one line for the run and one per task until the run ends.
 fn live(store: &Store, run_id: &str, info: &RunInfo) -> Result<RunState> {
     let lines = MultiProgress::with_draw_target(ProgressDrawTarget::stdout());
     let header = lines.add(ProgressBar::new_spinner());
@@ -131,7 +122,6 @@ fn draw(bar: &ProgressBar, task: &TaskRow, width: usize) {
     bar.set_message(text.trim_end().to_string());
 }
 
-/// Task lines sit under the line of the run.
 const INDENT: &str = "  ";
 
 fn spinning(indent: &str) -> ProgressStyle {
@@ -155,7 +145,6 @@ fn symbol(state: RunState) -> String {
     }
 }
 
-/// Prints every new transition of the run as one line until it ends.
 fn stream(store: &Store, run_id: &str, json: bool) -> Result<RunState> {
     let mut seen = i64::MIN;
     loop {

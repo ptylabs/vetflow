@@ -1,8 +1,4 @@
-"""The ``vetflow`` command installed with the package.
-
-It is the same command as the Rust binary of the ``vetflow-cli`` crate, run
-from the compiled extension, so installing the Python package is enough.
-"""
+"""The ``vetflow`` command, the same one as the Rust binary, run from the extension."""
 
 import os
 import signal
