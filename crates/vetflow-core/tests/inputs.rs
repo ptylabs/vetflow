@@ -22,7 +22,7 @@ async fn task_names_in_any_script_or_with_sql_in_them_are_kept_as_written() {
     let store = TempStore::new();
     let long = "n".repeat(10_000);
     let names = [
-        "informe ñandú",
+        "ñandú report",
         "日本語のタスク",
         "🚀 launch",
         "x'); DROP TABLE runs;--",
