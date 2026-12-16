@@ -7,7 +7,7 @@ the engine creates on its own.
 
 ## Python
 
-vetflow needs Python 3.10 or newer, on Linux, macOS or Windows. The package
+vetflow needs Python 3.11 or newer, on Linux, macOS or Windows. The package
 ships compiled wheels, so no Rust toolchain is needed.
 
 ```sh

@@ -45,7 +45,7 @@ jobs:
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi
 
-  # One abi3 wheel per platform works on every Python from 3.10 on.
+  # One abi3 wheel per platform works on every Python from 3.11 on.
   wheels:
     needs: check
     if: needs.check.outputs.release == 'true'

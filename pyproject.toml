@@ -8,10 +8,10 @@ description = "Durable, verifiable task orchestration for Rust and Python, with 
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 # The version comes from the Rust workspace in Cargo.toml.
 dynamic = ["version"]
-dependencies = ["pydantic>=2.7,<3", "tomli>=1.1; python_version < \"3.11\""]
+dependencies = ["pydantic>=2.7,<3"]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Programming Language :: Python :: 3",
@@ -59,7 +59,7 @@ filterwarnings = ["error"]
 src = ["python"]
 # The Python in the docs is laid out by hand for reading.
 extend-exclude = ["*.md"]
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
