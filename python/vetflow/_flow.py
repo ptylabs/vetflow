@@ -12,6 +12,7 @@ import os
 import signal
 import sys
 import threading
+import tomllib
 import typing
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -23,12 +24,6 @@ from pydantic_core import to_jsonable_python
 
 from vetflow import _core
 from vetflow.secret import SecretRef
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
-
 
 RunIf = Literal["all_succeeded", "all_done", "any_failed"]
 
