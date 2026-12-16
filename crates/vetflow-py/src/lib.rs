@@ -426,7 +426,9 @@ fn cli(py: Python<'_>, args: Vec<String>) -> u8 {
 
 fn to_py_err(err: Error) -> PyErr {
     match err {
-        Error::InvalidFlow(_) | Error::InvalidSchedule(_) => PyValueError::new_err(err.to_string()),
+        Error::InvalidFlow(_) | Error::InvalidSchedule(_) | Error::TooDeep(_) => {
+            PyValueError::new_err(err.to_string())
+        }
         Error::RunNotFound(_) | Error::AmbiguousRun(_) => PyLookupError::new_err(err.to_string()),
         _ => PyRuntimeError::new_err(err.to_string()),
     }
