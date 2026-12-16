@@ -1,5 +1,3 @@
-//! Runs the `vetflow` binary against a store written by the engine.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};

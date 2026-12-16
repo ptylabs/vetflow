@@ -3,8 +3,7 @@
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-/// Columns separated by two spaces and padded to the widest cell; the last
-/// column is not padded. Widths count characters, not bytes.
+/// Columns padded to the widest cell, counting characters, except the last one.
 pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
     let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
     for row in rows {
@@ -51,7 +50,6 @@ pub fn duration(ms: i64) -> String {
     }
 }
 
-/// `-` for missing values in tables.
 pub fn or_dash(value: Option<String>) -> String {
     value.unwrap_or_else(|| "-".into())
 }
