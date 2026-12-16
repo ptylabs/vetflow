@@ -1,25 +1,8 @@
-//! `vetflow supervise`: starts the command of every registered project in its
-//! folder and keeps it running.
-//!
-//! Once a second the supervisor renews its lease on the store, compares the
-//! registered projects with the processes it has, starts what is missing,
-//! stops what was unregistered or changed, and restarts what exited after a
-//! growing pause. What it sees is written to the store for `vetflow ps`.
-//!
-//! Only one supervisor works on a store. A second one waits until the lease
-//! of the first lapses, so a restarted service takes over within seconds.
-//!
-//! A project it stops, because it was unregistered or registered again, gets
-//! SIGTERM first and is killed only if it is still running 15 seconds later,
-//! so a `vf.serve` or a Rust daemon can let its tasks finish and free its
-//! runs at once.
-//!
-//! The supervisor does not forward signals. Under systemd or launchd, and
-//! with Ctrl-C in a terminal, stopping it reaches the whole process group, so
-//! the projects stop with it and leave their runs to be resumed.
+//! `vetflow supervise`: keeps the command of every registered project running.
+//! Only one supervisor works on a store, and a second one waits for the lease
+//! of the first to lapse.
 //! Limit: a supervisor killed on its own leaves its projects running, and the
-//! next one starts them again. Leases keep each run in one process, but the
-//! old processes have to be stopped by hand.
+//! next one starts them again, so the old processes have to be stopped by hand.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -31,9 +14,7 @@ use vetflow_core::{RegisteredProject, Store};
 
 use crate::Result;
 
-/// How often the supervisor looks at its projects.
 const TICK: Duration = Duration::from_secs(1);
-/// How long the lease lasts without being renewed.
 const LEASE: Duration = Duration::from_secs(10);
 /// A process that ran at least this long starts again without waiting.
 const HEALTHY: Duration = Duration::from_secs(60);
@@ -43,7 +24,6 @@ const MAX_PAUSE: Duration = Duration::from_secs(60);
 /// longer than the 10 seconds a vetflow daemon gives its tasks to finish.
 const STOP_GRACE: Duration = Duration::from_secs(15);
 
-/// A registered project and what the supervisor does with it.
 struct Supervised {
     /// The registration this state belongs to, to notice a change.
     project: RegisteredProject,
@@ -57,8 +37,7 @@ enum State {
     Waiting { until: Instant },
 }
 
-/// A process that was asked to stop and is killed if it still runs at
-/// `deadline`.
+/// A process asked to stop, killed if it still runs at `deadline`.
 struct Stopping {
     name: String,
     child: Child,
@@ -238,7 +217,6 @@ fn terminate(child: &mut Child) {
     let _ = child.kill();
 }
 
-/// Stops every process before the supervisor gives up the store.
 fn stop_all(
     store: &Store,
     supervised: BTreeMap<String, Supervised>,

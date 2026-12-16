@@ -1,13 +1,12 @@
-//! Control commands: they write a request to the store, and the process
-//! running the run applies it at its next scheduling step.
+//! Control commands write a request that the running process applies at its
+//! next scheduling step.
 
 use vetflow_core::{Control, Store, TaskState};
 
 use crate::Result;
 
-/// Validates the target and queues `action` for it. `task` must exist in the
-/// run. Only a retry may target a run that has finished, and only a failed or
-/// cancelled task can be retried.
+/// Validates the target and queues `action`. Only a retry may target a
+/// finished run, and only a failed or cancelled task can be retried.
 pub fn request(
     store: &mut Store,
     run: &str,
@@ -49,9 +48,8 @@ pub fn request(
     Ok(())
 }
 
-/// Who asked, as recorded in the history (`user:<name>`).
-/// Limit: taken from the environment, so it is not proof of identity; signed
-/// requests come with the identity keys described in docs/security.md.
+/// Who asked, as `user:<name>` in the history.
+/// Limit: taken from the environment, so it is not proof of identity.
 fn actor() -> String {
     ["USER", "USERNAME"]
         .iter()
