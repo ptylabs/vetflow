@@ -1,5 +1,4 @@
-//! A long-lived process that starts flows on their schedules and continues
-//! runs left unfinished, by itself or by any other process.
+//! A long-lived process that starts flows on schedule and continues unfinished runs.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -46,8 +45,8 @@ impl Daemon {
         }
     }
 
-    /// Registers a flow with the schedules that start it. A flow without
-    /// schedules is still continued when one of its runs is left unfinished.
+    /// Registers a flow with its schedules. Unfinished runs of a flow with no
+    /// schedules are still continued.
     pub fn flow(mut self, flow: Flow, schedules: impl IntoIterator<Item = Schedule>) -> Self {
         self.flows
             .push((Arc::new(flow), schedules.into_iter().collect()));
@@ -60,28 +59,20 @@ impl Daemon {
         self
     }
 
-    /// How long running tasks may take to finish after a shutdown is
-    /// requested. Those still running afterwards are stopped and run again
-    /// when the run is continued.
+    /// How long running tasks may take to finish after shutdown before they are stopped.
     pub fn grace(mut self, grace: Duration) -> Self {
         self.grace = grace;
         self
     }
 
-    /// How many runs this daemon executes at the same time, all flows
-    /// together. Other free runs wait until one of them stops. There is no
-    /// limit by default.
+    /// How many runs execute at once across all flows. Unlimited by default.
     pub fn max_runs(mut self, max_runs: usize) -> Self {
         self.max_runs = Some(max_runs);
         self
     }
 
-    /// Works until `shutdown` is cancelled, then waits for its runs to stop
-    /// and leaves the unfinished ones free for the next process.
-    ///
-    /// A schedule that came due while no daemon was running starts one run
-    /// as soon as the daemon starts, however many times it was missed, unless
-    /// its [`Overlap`](crate::Overlap) says otherwise.
+    /// Works until `shutdown` fires. A schedule missed while no daemon ran starts
+    /// one run at startup, unless its [`Overlap`](crate::Overlap) says otherwise.
     pub async fn run(self, shutdown: CancellationToken) -> Result<(), Error> {
         let mut store = Store::open(&self.engine.store_path)?;
         let mut flows = BTreeMap::new();
@@ -123,8 +114,8 @@ impl Daemon {
             grace: self.grace,
         };
         let mut running: JoinSet<(String, Result<RunReport, Error>)> = JoinSet::new();
-        // Runs executing here, and runs this daemon could not continue. The
-        // latter are not tried again until it restarts.
+        // Runs executing here, and runs this daemon could not continue, which wait
+        // until it restarts.
         let mut mine = HashSet::new();
         let mut broken = HashSet::new();
         while !shutdown.is_cancelled() {
@@ -136,8 +127,7 @@ impl Daemon {
                 if mine.contains(&run_id) || broken.contains(&run_id) {
                     continue;
                 }
-                // A run of a flow this daemon does not have, from the same
-                // project, is left for a process that has it.
+                // A run of a flow this daemon lacks is left for a process that has it.
                 let Some(flow) = flows.get(&(project, flow)) else {
                     continue;
                 };
@@ -165,8 +155,6 @@ impl Daemon {
         Ok(())
     }
 
-    /// Fires every schedule that is due. Each one starts a run, or skips or
-    /// holds back its occurrence when the flow still has an unfinished run.
     fn fire_due(&self, store: &mut Store) -> Result<(), Error> {
         let now = Timestamp::now();
         for (flow, schedules) in &self.flows {
@@ -205,9 +193,8 @@ impl Daemon {
         Ok(())
     }
 
-    /// Until the next due schedule, at most one tick. A schedule still due
-    /// at this point waits for an unfinished run, so it is checked again on
-    /// the next tick instead of at once.
+    /// Time until the next due schedule, at most one tick. One still due is
+    /// waiting for an unfinished run, so it is checked again on the next tick.
     fn wait(&self, store: &Store) -> Result<Duration, Error> {
         let mut wait = self.tick;
         for (flow, schedules) in &self.flows {
@@ -226,8 +213,7 @@ impl Daemon {
     }
 }
 
-/// Unfinished runs nobody is executing in any of `projects`, as project,
-/// run id and flow.
+/// As project, run id and flow.
 fn free_runs(
     store: &Store,
     projects: &BTreeSet<String>,
@@ -241,8 +227,8 @@ fn free_runs(
     Ok(runs)
 }
 
-/// Key of a schedule in the store. The parameters are part of it, so one
-/// flow can have the same cron twice with different parameters.
+/// The parameters are part of the key, so a flow can have one cron twice with
+/// different parameters.
 fn trigger_name(schedule: &Schedule) -> String {
     format!("{} {}", schedule.name(), schedule.run_params())
 }

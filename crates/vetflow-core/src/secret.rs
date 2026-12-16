@@ -1,7 +1,5 @@
-//! Secrets for tasks. A task declares where each secret comes from, the
-//! engine reads the value when an attempt starts, and the value is wiped from
-//! memory when the attempt ends. It is never serialised, printed or stored,
-//! and it is removed from task errors and outputs before they are recorded.
+//! Secrets for tasks, read per attempt, wiped afterwards and never serialised,
+//! printed or stored.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -10,7 +8,6 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-/// Text that replaces a secret value in errors and outputs.
 pub const REDACTED: &str = "[redacted]";
 
 /// A secret value. Its `Debug` output is redacted and it has no `Display`
@@ -18,7 +15,6 @@ pub const REDACTED: &str = "[redacted]";
 pub struct Secret(SecretString);
 
 impl Secret {
-    /// The value itself, for handing it to the code that needs it.
     pub fn expose(&self) -> &str {
         self.0.expose_secret()
     }
@@ -61,9 +57,7 @@ impl SecretRef {
         }
     }
 
-    /// Marks which version of the secret this is. Changing it makes cached
-    /// outputs of the task stale, so rotating a key and bumping the version
-    /// runs the task again.
+    /// Version of the secret. Changing it makes the task's cached outputs stale.
     pub fn version(mut self, version: impl Into<String>) -> Self {
         self.version = Some(version.into());
         self
@@ -77,19 +71,16 @@ impl SecretRef {
             Source::File(path) => std::fs::read_to_string(path)
                 .map_err(|err| format!("cannot read {}: {err}", path.display()))?,
         };
-        // The raw string is wiped when it goes out of scope. Only the copy
-        // inside the Secret survives.
+        // Wipes the raw string, so only the copy inside the Secret survives.
         let raw = Zeroizing::new(raw);
         let value = raw.trim_end_matches(['\n', '\r']);
-        // An empty value would also break redaction, which would match it
-        // everywhere.
+        // An empty value would match everywhere when redacting.
         if value.is_empty() {
             return Err(format!("{} is empty", self.source));
         }
         Ok(Secret(SecretString::from(value)))
     }
 
-    /// What goes into the cache key: the source and the version.
     pub(crate) fn cache_material(&self) -> String {
         match &self.version {
             Some(version) => format!("{}@{version}", self.source),
@@ -107,7 +98,6 @@ impl fmt::Display for Source {
     }
 }
 
-/// Replaces every secret value found in `text`.
 pub(crate) fn redact_text(text: &str, secrets: &[&Secret]) -> String {
     let mut text = text.to_string();
     for secret in secrets {
@@ -116,7 +106,6 @@ pub(crate) fn redact_text(text: &str, secrets: &[&Secret]) -> String {
     text
 }
 
-/// Replaces every secret value found in the strings and keys of `value`.
 pub(crate) fn redact_value(value: Value, secrets: &[&Secret]) -> Value {
     match value {
         Value::String(s) => Value::String(redact_text(&s, secrets)),

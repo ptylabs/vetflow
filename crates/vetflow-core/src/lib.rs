@@ -1,22 +1,4 @@
-//! vetflow core: declare flows of tasks, execute them with durable state in a
-//! SQLite store, and control them (pause, resume, cancel) from any process.
-//!
-//! ```no_run
-//! use vetflow_core::{Engine, Flow, Task, default_store};
-//! use serde_json::json;
-//!
-//! # async fn demo() -> Result<(), vetflow_core::Error> {
-//! let flow = Flow::new("etl")
-//!     .task(Task::new("extract", |_| async { Ok(json!([1, 2, 3])) }))
-//!     .task(Task::new("sum", |ctx| async move {
-//!         let rows: Vec<i64> = ctx.input("extract")?;
-//!         Ok(json!(rows.iter().sum::<i64>()))
-//!     }).after(["extract"]));
-//!
-//! let report = Engine::new(default_store()?).run(&flow, json!({})).await?;
-//! println!("{} {}", report.run_id, report.state);
-//! # Ok(()) }
-//! ```
+//! The engine behind the `vetflow` crate, which re-exports all of it.
 
 pub mod channel;
 mod daemon;
@@ -47,8 +29,7 @@ pub use store::{
 };
 pub use tokio_util::sync::CancellationToken;
 
-/// Errors of the engine and the store. Task failures are not errors: they are
-/// recorded as task states.
+/// Errors of the engine and the store. A failed task is a task state, not an error.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("invalid flow {0}")]
