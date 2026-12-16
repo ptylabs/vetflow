@@ -1,7 +1,4 @@
-//! `vetflow`: inspect and control runs stored in a vetflow store.
-//!
-//! The command lives in this library so that the same code runs as the Rust
-//! binary and as the `vetflow` command installed with the Python package.
+//! The `vetflow` command, kept in a library so the Python package runs it too.
 
 mod control;
 mod logs;
@@ -186,9 +183,8 @@ enum ServiceAction {
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
-/// Runs the command with `args`, the first being the program name, and
-/// returns the exit code. Help, version and usage errors are printed here,
-/// so the caller only has to exit with the code.
+/// Runs the command with `args` and returns the exit code, after printing any
+/// help, version or usage error.
 pub fn main_with_args<I, T>(args: I) -> u8
 where
     I: IntoIterator<Item = T>,
@@ -229,9 +225,8 @@ fn run(cli: &Cli) -> Result {
         Some(path) => path.clone(),
         None => vetflow_core::default_store()?,
     };
-    // These commands come before opening the store. Registering and
-    // supervising are how a machine starts using vetflow, so they create the
-    // store when it is missing, and the service only needs its path.
+    // These come before opening the store. Registering and supervising create it
+    // when it is missing, and the service only needs its path.
     match &cli.command {
         Command::Register {
             name,
@@ -333,8 +328,8 @@ fn run(cli: &Cli) -> Result {
     }
 }
 
-/// Tells on stderr about default stores of an older format, whose runs this
-/// vetflow does not list, so that they do not look lost after an upgrade.
+/// Mentions default stores of an older format, so their runs do not look lost
+/// after an upgrade.
 fn mention_older_stores(cli: &Cli) -> Result {
     if cli.store.is_some() {
         return Ok(());
@@ -348,8 +343,7 @@ fn mention_older_stores(cli: &Cli) -> Result {
     Ok(())
 }
 
-/// Opening a missing path would create an empty store; for inspection that
-/// is always a mistake, so it is an error instead.
+/// Opening a missing path would create an empty store, so it is an error here.
 fn open(path: &Path) -> Result<Store> {
     if !path.is_file() {
         return Err(format!(
@@ -442,7 +436,7 @@ fn show(store: &Store, run: &str, json: bool) -> Result {
                 output::or_dash(t.previous),
                 t.attempt.to_string(),
                 output::or_dash(t.started_at.map(output::time)),
-                output::or_dash(t.duration_ms.map(output::duration)),
+                output::or_dash(t.attempt_ms.map(output::duration)),
             ]
         })
         .collect();
@@ -480,9 +474,10 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
         return Ok(());
     }
     println!(
-        "{run_id}/{name}  {}  attempt {}  duration {}\n",
+        "{run_id}/{name}  {}  attempt {}  took {}  total {}\n",
         row.state,
         row.attempt,
+        output::or_dash(row.attempt_ms.map(output::duration)),
         output::or_dash(row.duration_ms.map(output::duration)),
     );
     let rows: Vec<Vec<String>> = history
@@ -507,9 +502,8 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
     Ok(())
 }
 
-/// The command that starts this same `vetflow` from another process. From
-/// the Python package the program is the Python interpreter, so it is
-/// `python -m vetflow`.
+/// The command that starts this same `vetflow`, which is `python -m vetflow`
+/// from the Python package.
 fn this_vetflow() -> Result<Vec<String>> {
     Ok(match std::env::var("VETFLOW_PYTHON") {
         Ok(python) if !python.is_empty() => vec![python, "-m".into(), "vetflow".into()],
@@ -521,7 +515,6 @@ fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
-/// Reads a run state given on the command line.
 fn parse_state(text: &str) -> std::result::Result<RunState, String> {
     text.parse().map_err(|_| {
         format!("unknown state `{text}`, expected running, paused, succeeded, failed or cancelled")

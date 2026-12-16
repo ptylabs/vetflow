@@ -1,31 +1,4 @@
-//! Flows made only of commands, written as TOML manifests for `vetflow serve`.
-//!
-//! One file is one flow:
-//!
-//! ```toml
-//! name = "backup"            # by default the file name without `.toml`
-//! project = "server"         # by default the project of the served folder
-//!
-//! [[schedule]]
-//! cron = "0 3 * * *"
-//! tz = "Europe/Madrid"       # UTC by default
-//!
-//! [[task]]
-//! name = "dump"
-//! cmd = ["pg_dump", "--file", "db.sql"]
-//! retries = 2
-//! timeout = "10m"
-//!
-//! [[task]]
-//! name = "upload"
-//! cmd = ["./upload.sh", "db.sql"]
-//! after = ["dump"]
-//! ```
-//!
-//! Every command runs through `vetflow shim`, in the manifest's folder unless
-//! `dir` says otherwise, with an empty environment plus `env`. By default
-//! its stdout and stderr go to the log and the task has no output. With
-//! `output = "json"` stdout is the task's output instead, as JSON.
+//! TOML manifests for `vetflow serve`, described in `docs/manifests.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -102,7 +75,6 @@ enum OutputEntry {
     Json,
 }
 
-/// A flow read from a manifest, with its schedules.
 pub struct Served {
     pub flow: Flow,
     pub schedules: Vec<Schedule>,
@@ -250,7 +222,6 @@ fn load(
     }
 }
 
-/// The task for one `[[task]]` entry: its command through the shim.
 fn build_task(
     task: &TaskEntry,
     folder: &Path,
@@ -292,8 +263,7 @@ fn line_of(text: &str, offset: usize) -> usize {
 mod tests {
     use super::*;
 
-    /// Loads `text` as `flows/<file>` and returns the problems found, or an
-    /// empty list when it is valid.
+    /// The problems found in `text` loaded as `flows/<file>`.
     fn problems(file: &str, text: &str) -> Vec<String> {
         let folder =
             std::env::temp_dir().join(format!("vetflow-manifest-{}", ulid::Ulid::generate()));

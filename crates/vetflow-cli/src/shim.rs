@@ -1,20 +1,13 @@
-//! `vetflow shim -- <program> [args]`: runs a program as a `process` task
-//! without the program knowing anything about the vetflow channel.
-//!
-//! The shim opens the channel on file descriptor 3, and once the engine sends
-//! `start` it runs the program with one JSON document on its stdin:
-//! `{"run_id", "task", "attempt", "params", "inputs", "failures",
-//! "secrets"}`. What the program prints to stdout, as JSON, is the task's
-//! output, and an empty stdout means `null`. With `--log-stdout` stdout goes
-//! to the log instead and the output is always `null`, which suits commands
-//! that print text. Stderr goes to the attempt's log, and an exit status
-//! other than 0 fails the attempt.
+//! `vetflow shim -- <program>`: runs a program as a `process` task. It gets
+//! `{run_id, task, attempt, params, inputs, failures, secrets}` as JSON on
+//! stdin, and its stdout, as JSON, is the output, where empty means `null`.
+//! With `--log-stdout` stdout goes to the log instead. Stderr always goes to
+//! the log, and an exit status other than 0 fails the attempt.
 
 use crate::Result;
 
-/// Runs the shim to the end. Errors that happen once the channel is open go
-/// to the engine as the attempt's error, the rest end here and reach the log
-/// through stderr.
+/// Errors after the channel opens go to the engine as the attempt's error, and
+/// earlier ones reach the log through stderr.
 pub fn shim(command: &[String], log_stdout: bool) -> Result {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -67,8 +60,6 @@ async fn run(command: &[String], log_stdout: bool) -> Result {
 #[cfg(unix)]
 const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
 
-/// Runs the program with `input` on stdin and reads its output from stdout,
-/// or lets stdout through to the log.
 #[cfg(unix)]
 async fn run_program(
     program: &str,
@@ -101,8 +92,7 @@ async fn run_program(
     // Writing and reading happen together, so a program that prints before
     // it has read everything never blocks on a full pipe.
     let write = async {
-        // A program that does not read its input closes the pipe early,
-        // which is fine.
+        // A program that does not read its input closes the pipe early, which is fine.
         let _ = stdin.write_all(&bytes).await;
         drop(stdin);
     };

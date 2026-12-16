@@ -1,5 +1,3 @@
-//! Runs the `vetflow` binary against a store written by the engine.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -93,6 +91,12 @@ async fn inspects_a_run_with_a_retry_and_a_skip() {
     assert_eq!(task["output"], json!({ "rows": 3 }));
     assert_eq!(task["task"]["previous"], "running");
     assert_eq!(task["history"].as_array().unwrap().len(), 5);
+    let total = task["task"]["duration_ms"].as_i64().unwrap();
+    let last = task["task"]["attempt_ms"].as_i64().unwrap();
+    assert!(
+        total >= 200 && last < total,
+        "the total includes the 200 ms wait before the retry, the last attempt does not: {total} {last}"
+    );
 
     let (ok, table, _) = vetflow(&store.0, &["show", prefix]);
     assert!(

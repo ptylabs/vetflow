@@ -1,7 +1,5 @@
-//! `vetflow serve <folder>`: runs the flows of a folder of manifests on
-//! their schedules until Ctrl-C or SIGTERM, with the daemon of
-//! `vetflow-core`. A run left unfinished is continued the same way a Python
-//! or Rust daemon continues it.
+//! `vetflow serve <folder>`: runs a folder of manifests with the daemon until
+//! Ctrl-C or SIGTERM.
 
 use std::io::IsTerminal;
 use std::path::Path;
