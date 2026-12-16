@@ -9,15 +9,13 @@ use serde_json::{Value, json};
 
 use crate::Error;
 
-/// What a schedule does when it comes due while the flow still has an
-/// unfinished run, whether it is running, paused or left by a crash.
+/// What a due schedule does while the flow still has an unfinished run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Overlap {
-    /// Let that occurrence go and wait for the next one.
+    /// Let that occurrence go.
     #[default]
     Skip,
-    /// Start one run as soon as the flow has no unfinished run. However many
-    /// occurrences pass in the meantime, only one run starts.
+    /// Start one run once the flow has no unfinished run, however many occurrences passed.
     Wait,
     /// Start a run anyway, so runs of the flow may execute at the same time.
     Allow,
@@ -34,11 +32,9 @@ pub struct Schedule {
 }
 
 impl Schedule {
-    /// A cron expression read in an IANA time zone such as `Europe/Madrid`.
-    /// It has five fields, or six when the first one is seconds.
-    ///
-    /// When the clocks change, a job with a fixed time still runs once that
-    /// day, and a repeating one follows the elapsed time.
+    /// A cron expression of five fields, or six with seconds first, in an IANA
+    /// time zone such as `Europe/Madrid`. On clock changes a fixed-time job still
+    /// runs once that day.
     pub fn cron(expr: &str, tz: &str) -> Result<Self, Error> {
         let invalid = |why: String| Error::InvalidSchedule(format!("`{expr}` in {tz}, {why}"));
         let schedule = Self {
@@ -60,8 +56,8 @@ impl Schedule {
         self
     }
 
-    /// What to do when the flow still has an unfinished run as this schedule
-    /// comes due. By default the occurrence is skipped.
+    /// What to do when the flow still has an unfinished run as this comes due.
+    /// Skips by default.
     pub fn on_overlap(mut self, overlap: Overlap) -> Self {
         self.overlap = overlap;
         self

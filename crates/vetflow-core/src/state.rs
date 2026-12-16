@@ -1,5 +1,4 @@
-//! Task and run states. These enums are the single source of truth; the list
-//! in `docs/scheduler.md` must match them.
+//! Task and run states. `docs/scheduler.md` lists the same ones.
 
 use std::fmt;
 use std::str::FromStr;
@@ -9,15 +8,12 @@ use std::str::FromStr;
 pub enum TaskState {
     /// Waiting for its dependencies, a free slot or a retry backoff.
     Pending,
-    /// An attempt is executing.
     Running,
-    /// Finished successfully.
     Done,
     /// Error, timeout or panic with no retries left.
     Failed,
     /// A task it needs did not finish successfully.
     Skipped,
-    /// Stopped by a user.
     Cancelled,
 }
 
@@ -54,7 +50,6 @@ macro_rules! named {
                 }
             }
         }
-        // Serialised with the same names as in the store.
         impl serde::Serialize for $ty {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 serializer.serialize_str(self.as_str())
