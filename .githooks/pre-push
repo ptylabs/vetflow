@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs every CI check before a push leaves the machine.
+# Enable it once per clone with: git config core.hooksPath .githooks
+exec python3 "$(git rev-parse --show-toplevel)/scripts/check.py"

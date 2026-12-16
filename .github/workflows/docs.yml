@@ -1,12 +1,11 @@
 name: Docs
 
-# Builds the documentation site from docs/ with mdBook on every pull request,
-# and publishes it to GitHub Pages on every update of main.
+# Publishes the documentation site from docs/ to GitHub Pages on every update
+# of main. Pull requests build it in the docs job of CI.
 
 on:
   push:
     branches: [main]
-  pull_request:
 
 permissions:
   contents: read
@@ -25,14 +24,12 @@ jobs:
         with:
           tool: mdbook@0.5.4
       - run: mdbook build
-      - if: github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: target/book
 
   deploy:
     needs: build
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

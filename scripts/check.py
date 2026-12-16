@@ -1,0 +1,70 @@
+"""Runs every check a change has to pass, the same way locally and in CI.
+
+    python3 scripts/check.py [rust | deny | python | docs] ...
+
+With no group it runs them all. It stops at the first command that fails and
+exits with its code. CI runs one group per job, and the pre-push hook in
+.githooks runs them all, so a push that would fail CI never leaves the machine.
+"""
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+CHECKS = {
+    "rust": [
+        ["cargo", "fmt", "--all", "--check"],
+        [
+            "cargo",
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--locked",
+            "--",
+            "-D",
+            "warnings",
+        ],
+        ["cargo", "test", "--workspace", "--locked"],
+    ],
+    "deny": [
+        ["cargo", "deny", "--locked", "check"],
+    ],
+    "python": [
+        ["uv", "sync", "--locked"],
+        ["uv", "run", "--locked", "ruff", "check"],
+        ["uv", "run", "--locked", "ruff", "format", "--check"],
+        ["uv", "run", "--locked", "pytest"],
+    ],
+    "docs": [
+        ["uvx", "typos@1.53.0"],
+        ["npx", "--yes", "markdownlint-cli2@0.24.2", "**/*.md"],
+        ["mdbook", "build"],
+    ],
+}
+
+
+def run(command: list[str]) -> None:
+    if shutil.which(command[0]) is None:
+        sys.exit(f"check.py: {command[0]} is not installed, see CONTRIBUTING.md")
+    print(f"$ {' '.join(command)}", flush=True)
+    result = subprocess.run(command, cwd=ROOT)
+    if result.returncode != 0:
+        sys.exit(result.returncode)
+
+
+def main() -> None:
+    groups = sys.argv[1:] or list(CHECKS)
+    unknown = [group for group in groups if group not in CHECKS]
+    if unknown:
+        names = " | ".join(CHECKS)
+        sys.exit(f"check.py: unknown group {unknown[0]}, use one of {names}")
+    for group in groups:
+        for command in CHECKS[group]:
+            run(command)
+
+
+if __name__ == "__main__":
+    main()
