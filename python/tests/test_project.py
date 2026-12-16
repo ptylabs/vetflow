@@ -53,8 +53,11 @@ def test_a_flow_takes_the_project_of_the_file_that_creates_it(tmp_path: Path) ->
     assert out.stdout.strip() == "weather"
 
 
-def test_this_repository_is_the_project_vetflow() -> None:
-    assert vf.Flow("etl", []).project == "vetflow"
+def test_a_script_outside_any_project_takes_its_folder_name(tmp_path: Path) -> None:
+    folder = tmp_path / "reports"
+    folder.mkdir()
+    assert not any((p / "pyproject.toml").exists() for p in folder.parents)
+    assert _default_project(folder) == "reports"
 
 
 def test_two_projects_with_the_same_flow_keep_their_own_cache(tmp_path: Path) -> None:

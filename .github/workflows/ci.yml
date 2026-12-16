@@ -59,11 +59,23 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: python3 scripts/check.py python
 
+  # The Python tests against the wheel a user would install, on the oldest
+  # supported Python.
+  installed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: python3 scripts/check.py installed
+
   # Fails unless every job above succeeded. A skipped or cancelled job fails it
   # too, so a new job only has to be added to `needs` to become required.
   gate:
     if: always()
-    needs: [docs, rust, deny, python]
+    needs: [docs, rust, deny, python, installed]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
