@@ -1,10 +1,5 @@
-"""Where the secrets of a task come from.
-
-A task declares its secrets with ``@vf.task(secrets={...})`` and receives each
-one as a ``vf.Secret`` in the parameter of the same name. The engine reads the
-value when an attempt starts and removes it from the task's errors and
-outputs before they are stored. Only the source and the version below take
-part in the cache key, never the value.
+"""Where the secrets of a task come from. Only the source and the version are
+part of the cache key, never the value.
 """
 
 from __future__ import annotations
@@ -23,10 +18,8 @@ class SecretRef:
 
 
 def env(name: str, *, version: str | None = None) -> SecretRef:
-    """An environment variable of the process running the task.
-
-    Changing ``version`` makes cached outputs of the task stale, so rotating a
-    key and bumping the version runs the task again.
+    """An environment variable of the process running the task. Changing
+    ``version`` makes the task's cached outputs stale.
     """
     return SecretRef("env", name, version)
 
