@@ -10,12 +10,13 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use vetflow_core::{Engine, Flow, RunFilter, RunState, Store, Task, TaskError};
+use vetflow_core::{Engine, Error, Flow, RunFilter, RunState, Store, Task, TaskError};
 
 const CHILD_FOLDER: &str = "VETFLOW_CHAOS_FOLDER";
 const CHILD_RUN: &str = "VETFLOW_CHAOS_RUN";
 const LEASE: Duration = Duration::from_secs(2);
 const KILLS: usize = 10;
+const BUSY_EXIT: i32 = 3;
 
 fn now_ms() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
@@ -97,8 +98,9 @@ fn flow(journal: &Path) -> Flow {
         .task(task(journal, "load", 400, false, total).after(["even", "odd", "squares"]))
 }
 
-/// Not a test of its own: the process the chaos test starts and kills. It
-/// does nothing unless that test set `VETFLOW_CHAOS_FOLDER`.
+/// Not a test of its own: the process the chaos tests start and kill. It
+/// does nothing unless a test set `VETFLOW_CHAOS_FOLDER`, and it exits with
+/// `BUSY_EXIT` when another process holds the run.
 #[test]
 fn chaos_child() {
     let Some(folder) = std::env::var_os(CHILD_FOLDER).map(PathBuf::from) else {
@@ -109,15 +111,17 @@ fn chaos_child() {
         .lease(LEASE)
         .poll_interval(Duration::from_millis(10));
     let flow = flow(&folder.join("journal"));
-    let report = runtime
-        .block_on(async {
-            match std::env::var(CHILD_RUN) {
-                Ok(run_id) => engine.resume(&flow, &run_id).await,
-                Err(_) => engine.run(&flow, json!({})).await,
-            }
-        })
-        .unwrap();
-    assert_eq!(report.state, RunState::Succeeded);
+    let result = runtime.block_on(async {
+        match std::env::var(CHILD_RUN) {
+            Ok(run_id) => engine.resume(&flow, &run_id).await,
+            Err(_) => engine.run(&flow, json!({})).await,
+        }
+    });
+    match result {
+        Ok(report) => assert_eq!(report.state, RunState::Succeeded),
+        Err(Error::RunBusy(_)) => std::process::exit(BUSY_EXIT),
+        Err(err) => panic!("{err}"),
+    }
 }
 
 /// A small xorshift generator, so a seed replays the same kill times.
@@ -253,11 +257,7 @@ fn runs_killed_again_and_again_finish_with_every_task_done_once() {
     eprintln!("VETFLOW_CHAOS_SEED={seed}");
     let mut rng = Rng(seed);
 
-    let folder = std::env::temp_dir().join(format!("vetflow-chaos-{}", ulid::Ulid::generate()));
-    std::fs::create_dir_all(&folder).unwrap();
-    // Kept after a failure, so the store and journal can be looked at.
-    eprintln!("chaos folder {}", folder.display());
-
+    let folder = new_folder();
     let mut finished: Vec<String> = Vec::new();
     let mut kills = 0;
     while kills < KILLS {
@@ -271,5 +271,55 @@ fn runs_killed_again_and_again_finish_with_every_task_done_once() {
         check_run(&s, run_id, &journal);
     }
     eprintln!("{} runs finished after {kills} kills", finished.len());
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+fn new_folder() -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("vetflow-chaos-{}", ulid::Ulid::generate()));
+    std::fs::create_dir_all(&folder).unwrap();
+    // Kept after a failure, so the store and journal can be looked at.
+    eprintln!("chaos folder {}", folder.display());
+    folder
+}
+
+#[test]
+fn processes_running_flows_on_one_store_at_once_all_finish() {
+    let folder = new_folder();
+    let mut children: Vec<Child> = (0..6).map(|_| start_child(&folder, None)).collect();
+    for child in &mut children {
+        assert!(wait(child).success());
+    }
+
+    let store = Store::open(folder.join("store.db")).unwrap();
+    let journal = std::fs::read_to_string(folder.join("journal")).unwrap();
+    let runs = store.runs(100, RunFilter::default()).unwrap();
+    assert_eq!(runs.len(), 6);
+    for run in &runs {
+        check_run(&store, &run.id, &journal);
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn two_processes_resuming_one_crashed_run_never_both_drive_it() {
+    let folder = new_folder();
+    let mut crashed = start_child(&folder, None);
+    std::thread::sleep(Duration::from_millis(900));
+    crashed.kill().unwrap();
+    crashed.wait().unwrap();
+    std::thread::sleep(LEASE + Duration::from_millis(300));
+
+    let store = Store::open(folder.join("store.db")).unwrap();
+    let run_id = store.runs(1, RunFilter::default()).unwrap().remove(0).id;
+    let mut first = start_child(&folder, Some(&run_id));
+    let mut second = start_child(&folder, Some(&run_id));
+    let codes = [wait(&mut first).code(), wait(&mut second).code()];
+    assert!(
+        codes == [Some(0), Some(BUSY_EXIT)] || codes == [Some(BUSY_EXIT), Some(0)],
+        "one resume finishes and the other finds the run busy, got {codes:?}"
+    );
+
+    let journal = std::fs::read_to_string(folder.join("journal")).unwrap();
+    check_run(&store, &run_id, &journal);
     std::fs::remove_dir_all(&folder).unwrap();
 }
