@@ -7,6 +7,7 @@ import subprocess
 import sys
 import textwrap
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -74,7 +75,7 @@ def test_type_hints_turn_json_back_into_objects(store: Path) -> None:
 
 
 def failure_reason(store: Path, run_id: str, task: str) -> str:
-    with sqlite3.connect(store) as conn:
+    with closing(sqlite3.connect(store)) as conn:
         (reason,) = conn.execute(
             "SELECT reason FROM transitions"
             " WHERE run_id = ? AND task = ? AND state = 'failed'"
@@ -221,7 +222,7 @@ def test_ctrl_c_leaves_the_run_ready_to_resume(tmp_path: Path, store: Path) -> N
     _, stderr = child.communicate(timeout=10)
     assert "KeyboardInterrupt" in stderr
 
-    with sqlite3.connect(store) as conn:
+    with closing(sqlite3.connect(store)) as conn:
         (run_id,) = conn.execute("SELECT id FROM runs").fetchone()
     resume = textwrap.dedent(
         f"""

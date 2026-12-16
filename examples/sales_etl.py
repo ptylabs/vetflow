@@ -17,6 +17,7 @@ import json
 import random
 import sqlite3
 import sys
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -109,7 +110,7 @@ def totals(orders: str, rates: dict[str, float]) -> list[Total]:
 def load(totals: list[Total], day: str, folder: str) -> int:
     """Replaces the day's rows in the database in one transaction, so running
     it twice leaves the same rows as running it once."""
-    with sqlite3.connect(Path(folder) / "sales.db") as db:
+    with closing(sqlite3.connect(Path(folder) / "sales.db")) as db, db:
         db.execute(
             "CREATE TABLE IF NOT EXISTS sales_daily ("
             " day TEXT, product TEXT, units INTEGER, revenue_eur REAL,"

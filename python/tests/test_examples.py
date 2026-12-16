@@ -4,6 +4,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
@@ -29,7 +30,7 @@ def test_sales_example_loads_the_same_rows_when_run_twice(tmp_path: Path) -> Non
     run_example("sales_etl.py", "2026-12-01", str(tmp_path))
     run_example("sales_etl.py", "2026-12-01", str(tmp_path))
 
-    with sqlite3.connect(tmp_path / "sales.db") as db:
+    with closing(sqlite3.connect(tmp_path / "sales.db")) as db:
         (rows,) = db.execute("SELECT count(*) FROM sales_daily").fetchone()
     assert rows == 3
 

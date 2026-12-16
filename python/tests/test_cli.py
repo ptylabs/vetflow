@@ -50,7 +50,7 @@ def test_exit_codes_match_the_rust_binary(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT")
 def test_ctrl_c_stops_the_supervisor(tmp_path: Path) -> None:
-    supervisor = subprocess.Popen(
+    with subprocess.Popen(
         [
             sys.executable,
             "-m",
@@ -61,11 +61,11 @@ def test_ctrl_c_stops_the_supervisor(tmp_path: Path) -> None:
         ],
         stderr=subprocess.PIPE,
         text=True,
-    )
-    assert supervisor.stderr is not None
-    assert "supervising" in supervisor.stderr.readline()
-    supervisor.send_signal(signal.SIGINT)
-    assert supervisor.wait(timeout=5) != 0
+    ) as supervisor:
+        assert supervisor.stderr is not None
+        assert "supervising" in supervisor.stderr.readline()
+        supervisor.send_signal(signal.SIGINT)
+        assert supervisor.wait(timeout=5) != 0
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="checks the systemd unit")

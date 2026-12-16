@@ -24,12 +24,17 @@ impl Drop for TempStore {
 }
 
 /// `vetflow shim -- <command>`, with this test's PATH so the shim finds
-/// `node`, since a process task starts with an empty environment.
+/// `node`, since a process task starts with an empty environment. Under
+/// `cargo llvm-cov` the shim also gets where to write its coverage.
 fn shimmed(command: &[&str]) -> Process {
-    Process::new(env!("CARGO_BIN_EXE_vetflow"))
+    let mut process = Process::new(env!("CARGO_BIN_EXE_vetflow"))
         .args(["shim", "--"])
         .args(command.iter().copied())
-        .env("PATH", std::env::var("PATH").unwrap())
+        .env("PATH", std::env::var("PATH").unwrap());
+    if let Ok(profile) = std::env::var("LLVM_PROFILE_FILE") {
+        process = process.env("LLVM_PROFILE_FILE", profile);
+    }
+    process
 }
 
 const NODE: &str = r#"

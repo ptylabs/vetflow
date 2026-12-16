@@ -101,15 +101,14 @@ def test_the_next_serve_finishes_a_run_killed_halfway(tmp_path: Path) -> None:
         + "    vf.serve([once], store=sys.argv[1])\n"
     )
     store = tmp_path / "runs.db"
-    killed = subprocess.Popen(
+    with subprocess.Popen(
         [sys.executable, str(script), str(store), "stall", "run"],
         stdout=subprocess.PIPE,
         text=True,
-    )
-    assert killed.stdout is not None
-    assert killed.stdout.readline().strip() == "slow started"
-    killed.kill()
-    killed.wait()
+    ) as killed:
+        assert killed.stdout is not None
+        assert killed.stdout.readline().strip() == "slow started"
+        killed.kill()
     assert [r["state"] for r in runs(store)] == ["running"]
 
     # The killed process still holds the run until its lease of 30 seconds
