@@ -18,8 +18,11 @@ pub struct TaskRow {
     pub started_at: Option<i64>,
     /// When it reached a terminal state (unix ms).
     pub finished_at: Option<i64>,
-    /// From first start to finish, or to `now` while unfinished.
+    /// From first start to finish, or to `now` while unfinished, with retries
+    /// and their waits.
     pub duration_ms: Option<i64>,
+    /// The last attempt alone, until the transition that ended it or `now`.
+    pub attempt_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -36,6 +39,8 @@ pub struct RunRow {
 pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
     let mut rows: Vec<TaskRow> = Vec::new();
     let mut index: HashMap<&str, usize> = HashMap::new();
+    // Start of each task's last attempt, and the transition that ended it.
+    let mut attempts: Vec<(Option<i64>, Option<i64>)> = Vec::new();
     for entry in history {
         let Some(task) = entry.task.as_deref() else {
             continue;
@@ -49,7 +54,9 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
                 started_at: None,
                 finished_at: None,
                 duration_ms: None,
+                attempt_ms: None,
             });
+            attempts.push((None, None));
             rows.len() - 1
         });
         let row = &mut rows[i];
@@ -59,15 +66,19 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
         row.state = entry.state.clone();
         row.attempt = row.attempt.max(entry.attempt);
         let state = entry.state.parse::<TaskState>().ok();
-        if state == Some(TaskState::Running) && row.started_at.is_none() {
-            row.started_at = Some(entry.at);
+        if state == Some(TaskState::Running) {
+            row.started_at.get_or_insert(entry.at);
+            attempts[i] = (Some(entry.at), None);
+        } else if attempts[i].1.is_none() {
+            attempts[i].1 = Some(entry.at);
         }
         row.finished_at = state.filter(|s| is_terminal(*s)).map(|_| entry.at);
     }
-    for row in &mut rows {
+    for (row, (start, end)) in rows.iter_mut().zip(attempts) {
         row.duration_ms = row
             .started_at
-            .map(|start| row.finished_at.unwrap_or(now) - start);
+            .map(|first| row.finished_at.unwrap_or(now) - first);
+        row.attempt_ms = start.map(|start| end.unwrap_or(now) - start);
     }
     rows
 }
@@ -145,20 +156,47 @@ mod tests {
             ("done", Some("running"), 2)
         );
         assert_eq!(
-            (a.started_at, a.finished_at, a.duration_ms),
-            (Some(1_100), Some(2_000), Some(900))
+            (a.started_at, a.finished_at, a.duration_ms, a.attempt_ms),
+            (Some(1_100), Some(2_000), Some(900), Some(500))
         );
 
         let b = &rows[1];
         assert_eq!(
-            (b.state.as_str(), b.finished_at, b.duration_ms),
-            ("running", None, Some(2_900))
+            (b.state.as_str(), b.finished_at, b.duration_ms, b.attempt_ms),
+            ("running", None, Some(2_900), Some(2_900))
         );
 
         let c = &rows[2];
         assert_eq!(
-            (c.state.as_str(), c.previous.as_deref(), c.duration_ms),
-            ("skipped", Some("pending"), None)
+            (
+                c.state.as_str(),
+                c.previous.as_deref(),
+                c.duration_ms,
+                c.attempt_ms
+            ),
+            ("skipped", Some("pending"), None, None)
+        );
+    }
+
+    #[test]
+    fn times_the_last_attempt_apart_from_the_retries_before_it() {
+        let history = [
+            entry(1, Some("t"), 0, "pending", 0),
+            entry(2, Some("t"), 1, "running", 1_000),
+            entry(3, Some("t"), 1, "pending", 1_200),
+            entry(4, Some("t"), 2, "running", 3_000),
+            entry(5, Some("t"), 2, "pending", 3_300),
+            entry(6, Some("t"), 3, "running", 7_000),
+            entry(7, Some("t"), 3, "done", 8_000),
+        ];
+        let t = &tasks(&history, 9_000)[0];
+        assert_eq!((t.duration_ms, t.attempt_ms), (Some(7_000), Some(1_000)));
+
+        let waiting = &tasks(&history[..5], 9_000)[0];
+        assert_eq!(
+            (waiting.duration_ms, waiting.attempt_ms),
+            (Some(8_000), Some(300)),
+            "a task waiting for its retry shows how long the failed attempt took"
         );
     }
 

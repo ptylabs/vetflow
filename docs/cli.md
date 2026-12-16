@@ -53,15 +53,17 @@ load     done   running  1        2026-12-15 09:59:10  0ms
 ```
 
 `show` lists the tasks of a run with their state, the state before it, the
-attempt number, when they started and how long they took. `task` shows the
-full history of one task and its stored output.
+attempt number, when they started and how long their last attempt took. `task`
+shows the full history of one task and its stored output, with the time of its
+last attempt and the total since the first one, retries and their waits
+included. `--json` gives both as `attempt_ms` and `duration_ms`.
 
 ```sh
 vetflow task 01M9WETP/peak
 ```
 
 ```text
-01M9WETP3WQCHG77GEWZ7BTWYS/peak  done  attempt 1  duration 1ms
+01M9WETP3WQCHG77GEWZ7BTWYS/peak  done  attempt 1  took 1ms  total 1ms
 
 AT                   ATTEMPT  STATE    ACTOR      REASON
 2026-12-15 09:59:10  0        pending  scheduler
