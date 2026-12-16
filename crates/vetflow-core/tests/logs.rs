@@ -1,6 +1,5 @@
-//! What the engine writes to the log. It lives in its own test binary because
-//! a subscriber set for one test thread can miss events while other tests run
-//! in the same process.
+//! In its own test binary, since a subscriber set for one test thread can
+//! miss events while other tests run in the same process.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,7 +17,6 @@ fn engine(store: &TempStore) -> Engine {
     Engine::new(&store.0).poll_interval(Duration::from_millis(10))
 }
 
-/// Collects what the engine logs, so a test can read it back.
 #[derive(Clone, Default)]
 struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
 

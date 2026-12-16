@@ -1,6 +1,3 @@
-//! Several projects sharing one store keep their runs, cache and schedules
-//! apart.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;

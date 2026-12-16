@@ -1,11 +1,4 @@
-//! The store's on-disk format.
-//!
-//! A store file holds one format, written whole from `schema.sql` when the
-//! file is created, and its number is kept in SQLite's `user_version` header
-//! field. A store of another format is refused and never changed, so no
-//! upgrade ever rewrites data. Instead, the default store's file name carries
-//! the format, as in `store-v1.db`, and a vetflow with a new format starts a
-//! new file next to the old one, which the older vetflow keeps using.
+//! The store's on-disk format, created from `schema.sql` and numbered in `user_version`.
 
 use rusqlite::{Connection, TransactionBehavior};
 
@@ -13,14 +6,11 @@ use crate::Error;
 
 const SCHEMA: &str = include_str!("schema.sql");
 
-/// The format of the stores this build creates and opens. Raise it whenever
-/// `schema.sql` changes.
+/// Raise it whenever `schema.sql` changes.
 pub const STORE_FORMAT: u32 = 2;
 
-/// Writes the schema into a new store, or checks that an existing one has
-/// this build's format. Several processes may create a store at the same
-/// moment, so the check and the creation happen in one write transaction, and
-/// whoever comes second finds the store ready.
+/// Creates the schema or checks the format in one write transaction, so
+/// processes that open a new store at the same time agree on it.
 pub(crate) fn prepare(conn: &mut Connection) -> Result<(), Error> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let found: u32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
