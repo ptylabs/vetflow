@@ -28,7 +28,10 @@ Repository = "https://github.com/ptylabs/vetflow"
 Issues = "https://github.com/ptylabs/vetflow/issues"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8"]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+]
 
 [tool.maturin]
 manifest-path = "crates/vetflow-py/Cargo.toml"
@@ -48,6 +51,8 @@ cache-keys = [
 
 [tool.pytest.ini_options]
 testpaths = ["python/tests"]
+# A warning, such as a connection left open, fails the test.
+filterwarnings = ["error"]
 
 [tool.ruff]
 src = ["python"]
