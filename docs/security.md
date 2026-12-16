@@ -191,6 +191,13 @@ Control plane on top of it:
 - `cargo-deny` runs on every pull request. It fails on a known RustSec
   advisory, a licence outside the allowed list in `deny.toml`, or a crate
   that does not come from crates.io.
+- New dependency versions are only used once they have been public for seven
+  days, since most malicious releases are found and yanked within that time.
+  Cargo applies it through `.cargo/config.toml`, uv through `exclude-newer` in
+  `pyproject.toml`, and Dependabot through its `cooldown`. A fix that cannot
+  wait is taken with `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow` for Cargo
+  or by updating that one package with `uv lock --upgrade-package` and
+  `--exclude-newer-package`.
 - Releases built in CI with provenance attestations, published to PyPI and
   crates.io through trusted publishing (no long-lived tokens), with an SBOM.
 
