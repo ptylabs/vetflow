@@ -1,0 +1,61 @@
+"""Tests vetflow the way a user gets it, from the wheel instead of the repo.
+
+    python3 scripts/check_installed.py
+
+It builds the wheel, installs it with pip into a new virtual environment on
+the oldest supported Python, with the newest dependency versions pip finds,
+and runs the Python test suite and the examples from a folder outside the
+repo, with that environment's `vetflow` command first on the PATH. A file
+missing from the wheel, a broken entry point or a new dependency release that
+breaks vetflow fails here even when the tests pass in the repo.
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OLDEST_PYTHON = "3.11"
+
+
+def run(command: list[str | Path], **kwargs) -> None:
+    print(f"$ {' '.join(map(str, command))}", flush=True)
+    if subprocess.run(command, **kwargs).returncode != 0:
+        sys.exit(1)
+
+
+def main() -> None:
+    with tempfile.TemporaryDirectory(prefix="vetflow-installed-") as tmp:
+        tmp = Path(tmp)
+        run(["uv", "build", "--wheel", "--out-dir", tmp / "dist"], cwd=ROOT)
+        (wheel,) = (tmp / "dist").glob("*.whl")
+
+        venv = tmp / "venv"
+        run(["uv", "venv", "--seed", "--python", OLDEST_PYTHON, venv])
+        bin_dir = venv / ("Scripts" if os.name == "nt" else "bin")
+        python = bin_dir / "python"
+        run([python, "-m", "pip", "install", "--quiet", wheel, "pytest"])
+
+        work = tmp / "work"
+        shutil.copytree(ROOT / "python" / "tests", work / "python" / "tests")
+        shutil.copytree(ROOT / "examples", work / "examples")
+        env = {
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "VIRTUAL_ENV": str(venv),
+        }
+        env.pop("PYTHONPATH", None)
+        # By its full path, so another vetflow on the PATH cannot stand in for it.
+        run([bin_dir / "vetflow", "--version"], cwd=work, env=env)
+        run(
+            [python, "-m", "pytest", "-q", "-W", "error", "-p", "no:cacheprovider"],
+            cwd=work / "python" / "tests",
+            env=env,
+        )
+
+
+if __name__ == "__main__":
+    main()
