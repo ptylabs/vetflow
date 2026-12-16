@@ -1,5 +1,3 @@
-//! Helpers shared by the integration tests.
-
 use std::path::PathBuf;
 
 /// A fresh store path in the system temp directory, removed on drop.

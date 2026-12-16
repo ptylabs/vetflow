@@ -1,5 +1,4 @@
-//! Executes a flow: launches ready tasks up to the parallel limit, records
-//! every state change, applies control requests, and resumes interrupted runs.
+//! Executes a flow and resumes interrupted runs.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -22,7 +21,6 @@ use crate::{Error, Flow, HistoryEntry, RunState, Secret, Store, TaskState};
 const SCHEDULER: &str = "scheduler";
 const POLICY: &str = "policy";
 
-/// Runs flows against a store file.
 #[derive(Clone)]
 pub struct Engine {
     pub(crate) store_path: PathBuf,
@@ -30,8 +28,7 @@ pub struct Engine {
     lease: Duration,
 }
 
-/// Result of a run. Its state is only `running` or `paused` when a shutdown
-/// left the run to be continued later.
+/// Result of a run. Only `running` or `paused` when a shutdown left it for later.
 #[derive(Debug)]
 pub struct RunReport {
     pub run_id: String,
@@ -51,24 +48,20 @@ impl Engine {
     }
 
     /// How often control requests are checked while waiting.
-    /// Limit: requests are polled from the store, so they apply up to one
-    /// interval late; a local notification would remove the delay.
+    /// Limit: requests are polled, so they apply up to one interval late.
     pub fn poll_interval(mut self, poll: Duration) -> Self {
         self.poll = poll;
         self
     }
 
-    /// How long a run stays reserved for this process after its last sign of
-    /// life. If the process dies, another one can resume the run once this
-    /// time has passed. It is renewed while the run executes.
-    /// Limit: a task that blocks the runtime for longer than this also stops
-    /// the renewal, and the run can then be taken over.
+    /// How long a run stays reserved after this process's last sign of life,
+    /// after which another process can resume it.
+    /// Limit: a task that blocks the runtime this long also stops the renewal.
     pub fn lease(mut self, lease: Duration) -> Self {
         self.lease = lease;
         self
     }
 
-    /// Takes the run for this execution, or fails if another process has it.
     fn claim<'f>(
         &self,
         store: Store,
@@ -105,7 +98,7 @@ impl Engine {
     }
 
     /// Continues a run interrupted by a crash or shutdown. Finished tasks keep
-    /// their outputs; tasks that were running start a new attempt.
+    /// their outputs, and tasks that were running start a new attempt.
     pub async fn resume(&self, flow: &Flow, run_id: &str) -> Result<RunReport, Error> {
         self.resume_until(flow, run_id, Shutdown::never()).await
     }
@@ -159,8 +152,8 @@ impl Engine {
                 TaskState::Failed | TaskState::Skipped | TaskState::Cancelled => {
                     exec.slots[i] = Slot::Finished(snap.state);
                 }
-                // The task keeps the retries it has left. Limit: a pending
-                // backoff is not kept, so the next attempt starts at once.
+                // The task keeps the retries it has left.
+                // Limit: a pending backoff is not kept, so the next attempt starts at once.
                 TaskState::Pending | TaskState::Running => {
                     exec.slots[i] = Slot::Pending {
                         next_attempt: snap.attempt + 1,
@@ -224,7 +217,6 @@ enum Slot {
     Finished(TaskState),
 }
 
-/// What a stopped attempt becomes.
 enum Stop {
     Pause { actor: String, reason: String },
     Cancel { actor: String, reason: String },
@@ -249,7 +241,6 @@ impl Outcome {
     }
 }
 
-/// Proof that this execution owns the run.
 struct Lease {
     owner: String,
     ttl: Duration,
@@ -272,8 +263,6 @@ struct Exec<'f> {
     ids: HashMap<Id, usize>,
     poll: Duration,
     lease: Lease,
-    /// Where the loggers of the tasks send their lines, and where the engine
-    /// takes them from to save them.
     log_sender: Sender<LogLine>,
     log_receiver: Receiver<LogLine>,
     /// Made for this execution and dropped with it, so a key never outlives
@@ -281,9 +270,8 @@ struct Exec<'f> {
     run_key: Arc<RunKey>,
 }
 
-/// Covers errors and a dropped run future. The run becomes free at once
-/// instead of when the lease expires. If releasing fails the run still
-/// frees itself once the lease expires, so the error is only logged.
+/// Frees the run at once on an error or a dropped future. If that fails the
+/// lease still expires, so the error is only logged.
 impl Drop for Exec<'_> {
     fn drop(&mut self) {
         if let Err(err) = self.store.release_run(&self.run_id, &self.lease.owner) {
@@ -347,8 +335,8 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// Records every task as pending. They all appear in the history from
-    /// the beginning, in topological order, so readers see the whole plan.
+    /// Records every task as pending, in topological order, so readers see the
+    /// whole plan.
     fn begin(&self) -> Result<(), Error> {
         for &i in &self.plan.order {
             self.record_task(i, 0, TaskState::Pending, None, SCHEDULER, None)?;
@@ -430,8 +418,7 @@ impl<'f> Exec<'f> {
                     }
                 }
                 (Control::Cancel | Control::CancelDownstream, true) => {
-                    // Limit: an unknown task name is ignored; the CLI
-                    // validates names before writing the request.
+                    // Limit: an unknown task name is ignored. The CLI validates names first.
                     let Some(i) = target else { continue };
                     self.cancel_task(i, &actor, "cancelled")?;
                     if action == Control::CancelDownstream {
@@ -445,8 +432,7 @@ impl<'f> Exec<'f> {
                     let Some(i) = target else { continue };
                     self.retry_task(i, &actor)?;
                 }
-                // Limit: a retry needs a task; the CLI does not write one
-                // without it.
+                // Limit: a retry needs a task. The CLI always writes one.
                 (Control::Retry, false) => {}
             }
         }
@@ -490,9 +476,8 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// Puts a failed or cancelled task back to pending, together with every
-    /// task that was skipped because of it. Attempts continue from the last
-    /// number. Anything else is left alone, and so is a run being cancelled.
+    /// Puts a failed or cancelled task back to pending with every task skipped
+    /// because of it. Attempts keep counting from the last one.
     fn retry_task(&mut self, i: usize, actor: &str) -> Result<(), Error> {
         let retryable = matches!(
             self.slots[i],
@@ -542,8 +527,7 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// The dependencies of task `i` that ended without succeeding, with their
-    /// state and the reason of their last transition.
+    /// Dependencies of task `i` that did not succeed, with state and last reason.
     fn failures_of(&self, i: usize) -> Result<BTreeMap<String, String>, Error> {
         let mut failures = BTreeMap::new();
         let ended_badly: Vec<(usize, TaskState)> = self.plan.deps[i]
@@ -881,7 +865,6 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// Saves the log lines the tasks have written since the last call.
     fn save_logs(&mut self) -> Result<(), Error> {
         let lines: Vec<LogLine> = self.log_receiver.try_iter().collect();
         if !lines.is_empty() {
@@ -915,7 +898,6 @@ impl<'f> Exec<'f> {
             .collect()
     }
 
-    /// Records the terminal state of the run and gives up the lease.
     fn close(&mut self) -> Result<RunReport, Error> {
         let states = self.task_states();
         let state = if self.run_cancelled {
@@ -988,7 +970,6 @@ impl<'f> Exec<'f> {
     }
 }
 
-/// Reads every secret the task declares, for one attempt.
 fn resolve_secrets(task: &Task) -> Result<BTreeMap<String, Arc<Secret>>, String> {
     let mut secrets = BTreeMap::new();
     for (name, source) in &task.secrets {
@@ -1000,11 +981,8 @@ fn resolve_secrets(task: &Task) -> Result<BTreeMap<String, Arc<Secret>>, String>
     Ok(secrets)
 }
 
-/// How many retries each task has used, read from the history of a run.
-///
-/// Every failed attempt that leads to a retry is a `pending` transition by
-/// the retry policy. A task reopened from `failed`, `cancelled` or `skipped`,
-/// as `vetflow retry` does, starts again with its full budget.
+/// Retries used per task. A failed attempt that leads to a retry is a `pending`
+/// transition by the retry policy, and a reopened task starts with its full budget.
 fn failures_by_task(history: &[HistoryEntry]) -> HashMap<String, u32> {
     let mut failures: HashMap<String, u32> = HashMap::new();
     let mut last_state: HashMap<&str, &str> = HashMap::new();
@@ -1029,9 +1007,7 @@ fn failures_by_task(history: &[HistoryEntry]) -> HashMap<String, u32> {
     failures
 }
 
-/// Outputs above this size, in bytes of JSON, get a note in the history and
-/// a warning in the log. Every output is kept in the store, so data this big
-/// belongs in a file or a table, with the task returning where it is.
+/// Outputs above this many bytes of JSON get a note in the history and the log.
 const LARGE_OUTPUT: usize = 1024 * 1024;
 
 fn large_output_note(size: usize) -> String {
@@ -1041,8 +1017,7 @@ fn large_output_note(size: usize) -> String {
     )
 }
 
-/// The wait before the next attempt: the first delay, doubled once per
-/// earlier failure, and never more than 256 times the first delay.
+/// The first delay doubled once per earlier failure, capped at 256 times it.
 fn backoff(first: Duration, failures: u32) -> Duration {
     first.saturating_mul(1 << failures.min(8))
 }

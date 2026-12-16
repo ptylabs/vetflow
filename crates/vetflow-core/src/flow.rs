@@ -13,8 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::channel::RunKey;
 use crate::{Error, Logger, Secret, SecretRef};
 
-/// Error returned by a task body. Any `std::error::Error` converts into it, so
-/// task bodies can use `?`.
+/// Error returned by a task body. Any `std::error::Error` converts into it.
 #[derive(Debug, Clone)]
 pub struct TaskError {
     message: String,
@@ -29,8 +28,8 @@ impl TaskError {
         }
     }
 
-    /// An error that fails the task straight away, without the retries it
-    /// has left, for failures that another attempt cannot fix.
+    /// Fails the task at once, skipping its retries, for errors another attempt
+    /// cannot fix.
     pub fn fatal(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -51,18 +50,15 @@ impl fmt::Display for TaskError {
     }
 }
 
-/// What a task body receives: run parameters, the outputs of its
-/// dependencies, its secrets, a log, and a token that fires when the attempt
-/// must stop.
+/// What a task body receives.
 pub struct TaskCtx {
     pub run_id: String,
     pub task: String,
     pub attempt: u32,
     pub params: Arc<Value>,
     pub inputs: BTreeMap<String, Value>,
-    /// The dependencies that did not succeed, by name, each with its state
-    /// and the reason, such as `failed: timed out after 5s`. Only a task
-    /// that runs with [`RunIf::AllDone`] or [`RunIf::AnyFailed`] can see any.
+    /// Dependencies that did not succeed, with their state and reason. Only
+    /// filled under [`RunIf::AllDone`] or [`RunIf::AnyFailed`].
     pub failures: BTreeMap<String, String>,
     pub cancel: CancellationToken,
     pub(crate) secrets: BTreeMap<String, Arc<Secret>>,
@@ -81,14 +77,10 @@ impl TaskCtx {
         Ok(T::deserialize(value)?)
     }
 
-    /// Runs synchronous work, such as parsing a large file or heavy
-    /// computation, on a thread meant for blocking, so the other tasks of the
-    /// run and the lease renewal carry on meanwhile. A panic in `work` becomes
-    /// a task error.
-    ///
-    /// Limit: blocking code cannot be interrupted. On a timeout or a cancel
-    /// the task ends straight away, but the thread keeps running until `work`
-    /// returns. To stop early, `work` can check a clone of `ctx.cancel`.
+    /// Runs blocking work on a blocking thread, so the other tasks and the lease
+    /// renewal carry on. A panic in `work` becomes a task error.
+    /// Limit: a timeout or cancel ends the task, but the thread runs until `work`
+    /// returns. `work` can check a clone of `ctx.cancel` to stop early.
     pub async fn blocking<F, T>(&self, work: F) -> Result<T, TaskError>
     where
         F: FnOnce() -> T + Send + 'static,
@@ -111,14 +103,12 @@ impl TaskCtx {
         }
     }
 
-    /// Adds `line` to this attempt's log, which `vetflow logs` shows. The
-    /// task's secrets are replaced in it before it is saved.
+    /// Adds `line` to this attempt's log, with the task's secrets replaced.
     pub fn log(&self, line: impl AsRef<str>) {
         self.logger.log(line);
     }
 
-    /// A copy of what [`TaskCtx::log`] writes with, for code that runs
-    /// apart from the body, such as [`TaskCtx::blocking`] work.
+    /// A copy of the logger, for code that runs apart from the body.
     pub fn logger(&self) -> Logger {
         self.logger.clone()
     }
@@ -138,14 +128,12 @@ pub(crate) type TaskFn = Arc<dyn Fn(TaskCtx) -> TaskFuture + Send + Sync>;
 /// When a task runs, given how its dependencies ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RunIf {
-    /// Every dependency succeeded. One that did not skips the task.
+    /// Every dependency succeeded.
     #[default]
     AllSucceeded,
     /// Every dependency ended, whatever the result. For cleaning up.
     AllDone,
-    /// Every dependency ended and at least one did not succeed, because it
-    /// failed, was skipped or was cancelled. Otherwise the task is skipped.
-    /// For reporting a failure.
+    /// Every dependency ended and at least one did not succeed. For reporting a failure.
     AnyFailed,
 }
 
@@ -184,8 +172,7 @@ impl Task {
         }
     }
 
-    /// Tasks that must be `done` before this one starts. Their outputs become
-    /// this task's inputs.
+    /// Tasks that must be `done` first. Their outputs become this task's inputs.
     pub fn after<I, S>(mut self, tasks: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -201,8 +188,7 @@ impl Task {
         self
     }
 
-    /// How long to wait before the first retry, 200 ms unless set. The wait
-    /// doubles after each failure, up to 256 times this first wait.
+    /// Wait before the first retry, 200 ms by default, doubling up to 256 times that.
     pub fn retry_delay(mut self, delay: Duration) -> Self {
         self.retry_delay = delay;
         self
@@ -219,25 +205,22 @@ impl Task {
         self
     }
 
-    /// A secret the task reads with `ctx.secret(name)`. It is read again for
-    /// every attempt, and its value is removed from the task's errors and
-    /// outputs before they are stored.
+    /// A secret read with `ctx.secret(name)` on every attempt and redacted from
+    /// errors and outputs.
     pub fn secret(mut self, name: impl Into<String>, source: SecretRef) -> Self {
         self.secrets.insert(name.into(), source);
         self
     }
 
-    /// When the task runs, given how its dependencies ended. By default only
-    /// when all of them succeeded. With another rule, a dependency that did
-    /// not succeed gives `null` as its input and appears in `ctx.failures`.
+    /// When the task runs, given how its dependencies ended. With a rule other
+    /// than the default, a dependency that did not succeed gives `null` as input.
     pub fn run_if(mut self, rule: RunIf) -> Self {
         self.run_if = rule;
         self
     }
 
     /// Part of the cache key.
-    /// Limit: Rust task code is not hashed; bump the version when the body
-    /// changes, or cached outputs of the old body are reused.
+    /// Limit: Rust task code is not hashed, so bump the version when the body changes.
     pub fn version(mut self, version: impl Into<String>) -> Self {
         self.version = version.into();
         self
@@ -254,8 +237,7 @@ pub struct Flow {
 }
 
 impl Flow {
-    /// A flow of the project named after the running program, see
-    /// [`Flow::in_project`].
+    /// A flow in the project named after the running program.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             project: program_name(),
@@ -269,10 +251,7 @@ impl Flow {
         &self.name
     }
 
-    /// The project the flow belongs to. Runs are listed by project, and two
-    /// projects never share cached outputs, even with flows of the same name
-    /// in one store. It defaults to the name of the running program, and
-    /// `.in_project(env!("CARGO_PKG_NAME"))` names it after the crate instead.
+    /// The project of the flow. Projects never share cached outputs.
     pub fn in_project(mut self, project: impl Into<String>) -> Self {
         self.project = project.into();
         self
@@ -293,13 +272,9 @@ impl Flow {
         self
     }
 
-    /// The flow as a Mermaid graph, which GitHub, GitLab and many
-    /// documentation sites draw. Each task is a node, in the order the tasks
-    /// were added, followed by one arrow per dependency.
-    ///
-    /// A task keeps its name as the node id when Mermaid accepts it as one.
-    /// Otherwise, as with spaces, dashes or the word `end`, the node gets the
-    /// id `t` plus its position and shows the name as its label.
+    /// The flow as a Mermaid graph, one node per task and one arrow per dependency.
+    /// Names Mermaid rejects as ids, such as `end`, become `t<position>` with the
+    /// name as label.
     pub fn to_mermaid(&self) -> String {
         let ids: HashMap<&str, String> = self
             .tasks
@@ -335,14 +310,11 @@ impl Flow {
         graph
     }
 
-    /// Checks that the flow can run: a project name, unique task names,
-    /// dependencies on tasks of the flow and no cycles. Running the flow
-    /// checks the same, this tells before.
+    /// Checks the project name, unique task names, known dependencies and no cycles.
     pub fn check(&self) -> Result<(), Error> {
         self.plan().map(|_| ())
     }
 
-    /// Checks names, dependencies and cycles, and indexes the graph.
     pub(crate) fn plan(&self) -> Result<Plan, Error> {
         let invalid = |msg: String| Err(Error::InvalidFlow(format!("{}: {msg}", self.name)));
         if self.project.is_empty() {
@@ -429,8 +401,7 @@ impl Plan {
     }
 }
 
-/// Name of the running program without its extension, such as `etl` for
-/// `target/release/etl` or `etl.exe`.
+/// Program name without extension, `etl` for `target/release/etl` or `etl.exe`.
 fn program_name() -> String {
     std::env::current_exe()
         .ok()
@@ -438,8 +409,8 @@ fn program_name() -> String {
         .unwrap_or_else(|| "default".into())
 }
 
-/// Whether Mermaid can use `name` as a node id as it is. Ids that look like
-/// the generated `t0`, `t1`… are left out too, so the two never collide.
+/// Whether Mermaid takes `name` as a node id. Names like `t0` are refused so
+/// they never collide with generated ids.
 fn is_mermaid_id(name: &str) -> bool {
     const KEYWORDS: [&str; 10] = [
         "end",
