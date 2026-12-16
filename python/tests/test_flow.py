@@ -114,6 +114,26 @@ def test_an_output_that_breaks_its_type_hint_fails_the_task(store: Path) -> None
     assert reason.startswith("TypeError: output"), reason
 
 
+def nested(levels: int) -> object:
+    value: object = 1
+    for _ in range(levels):
+        value = [value]
+    return value
+
+
+@vf.task
+def too_deep() -> object:
+    return nested(200)
+
+
+def test_json_nested_deeper_than_the_store_reads_back_is_refused(store: Path) -> None:
+    report = vf.run(vf.Flow("deep", [too_deep]), store=store)
+    assert report.tasks == {"too_deep": "failed"}
+    assert "recursion limit" in failure_reason(store, report.run_id, "too_deep")
+    with pytest.raises(ValueError, match="recursion limit"):
+        vf.run(vf.Flow("deep", [too_deep]), store=store, params={"rows": nested(200)})
+
+
 attempts: list[int] = []
 
 
