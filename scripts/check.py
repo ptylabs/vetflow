@@ -14,6 +14,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Lowest line coverage the tests may reach. Raise them as coverage grows,
+# never lower them. vetflow-py is left out of the Rust figure because only the
+# Python tests run it.
+RUST_COVERAGE = 85
+PYTHON_COVERAGE = 95
+
 CHECKS = {
     "rust": [
         ["cargo", "fmt", "--all", "--check"],
@@ -27,7 +33,17 @@ CHECKS = {
             "-D",
             "warnings",
         ],
-        ["cargo", "test", "--workspace", "--locked"],
+        [
+            "cargo",
+            "llvm-cov",
+            "--workspace",
+            "--exclude",
+            "vetflow-py",
+            "--locked",
+            "--fail-under-lines",
+            str(RUST_COVERAGE),
+        ],
+        ["cargo", "test", "--workspace", "--locked", "--doc"],
     ],
     "deny": [
         ["cargo", "deny", "--locked", "check"],
@@ -36,7 +52,14 @@ CHECKS = {
         ["uv", "sync", "--locked"],
         ["uv", "run", "--locked", "ruff", "check"],
         ["uv", "run", "--locked", "ruff", "format", "--check"],
-        ["uv", "run", "--locked", "pytest"],
+        [
+            "uv",
+            "run",
+            "--locked",
+            "pytest",
+            "--cov",
+            f"--cov-fail-under={PYTHON_COVERAGE}",
+        ],
     ],
     "docs": [
         ["uvx", "typos@1.53.0"],
