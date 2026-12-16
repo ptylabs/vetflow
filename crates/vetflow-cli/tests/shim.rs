@@ -1,5 +1,4 @@
-//! Programs that know nothing about vetflow run as `process` tasks through
-//! `vetflow shim`, which also tests the whole exchange on the channel.
+//! These also test the whole exchange on the runner channel.
 #![cfg(unix)]
 
 use std::path::PathBuf;
