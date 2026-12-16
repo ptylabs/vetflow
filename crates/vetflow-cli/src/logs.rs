@@ -1,10 +1,4 @@
-//! `vetflow logs`: the lines a task wrote with its log, attempt by attempt.
-//!
-//! Each line is printed with its local time, and a line such as `attempt 2`
-//! comes before the lines of every attempt. With `--json` each log line is a
-//! JSON object on a line of its own, which also suits following. With
-//! `--follow` it keeps reading the store every 250 ms and exits when the
-//! attempt it shows has ended.
+//! `vetflow logs`: the lines a task wrote, attempt by attempt.
 
 use std::thread::sleep;
 use std::time::Duration;
@@ -13,7 +7,6 @@ use vetflow_core::{LogEntry, Store, TaskState};
 
 use crate::{Result, output};
 
-/// How often the store is read while following.
 const POLL: Duration = Duration::from_millis(250);
 
 pub fn logs(store: &Store, target: &str, attempt: Option<u32>, follow: bool, json: bool) -> Result {
@@ -27,10 +20,9 @@ pub fn logs(store: &Store, target: &str, attempt: Option<u32>, follow: bool, jso
     };
     let mut last_seq = 0;
     loop {
-        // Whether the attempt has ended is read before the lines. The engine
-        // saves an attempt's lines before recording its end, so once the end
-        // is seen, the lines read next are all there is. It also checks that
-        // the task exists, which is why it runs without `--follow` too.
+        // Read before the lines. The engine saves an attempt's lines before its end,
+        // so once the end is seen the lines read next are complete. It also checks
+        // that the task exists.
         let ended = attempt_ended(store, &run_id, task, attempt)? || !follow;
         for entry in store.logs(&run_id, task, attempt, last_seq)? {
             printer.print(&entry)?;

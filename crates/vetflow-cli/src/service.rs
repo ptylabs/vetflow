@@ -1,9 +1,5 @@
-//! `vetflow service install` and `uninstall`: run `vetflow supervise` as a
-//! service of the user, started at login and restarted if it stops.
-//!
-//! On Linux it is a systemd user unit, and on macOS a launchd agent. The
-//! service gets the store, and the `PATH`, of the shell that installed it, so
-//! the supervisor and the projects it starts see what the user saw.
+//! `vetflow service`: runs `vetflow supervise` as a systemd user unit or a
+//! launchd agent, with the store and `PATH` of the shell that installed it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -69,7 +65,6 @@ pub fn install(store: &Path, dry_run: bool) -> Result {
     Ok(())
 }
 
-/// Stops the service and removes its file. Registered projects stay.
 pub fn uninstall(dry_run: bool) -> Result {
     let (file, steps) = if cfg!(target_os = "linux") {
         let steps = vec![systemctl(&["disable", "--now", SYSTEMD_UNIT])];
@@ -101,9 +96,8 @@ pub fn uninstall(dry_run: bool) -> Result {
     Ok(())
 }
 
-/// Fails when a different service file is already installed, so that an
-/// install from another environment or store never replaces it silently.
-/// Installing the same file again is fine.
+/// Fails when a different service file is installed, so an install from
+/// another environment never replaces it silently.
 fn refuse_to_replace(file: &Path, contents: &str) -> Result {
     match std::fs::read_to_string(file) {
         Ok(existing) if existing != contents => Err(format!(
@@ -119,7 +113,6 @@ fn refuse_to_replace(file: &Path, contents: &str) -> Result {
     }
 }
 
-/// How the service starts this same `vetflow`.
 fn supervisor_command() -> Result<Vec<String>> {
     let mut command = crate::this_vetflow()?;
     command.push("supervise".into());

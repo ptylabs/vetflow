@@ -1,4 +1,3 @@
-//! `vetflow serve` runs the flows of a folder of manifests on schedule.
 #![cfg(unix)]
 
 use std::path::PathBuf;
