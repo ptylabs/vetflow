@@ -104,6 +104,11 @@ async fn inspects_a_run_with_a_retry_and_a_skip() {
         ok && table.contains("TASK") && table.contains("skipped"),
         "{table}"
     );
+    assert!(table.contains("broken failed: always"), "{table}");
+    assert_eq!(show["tasks"][1]["reason"], "always");
+
+    let (ok, _, stderr) = vetflow(&store.0, &["resume", prefix]);
+    assert!(!ok && stderr.contains("vetflow retry"), "{stderr}");
 }
 
 #[tokio::test]
@@ -162,6 +167,10 @@ fn reports_a_missing_store_without_creating_it() {
     assert!(!ok);
     assert!(stderr.contains("store not found"), "{stderr}");
     assert!(!path.exists());
+
+    let folder = std::env::temp_dir();
+    let (ok, _, stderr) = vetflow(&folder, &["runs"]);
+    assert!(!ok && stderr.contains("is a folder"), "{stderr}");
 }
 
 /// Polls the store until `check` holds, failing after 5 seconds.
@@ -737,4 +746,9 @@ async fn logs_show_each_attempt_and_follow_a_running_task() {
 
     let (ok, _, stderr) = vetflow(&store.0, &["logs", &format!("{run_id}/nope")]);
     assert!(!ok && stderr.contains("no task `nope`"), "{stderr}");
+
+    for attempt in ["3", "0"] {
+        let (ok, _, stderr) = vetflow(&store.0, &["logs", &target, "--attempt", attempt]);
+        assert!(!ok && stderr.contains("it ran 2 attempts"), "{stderr}");
+    }
 }

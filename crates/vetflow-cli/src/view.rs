@@ -23,6 +23,8 @@ pub struct TaskRow {
     pub duration_ms: Option<i64>,
     /// The last attempt alone, until the transition that ended it or `now`.
     pub attempt_ms: Option<i64>,
+    /// Why the last transition happened, such as the error that failed it.
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -55,6 +57,7 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
                 finished_at: None,
                 duration_ms: None,
                 attempt_ms: None,
+                reason: None,
             });
             attempts.push((None, None));
             rows.len() - 1
@@ -64,6 +67,7 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
             row.previous = Some(std::mem::take(&mut row.state));
         }
         row.state = entry.state.clone();
+        row.reason = entry.reason.clone();
         row.attempt = row.attempt.max(entry.attempt);
         let state = entry.state.parse::<TaskState>().ok();
         if state == Some(TaskState::Running) {

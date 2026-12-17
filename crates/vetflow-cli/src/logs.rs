@@ -23,7 +23,7 @@ pub fn logs(store: &Store, target: &str, attempt: Option<u32>, follow: bool, jso
         // Read before the lines. The engine saves an attempt's lines before its end,
         // so once the end is seen the lines read next are complete. It also checks
         // that the task exists.
-        let ended = attempt_ended(store, &run_id, task, attempt)? || !follow;
+        let ended = attempt_ended(store, &run_id, task, attempt, follow)? || !follow;
         for entry in store.logs(&run_id, task, attempt, last_seq)? {
             printer.print(&entry)?;
             last_seq = entry.seq;
@@ -36,14 +36,32 @@ pub fn logs(store: &Store, target: &str, attempt: Option<u32>, follow: bool, jso
 }
 
 /// Whether the attempt being followed is over: the given one, or else the
-/// task as a whole. A task the run never reaches ends with the run.
-fn attempt_ended(store: &Store, run_id: &str, task: &str, attempt: Option<u32>) -> Result<bool> {
+/// task as a whole. A task the run never reaches ends with the run. An
+/// attempt that has not started is an error, unless it may still start
+/// while following.
+fn attempt_ended(
+    store: &Store,
+    run_id: &str,
+    task: &str,
+    attempt: Option<u32>,
+    follow: bool,
+) -> Result<bool> {
     let snapshot = store
         .task_states(run_id)?
         .into_iter()
         .find(|s| s.task == task)
         .ok_or_else(|| format!("run {run_id} has no task `{task}`"))?;
-    if store.run_state(run_id)?.is_some_and(|s| s.is_terminal()) {
+    let finished = store.run_state(run_id)?.is_some_and(|s| s.is_terminal());
+    if let Some(n) = attempt
+        && (n == 0 || (n > snapshot.attempt && (finished || !follow)))
+    {
+        return Err(format!(
+            "task `{task}` has no attempt {n}, it ran {} so far",
+            crate::plural(snapshot.attempt as usize, "attempt", "attempts")
+        )
+        .into());
+    }
+    if finished {
         return Ok(true);
     }
     let active = matches!(snapshot.state, TaskState::Pending | TaskState::Running);
