@@ -68,7 +68,11 @@ fetch_rapid = vf.task(lambda: fetch_speed("rapid"), name="fetch_rapid")
 
 Values travel between tasks as JSON, and they are stored as JSON too. A task
 can return anything that converts to JSON, which includes numbers, strings,
-lists, dictionaries, dataclasses and pydantic models.
+lists, dictionaries, dataclasses and pydantic models. JSON has no NaN or
+infinity and the store keeps integers to 64 bits, so a float that is NaN or
+infinite, or an integer beyond 64 bits, fails the task with a `ValueError`
+instead of being stored as something else. Sets come back as lists and dates
+as ISO text, unless a type hint turns them back.
 
 Type hints are the contract between tasks. With a hint, each input is checked
 against it and turned back into the declared type, so `clean` gets `Row`

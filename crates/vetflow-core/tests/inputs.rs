@@ -71,6 +71,39 @@ async fn the_deepest_output_the_store_reads_back_comes_out_of_the_cache() {
 }
 
 #[tokio::test]
+async fn floats_come_back_from_the_store_bit_for_bit() {
+    let store = TempStore::new();
+    // Each of these read back one bit off before exact float parsing was on.
+    let floats: [f64; 3] = [
+        3.0318594544552594e-81,
+        1.823068700026078e-191,
+        8.02854915222967e-264,
+    ];
+    let flow = Flow::new("f").task(Task::new(
+        "floats",
+        move |_| async move { Ok(json!(floats)) },
+    ));
+    let report = Engine::new(&store.0).run(&flow, json!({})).await.unwrap();
+
+    let store = Store::open(&store.0).unwrap();
+    let done = store
+        .history(&report.run_id)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.state == "done")
+        .unwrap();
+    let stored = store.get_blob(&done.output.unwrap()).unwrap();
+    let read: Vec<f64> = serde_json::from_value(stored).unwrap();
+    for (wrote, read) in floats.iter().zip(&read) {
+        assert_eq!(
+            wrote.to_bits(),
+            read.to_bits(),
+            "{wrote} came back as {read}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_output_too_deep_to_read_back_fails_the_task_once_and_breaks_nothing() {
     let store = TempStore::new();
     let flow = Flow::new("f").task(
