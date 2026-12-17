@@ -358,3 +358,40 @@ def test_run_if_rejects_unknown_rules() -> None:
 
         @vf.task(run_if="sometimes")  # type: ignore[arg-type]
         def nothing() -> None: ...
+
+
+@vf.task
+def not_a_number() -> float:
+    return float("nan")
+
+
+@vf.task
+def endless() -> object:
+    return {"limit": float("inf")}
+
+
+def test_nan_and_infinity_fail_the_task_instead_of_becoming_null(store: Path) -> None:
+    report = vf.run(vf.Flow("nan", [not_a_number, endless]), store=store)
+    assert report.tasks == {"not_a_number": "failed", "endless": "failed"}
+    for task in report.tasks:
+        reason = failure_reason(store, report.run_id, task)
+        assert "NaN or infinity" in reason, reason
+    with pytest.raises(ValueError, match="NaN or infinity"):
+        vf.run(vf.Flow("nan", [not_a_number]), store=store, params={"x": float("nan")})
+
+
+@vf.task
+def huge() -> int:
+    return 2**64
+
+
+@vf.task
+def largest() -> list[int]:
+    return [2**64 - 1, -(2**63)]
+
+
+def test_integers_beyond_64_bits_fail_instead_of_becoming_floats(store: Path) -> None:
+    report = vf.run(vf.Flow("ints", [huge, largest]), store=store)
+    assert report.tasks == {"huge": "failed", "largest": "done"}
+    assert report.outputs["largest"] == [2**64 - 1, -(2**63)]
+    assert "beyond 64 bits" in failure_reason(store, report.run_id, "huge")
