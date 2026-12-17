@@ -262,12 +262,7 @@ class Flow:
                 f"on_overlap must be 'skip', 'wait' or 'allow', not {on_overlap!r}"
             )
         params = params or {}
-        missing = self.missing_params(params)
-        if missing:
-            raise TypeError(
-                f"the schedule of {self.name} lacks the run parameters"
-                f" {', '.join(missing)}"
-            )
+        self._check_params(params)
         self._schedules.append(
             _Schedule(cron, tz, _json_text(params, "run parameters"), on_overlap)
         )
@@ -277,15 +272,38 @@ class Flow:
         """The flow as a Mermaid graph, a node per task and an arrow per dependency."""
         return _core.to_mermaid(self)
 
-    def missing_params(self, params: dict[str, Any]) -> list[str]:
-        """Run parameters some task needs that ``params`` does not give."""
-        missing = []
+    def _check_params(self, params: dict[str, Any]) -> None:
+        """Raises ``TypeError`` unless ``params`` gives every run parameter a
+        task needs and nothing that no task would read.
+        """
+        tasks = [spec.name for spec in self._specs]
+        named_like_tasks = [p for p in params if p in tasks]
+        if named_like_tasks:
+            raise TypeError(
+                f"flow {self.name} has tasks named"
+                f" {', '.join(named_like_tasks)}, so a parameter with that name"
+                " gets the task's output and never the run parameter"
+            )
+        read: list[str] = []
+        missing: list[str] = []
         for spec in self._specs:
             for p in spec.from_params:
+                read.append(p)
                 needed = spec.task.parameters[p].default is inspect.Parameter.empty
                 if needed and p not in params and p not in missing:
                     missing.append(p)
-        return missing
+        unread = [p for p in params if p not in read]
+        if unread:
+            raise TypeError(
+                f"flow {self.name} has no task that reads the run parameters"
+                f" {', '.join(unread)}"
+            )
+        if missing:
+            raise TypeError(
+                f"flow {self.name} needs the run parameters {', '.join(missing)}."
+                " A parameter gets a task's output only when it has the task's"
+                f" name, and the tasks are {', '.join(tasks)}"
+            )
 
 
 def run(
@@ -296,11 +314,7 @@ def run(
     Keyword arguments other than ``store`` are the run parameters and must be
     convertible to JSON. Without ``store`` the run goes to the default store.
     """
-    missing = flow.missing_params(params)
-    if missing:
-        raise TypeError(
-            f"flow {flow.name} needs the run parameters {', '.join(missing)}"
-        )
+    flow._check_params(params)
     return _run(flow, store, _json_text(params, "run parameters"), None)
 
 
