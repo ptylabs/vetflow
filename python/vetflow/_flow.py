@@ -184,7 +184,7 @@ class Report:
 
 
 # Task states in the order a report counts them.
-_TASK_STATES = ["done", "failed", "skipped", "cancelled", "running", "pending"]
+_TASK_STATES = ["done", "verified", "failed", "skipped", "cancelled", "running", "pending"]
 
 
 class RunFailed(Exception):
