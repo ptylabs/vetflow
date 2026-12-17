@@ -432,23 +432,9 @@ class _Spec:
         }
         self.output = _adapter(hints.get("return"))
 
-    def call(
-        self,
-        inputs: str,
-        params: str,
-        secrets: dict[str, _core.Secret],
-        failures: str,
-        task_log: _core.TaskLog,
-    ) -> str:
-        """Runs a plain task body on its own thread. Called by the engine."""
-        kwargs = self._arguments(inputs, params, secrets, failures)
-        token = _current_log.set(task_log)
-        try:
-            return self._output(self.task.fn(**kwargs))
-        finally:
-            _current_log.reset(token)
-
-    def call_async(
+    # The engine calls this from one of its own threads, which coverage
+    # cannot trace, so it only hands the work to threads that it can.
+    def call(  # pragma: no cover
         self,
         inputs: str,
         params: str,
@@ -456,18 +442,57 @@ class _Spec:
         failures: str,
         task_log: _core.TaskLog,
     ) -> concurrent.futures.Future[str]:
-        """Starts an ``async def`` body on the shared loop and returns its future,
-        which the engine cancels on a timeout or a cancel.
+        """Starts the body and returns its future. Called by the engine.
+
+        An ``async def`` body runs on the shared loop and a timeout or a cancel
+        stops it. A plain body runs on a daemon thread of its own, so one that
+        outlives its timeout neither blocks the engine nor keeps Python from
+        exiting.
         """
+        arguments = (inputs, params, secrets, failures, task_log)
+        if self.is_async:
+            loop = _event_loop()
+            return asyncio.run_coroutine_threadsafe(self._run_async(*arguments), loop)
+        future: concurrent.futures.Future[str] = concurrent.futures.Future()
+        threading.Thread(
+            target=self._run_plain,
+            args=(future, *arguments),
+            name=f"vetflow {self.name}",
+            daemon=True,
+        ).start()
+        return future
+
+    async def _run_async(
+        self,
+        inputs: str,
+        params: str,
+        secrets: dict[str, _core.Secret],
+        failures: str,
+        task_log: _core.TaskLog,
+    ) -> str:
+        # Each asyncio task has its own copy of the context, so this reaches
+        # only the coroutines of this attempt.
+        _current_log.set(task_log)
         kwargs = self._arguments(inputs, params, secrets, failures)
+        return self._output(await self.task.fn(**kwargs))
 
-        async def body() -> str:
-            # Each asyncio task has its own copy of the context, so this
-            # reaches only the coroutines of this attempt.
-            _current_log.set(task_log)
-            return self._output(await self.task.fn(**kwargs))
-
-        return asyncio.run_coroutine_threadsafe(body(), _event_loop())
+    def _run_plain(
+        self,
+        future: concurrent.futures.Future[str],
+        inputs: str,
+        params: str,
+        secrets: dict[str, _core.Secret],
+        failures: str,
+        task_log: _core.TaskLog,
+    ) -> None:
+        if not future.set_running_or_notify_cancel():
+            return
+        _current_log.set(task_log)
+        try:
+            kwargs = self._arguments(inputs, params, secrets, failures)
+            future.set_result(self._output(self.task.fn(**kwargs)))
+        except BaseException as err:
+            future.set_exception(err)
 
     def _arguments(
         self,
@@ -535,8 +560,11 @@ _loop: asyncio.AbstractEventLoop | None = None
 _loop_lock = threading.Lock()
 
 
-def _event_loop() -> asyncio.AbstractEventLoop:
-    """The one event loop, on its own thread, that runs every ``async def`` task."""
+def _event_loop() -> asyncio.AbstractEventLoop:  # pragma: no cover
+    """The one event loop, on its own thread, that runs every ``async def`` task.
+
+    Called from an engine thread that coverage cannot trace, like ``call``.
+    """
     global _loop
     with _loop_lock:
         if _loop is None:

@@ -360,6 +360,66 @@ def test_run_if_rejects_unknown_rules() -> None:
         def nothing() -> None: ...
 
 
+ABANDONED_BODY = textwrap.dedent(
+    """
+    import sys
+    import time
+
+    import vetflow as vf
+
+
+    @vf.task(timeout=0.05)
+    def forever() -> None:
+        while True:
+            time.sleep(0.01)
+
+
+    print(vf.run(vf.Flow("forever", [forever]), store=sys.argv[1]).state)
+
+
+    class SlowExit:
+        # Keeps the interpreter shutting down while the body wakes up.
+        def __del__(self) -> None:
+            time.sleep(0.5)
+
+
+    keep = SlowExit()
+    """
+)
+
+
+def test_python_exits_cleanly_while_a_timed_out_body_still_runs(
+    tmp_path: Path, store: Path
+) -> None:
+    script = tmp_path / "flow.py"
+    script.write_text(ABANDONED_BODY)
+    done = subprocess.run(
+        [sys.executable, str(script), str(store)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "failed"
+
+
+@vf.task
+def source() -> str:
+    return "not a number"
+
+
+@vf.task
+def doubled(source: int, factor: int = 2) -> int:
+    return source * factor
+
+
+def test_an_input_that_breaks_its_type_hint_fails_the_task(store: Path) -> None:
+    report = vf.run(vf.Flow("inputs", [source, doubled]), store=store)
+    assert report.tasks == {"source": "done", "doubled": "failed"}
+    reason = failure_reason(store, report.run_id, "doubled")
+    assert reason.startswith("TypeError: input `source`"), reason
+
+
 @vf.task
 def not_a_number() -> float:
     return float("nan")
