@@ -26,16 +26,7 @@ class _TaskSpec(Protocol):
     version: str
     secrets: list[tuple[str, _SecretRef]]
     run_if: str
-    is_async: bool
     def call(
-        self,
-        inputs: str,
-        params: str,
-        secrets: dict[str, Secret],
-        failures: str,
-        task_log: TaskLog,
-    ) -> str: ...
-    def call_async(
         self,
         inputs: str,
         params: str,

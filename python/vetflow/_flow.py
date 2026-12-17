@@ -264,12 +264,7 @@ class Flow:
                 f"on_overlap must be 'skip', 'wait' or 'allow', not {on_overlap!r}"
             )
         params = params or {}
-        missing = self.missing_params(params)
-        if missing:
-            raise TypeError(
-                f"the schedule of {self.name} lacks the run parameters"
-                f" {', '.join(missing)}"
-            )
+        self._check_params(params)
         self._schedules.append(
             _Schedule(cron, tz, _json_text(params, "run parameters"), on_overlap)
         )
@@ -279,15 +274,38 @@ class Flow:
         """The flow as a Mermaid graph, a node per task and an arrow per dependency."""
         return _core.to_mermaid(self)
 
-    def missing_params(self, params: dict[str, Any]) -> list[str]:
-        """Run parameters some task needs that ``params`` does not give."""
-        missing = []
+    def _check_params(self, params: dict[str, Any]) -> None:
+        """Raises ``TypeError`` unless ``params`` gives every run parameter a
+        task needs and nothing that no task would read.
+        """
+        tasks = [spec.name for spec in self._specs]
+        named_like_tasks = [p for p in params if p in tasks]
+        if named_like_tasks:
+            raise TypeError(
+                f"flow {self.name} has tasks named"
+                f" {', '.join(named_like_tasks)}, so a parameter with that name"
+                " gets the task's output and never the run parameter"
+            )
+        read: list[str] = []
+        missing: list[str] = []
         for spec in self._specs:
             for p in spec.from_params:
+                read.append(p)
                 needed = spec.task.parameters[p].default is inspect.Parameter.empty
                 if needed and p not in params and p not in missing:
                     missing.append(p)
-        return missing
+        unread = [p for p in params if p not in read]
+        if unread:
+            raise TypeError(
+                f"flow {self.name} has no task that reads the run parameters"
+                f" {', '.join(unread)}"
+            )
+        if missing:
+            raise TypeError(
+                f"flow {self.name} needs the run parameters {', '.join(missing)}."
+                " A parameter gets a task's output only when it has the task's"
+                f" name, and the tasks are {', '.join(tasks)}"
+            )
 
 
 def run(
@@ -298,11 +316,7 @@ def run(
     Keyword arguments other than ``store`` are the run parameters and must be
     convertible to JSON. Without ``store`` the run goes to the default store.
     """
-    missing = flow.missing_params(params)
-    if missing:
-        raise TypeError(
-            f"flow {flow.name} needs the run parameters {', '.join(missing)}"
-        )
+    flow._check_params(params)
     return _run(flow, store, _json_text(params, "run parameters"), None)
 
 
@@ -434,23 +448,9 @@ class _Spec:
         }
         self.output = _adapter(hints.get("return"))
 
-    def call(
-        self,
-        inputs: str,
-        params: str,
-        secrets: dict[str, _core.Secret],
-        failures: str,
-        task_log: _core.TaskLog,
-    ) -> str:
-        """Runs a plain task body on its own thread. Called by the engine."""
-        kwargs = self._arguments(inputs, params, secrets, failures)
-        token = _current_log.set(task_log)
-        try:
-            return self._output(self.task.fn(**kwargs))
-        finally:
-            _current_log.reset(token)
-
-    def call_async(
+    # The engine calls this from one of its own threads, which coverage
+    # cannot trace, so it only hands the work to threads that it can.
+    def call(  # pragma: no cover
         self,
         inputs: str,
         params: str,
@@ -458,18 +458,57 @@ class _Spec:
         failures: str,
         task_log: _core.TaskLog,
     ) -> concurrent.futures.Future[str]:
-        """Starts an ``async def`` body on the shared loop and returns its future,
-        which the engine cancels on a timeout or a cancel.
+        """Starts the body and returns its future. Called by the engine.
+
+        An ``async def`` body runs on the shared loop and a timeout or a cancel
+        stops it. A plain body runs on a daemon thread of its own, so one that
+        outlives its timeout neither blocks the engine nor keeps Python from
+        exiting.
         """
+        arguments = (inputs, params, secrets, failures, task_log)
+        if self.is_async:
+            loop = _event_loop()
+            return asyncio.run_coroutine_threadsafe(self._run_async(*arguments), loop)
+        future: concurrent.futures.Future[str] = concurrent.futures.Future()
+        threading.Thread(
+            target=self._run_plain,
+            args=(future, *arguments),
+            name=f"vetflow {self.name}",
+            daemon=True,
+        ).start()
+        return future
+
+    async def _run_async(
+        self,
+        inputs: str,
+        params: str,
+        secrets: dict[str, _core.Secret],
+        failures: str,
+        task_log: _core.TaskLog,
+    ) -> str:
+        # Each asyncio task has its own copy of the context, so this reaches
+        # only the coroutines of this attempt.
+        _current_log.set(task_log)
         kwargs = self._arguments(inputs, params, secrets, failures)
+        return self._output(await self.task.fn(**kwargs))
 
-        async def body() -> str:
-            # Each asyncio task has its own copy of the context, so this
-            # reaches only the coroutines of this attempt.
-            _current_log.set(task_log)
-            return self._output(await self.task.fn(**kwargs))
-
-        return asyncio.run_coroutine_threadsafe(body(), _event_loop())
+    def _run_plain(
+        self,
+        future: concurrent.futures.Future[str],
+        inputs: str,
+        params: str,
+        secrets: dict[str, _core.Secret],
+        failures: str,
+        task_log: _core.TaskLog,
+    ) -> None:
+        if not future.set_running_or_notify_cancel():
+            return
+        _current_log.set(task_log)
+        try:
+            kwargs = self._arguments(inputs, params, secrets, failures)
+            future.set_result(self._output(self.task.fn(**kwargs)))
+        except BaseException as err:
+            future.set_exception(err)
 
     def _arguments(
         self,
@@ -537,8 +576,11 @@ _loop: asyncio.AbstractEventLoop | None = None
 _loop_lock = threading.Lock()
 
 
-def _event_loop() -> asyncio.AbstractEventLoop:
-    """The one event loop, on its own thread, that runs every ``async def`` task."""
+def _event_loop() -> asyncio.AbstractEventLoop:  # pragma: no cover
+    """The one event loop, on its own thread, that runs every ``async def`` task.
+
+    Called from an engine thread that coverage cannot trace, like ``call``.
+    """
     global _loop
     with _loop_lock:
         if _loop is None:

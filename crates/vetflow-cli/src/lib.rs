@@ -345,6 +345,13 @@ fn mention_older_stores(cli: &Cli) -> Result {
 
 /// Opening a missing path would create an empty store, so it is an error here.
 fn open(path: &Path) -> Result<Store> {
+    if path.is_dir() {
+        return Err(format!(
+            "store is a folder, not a file: {} (set --store or VETFLOW_STORE to the store file)",
+            path.display()
+        )
+        .into());
+    }
     if !path.is_file() {
         return Err(format!(
             "store not found: {} (set --store or VETFLOW_STORE)",
@@ -427,6 +434,11 @@ fn show(store: &Store, run: &str, json: bool) -> Result {
         output::or_dash(run_row.started_at.map(output::time)),
         output::or_dash(run_row.duration_ms.map(output::duration)),
     );
+    let reasons: Vec<String> = tasks
+        .iter()
+        .filter(|t| matches!(t.state.as_str(), "failed" | "cancelled"))
+        .filter_map(|t| Some(format!("{} {}: {}", t.task, t.state, t.reason.as_deref()?)))
+        .collect();
     let rows: Vec<Vec<String>> = tasks
         .into_iter()
         .map(|t| {
@@ -447,6 +459,9 @@ fn show(store: &Store, run: &str, json: bool) -> Result {
             &rows
         )
     );
+    if !reasons.is_empty() {
+        println!("\n{}", reasons.join("\n"));
+    }
     Ok(())
 }
 

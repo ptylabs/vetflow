@@ -126,12 +126,17 @@ def too_deep() -> object:
     return nested(200)
 
 
+@vf.task
+def count_rows(rows: object) -> int:
+    return len(rows)  # type: ignore[arg-type]
+
+
 def test_json_nested_deeper_than_the_store_reads_back_is_refused(store: Path) -> None:
     report = vf.run(vf.Flow("deep", [too_deep]), store=store)
     assert report.tasks == {"too_deep": "failed"}
     assert "recursion limit" in failure_reason(store, report.run_id, "too_deep")
     with pytest.raises(ValueError, match="recursion limit"):
-        vf.run(vf.Flow("deep", [too_deep]), store=store, params={"rows": nested(200)})
+        vf.run(vf.Flow("deep", [count_rows]), store=store, rows=nested(200))
 
 
 attempts: list[int] = []
@@ -194,9 +199,18 @@ def test_cache_reuses_an_output_until_the_params_or_the_version_change(
     assert calls == [3, 4, 3]
 
 
-def test_a_missing_run_parameter_is_reported_before_the_run(store: Path) -> None:
-    with pytest.raises(TypeError, match="limit"):
-        vf.run(vf.Flow("numbers", [extract, evens, total]), store=store)
+def test_run_parameters_that_would_be_lost_are_refused_before_the_run(
+    store: Path,
+) -> None:
+    flow = vf.Flow("numbers", [extract, evens, total])
+    with pytest.raises(TypeError, match="needs the run parameters limit.*extract"):
+        vf.run(flow, store=store)
+    with pytest.raises(TypeError, match="no task that reads the run parameters lim1t"):
+        vf.run(flow, store=store, limit=5, lim1t=5)
+    with pytest.raises(TypeError, match="tasks named evens"):
+        vf.run(flow, store=store, limit=5, evens=[2])
+    with pytest.raises(TypeError, match="no task that reads"):
+        flow.schedule("0 * * * *", params={"limit": 5, "lim1t": 5})
     assert not store.exists()
 
 
@@ -360,6 +374,66 @@ def test_run_if_rejects_unknown_rules() -> None:
         def nothing() -> None: ...
 
 
+ABANDONED_BODY = textwrap.dedent(
+    """
+    import sys
+    import time
+
+    import vetflow as vf
+
+
+    @vf.task(timeout=0.05)
+    def forever() -> None:
+        while True:
+            time.sleep(0.01)
+
+
+    print(vf.run(vf.Flow("forever", [forever]), store=sys.argv[1]).state)
+
+
+    class SlowExit:
+        # Keeps the interpreter shutting down while the body wakes up.
+        def __del__(self) -> None:
+            time.sleep(0.5)
+
+
+    keep = SlowExit()
+    """
+)
+
+
+def test_python_exits_cleanly_while_a_timed_out_body_still_runs(
+    tmp_path: Path, store: Path
+) -> None:
+    script = tmp_path / "flow.py"
+    script.write_text(ABANDONED_BODY)
+    done = subprocess.run(
+        [sys.executable, str(script), str(store)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "failed"
+
+
+@vf.task
+def source() -> str:
+    return "not a number"
+
+
+@vf.task
+def doubled(source: int, factor: int = 2) -> int:
+    return source * factor
+
+
+def test_an_input_that_breaks_its_type_hint_fails_the_task(store: Path) -> None:
+    report = vf.run(vf.Flow("inputs", [source, doubled]), store=store)
+    assert report.tasks == {"source": "done", "doubled": "failed"}
+    reason = failure_reason(store, report.run_id, "doubled")
+    assert reason.startswith("TypeError: input `source`"), reason
+
+
 @vf.task
 def not_a_number() -> float:
     return float("nan")
@@ -377,7 +451,7 @@ def test_nan_and_infinity_fail_the_task_instead_of_becoming_null(store: Path) ->
         reason = failure_reason(store, report.run_id, task)
         assert "NaN or infinity" in reason, reason
     with pytest.raises(ValueError, match="NaN or infinity"):
-        vf.run(vf.Flow("nan", [not_a_number]), store=store, params={"x": float("nan")})
+        vf.run(vf.Flow("nan", [extract]), store=store, limit=float("nan"))
 
 
 @vf.task

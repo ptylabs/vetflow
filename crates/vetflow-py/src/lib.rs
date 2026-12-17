@@ -42,9 +42,7 @@ struct TaskSpec {
     version: String,
     secrets: Vec<(String, SecretSpec)>,
     run_if: String,
-    is_async: bool,
     call: Py<PyAny>,
-    call_async: Py<PyAny>,
 }
 
 /// Where a secret comes from, read from `vetflow.secret.SecretRef`.
@@ -267,12 +265,11 @@ fn schedule(spec: &ScheduleSpec) -> PyResult<Schedule> {
 }
 
 fn task(spec: TaskSpec) -> PyResult<Task> {
-    let is_async = spec.is_async;
-    let call = Arc::new(if is_async { spec.call_async } else { spec.call });
+    let call = Arc::new(spec.call);
     let secret_names: Vec<String> = spec.secrets.iter().map(|(name, _)| name.clone()).collect();
     let secret_names = Arc::new(secret_names);
     let mut task = Task::new(spec.name, move |ctx| {
-        call_python(Arc::clone(&call), is_async, Arc::clone(&secret_names), ctx)
+        call_python(Arc::clone(&call), Arc::clone(&secret_names), ctx)
     })
     .after(spec.after)
     .retries(spec.retries)
@@ -317,11 +314,12 @@ fn secret_ref(spec: SecretSpec) -> PyResult<SecretRef> {
     })
 }
 
-/// Runs a Python body on a blocking thread, since it holds the interpreter.
-/// An exception fails the task as `Type: message`.
+/// Runs a Python body, which Python starts on a thread of its own and hands
+/// back as a future. No engine thread is left inside the interpreter after a
+/// timeout, so Python can still shut down cleanly while an abandoned body
+/// runs. An exception fails the task as `Type: message`.
 async fn call_python(
     call: Arc<Py<PyAny>>,
-    is_async: bool,
     secret_names: Arc<Vec<String>>,
     ctx: TaskCtx,
 ) -> Result<Value, TaskError> {
@@ -337,21 +335,9 @@ async fn call_python(
         logger: ctx.logger(),
     };
     let arguments = (inputs, params, secrets, failures, log);
-    let output = if is_async {
-        call_coroutine(&call, arguments).await
-    } else {
-        ctx.blocking(move || {
-            Python::attach(|py| {
-                let (inputs, params, secrets, failures, log) = arguments;
-                let secrets = secrets_dict(py, secrets)?;
-                call.call1(py, (inputs, params, secrets, failures, log))?
-                    .extract::<String>(py)
-            })
-            .map_err(|err| err.to_string())
-        })
-        .await?
-    }
-    .map_err(TaskError::msg)?;
+    let output = call_future(&call, arguments)
+        .await
+        .map_err(TaskError::msg)?;
     Ok(serde_json::from_str(&output)?)
 }
 
@@ -367,9 +353,10 @@ fn secrets_dict(py: Python<'_>, secrets: Vec<(String, PySecret)>) -> PyResult<Bo
     Ok(given)
 }
 
-/// Starts an `async def` body with `call_async` and waits for its future
-/// without holding a thread. Dropping this cancels the coroutine.
-async fn call_coroutine(call: &Py<PyAny>, arguments: Arguments) -> Result<String, String> {
+/// Starts a body with `call` and waits for the future it returns without
+/// holding a thread. Dropping this cancels the future, which stops an
+/// `async def` body and leaves a plain one to end on its own.
+async fn call_future(call: &Py<PyAny>, arguments: Arguments) -> Result<String, String> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let future = Python::attach(|py| -> PyResult<Py<PyAny>> {
         let (inputs, params, secrets, failures, log) = arguments;

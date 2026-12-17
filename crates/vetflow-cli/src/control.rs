@@ -1,7 +1,7 @@
 //! Control commands write a request that the running process applies at its
 //! next scheduling step.
 
-use vetflow_core::{Control, Store, TaskState};
+use vetflow_core::{Control, RunState, Store, TaskState};
 
 use crate::Result;
 
@@ -18,7 +18,12 @@ pub fn request(
     if action != Control::Retry
         && let Some(state) = store.run_state(&run_id)?.filter(|s| s.is_terminal())
     {
-        return Err(format!("run {run_id} already finished as {state}").into());
+        let hint = if state == RunState::Succeeded {
+            ""
+        } else {
+            ", and `vetflow retry <run>/<task>` runs a failed or cancelled task again"
+        };
+        return Err(format!("run {run_id} already finished as {state}{hint}").into());
     }
     if let Some(name) = task {
         let states = store.task_states(&run_id)?;
