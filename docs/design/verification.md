@@ -1,7 +1,8 @@
 # Verification
 
-> Not built yet. Tracked in milestone 2 of the
-> [roadmap](../architecture.md#roadmap).
+> Partly built. Verifiers and the `retry`, `repair` and `abort` policies work
+> from Rust, as [Failures and retries](../failures.md) shows. The rest is
+> tracked in milestone 2 of the [roadmap](../architecture.md#roadmap).
 
 Today a task that returns without raising ends as `done`. Verification adds a
 second step, in which one or more verifiers look at the output before it
