@@ -225,6 +225,8 @@ class Flow:
         max_parallel: int = 4,
         project: str | None = None,
     ) -> None:
+        if not isinstance(max_parallel, int) or max_parallel < 1:
+            raise ValueError(f"max_parallel must be at least 1, not {max_parallel!r}")
         if project is None:
             project = _default_project(_caller_folder())
         self.project = project
