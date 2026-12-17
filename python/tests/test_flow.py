@@ -126,12 +126,17 @@ def too_deep() -> object:
     return nested(200)
 
 
+@vf.task
+def count_rows(rows: object) -> int:
+    return len(rows)  # type: ignore[arg-type]
+
+
 def test_json_nested_deeper_than_the_store_reads_back_is_refused(store: Path) -> None:
     report = vf.run(vf.Flow("deep", [too_deep]), store=store)
     assert report.tasks == {"too_deep": "failed"}
     assert "recursion limit" in failure_reason(store, report.run_id, "too_deep")
     with pytest.raises(ValueError, match="recursion limit"):
-        vf.run(vf.Flow("deep", [too_deep]), store=store, params={"rows": nested(200)})
+        vf.run(vf.Flow("deep", [count_rows]), store=store, rows=nested(200))
 
 
 attempts: list[int] = []
@@ -194,9 +199,18 @@ def test_cache_reuses_an_output_until_the_params_or_the_version_change(
     assert calls == [3, 4, 3]
 
 
-def test_a_missing_run_parameter_is_reported_before_the_run(store: Path) -> None:
-    with pytest.raises(TypeError, match="limit"):
-        vf.run(vf.Flow("numbers", [extract, evens, total]), store=store)
+def test_run_parameters_that_would_be_lost_are_refused_before_the_run(
+    store: Path,
+) -> None:
+    flow = vf.Flow("numbers", [extract, evens, total])
+    with pytest.raises(TypeError, match="needs the run parameters limit.*extract"):
+        vf.run(flow, store=store)
+    with pytest.raises(TypeError, match="no task that reads the run parameters lim1t"):
+        vf.run(flow, store=store, limit=5, lim1t=5)
+    with pytest.raises(TypeError, match="tasks named evens"):
+        vf.run(flow, store=store, limit=5, evens=[2])
+    with pytest.raises(TypeError, match="no task that reads"):
+        flow.schedule("0 * * * *", params={"limit": 5, "lim1t": 5})
     assert not store.exists()
 
 
