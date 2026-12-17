@@ -59,7 +59,9 @@ if __name__ == "__main__":
 
 Each task is a plain function. `average` has a parameter called `fetch`, so it
 receives the output of the `fetch` task and runs after it. `city` is not the
-name of a task, so it comes from the run, from `vf.run(..., city="Madrid")`.
+name of a task, so it comes from the run, from `vf.run(..., city="Madrid")`. A
+run parameter that no task reads, or that has the name of a task, is refused
+before the run starts, since it would otherwise be ignored without a word.
 The type hints are checked, so if `fetch` returned a string instead of a list
 of numbers the task would fail right there, with a message that says so.
 `raise_for_failure` stops the script with an error when the run did not

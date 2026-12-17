@@ -52,7 +52,8 @@ A `timeout` is in seconds in Python and a `Duration` in Rust, and applies to
 each attempt on its own. When it runs out, the attempt fails and the task
 moves on to its next attempt or to `failed`. A Python function cannot be
 stopped halfway, so it keeps running in the background until it returns, and
-its result is thrown away. A task that may hang should therefore also put a
+its result is thrown away. It does not keep the script from exiting, since it
+runs on a daemon thread that ends with the process. A task that may hang should therefore also put a
 timeout on the calls it makes, such as the `timeout` of an HTTP client.
 
 ## When a task has no attempts left
