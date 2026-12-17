@@ -269,7 +269,7 @@ class Flow:
                 f" {', '.join(missing)}"
             )
         self._schedules.append(
-            _Schedule(cron, tz, json.dumps(to_jsonable_python(params)), on_overlap)
+            _Schedule(cron, tz, _json_text(params, "run parameters"), on_overlap)
         )
         return self
 
@@ -301,7 +301,7 @@ def run(
         raise TypeError(
             f"flow {flow.name} needs the run parameters {', '.join(missing)}"
         )
-    return _run(flow, store, json.dumps(to_jsonable_python(params)), None)
+    return _run(flow, store, _json_text(params, "run parameters"), None)
 
 
 def resume(
@@ -494,12 +494,20 @@ class _Spec:
         """The body's result as JSON text, checked against its return hint."""
         if self.output is not None:
             try:
-                result = self.output.dump_python(
-                    self.output.validate_python(result), mode="json"
-                )
+                result = self.output.dump_python(self.output.validate_python(result))
             except pydantic.ValidationError as err:
                 raise TypeError(f"output {_first_error(err)}") from None
-        return json.dumps(to_jsonable_python(result))
+        return _json_text(result, "output")
+
+
+def _json_text(value: Any, what: str) -> str:
+    """``value`` as JSON text, refusing NaN and infinity rather than storing null."""
+    try:
+        return json.dumps(to_jsonable_python(value), allow_nan=False)
+    except ValueError:
+        raise ValueError(
+            f"cannot store {what} with NaN or infinity, JSON has neither"
+        ) from None
 
 
 _loop: asyncio.AbstractEventLoop | None = None

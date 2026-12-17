@@ -358,3 +358,23 @@ def test_run_if_rejects_unknown_rules() -> None:
 
         @vf.task(run_if="sometimes")  # type: ignore[arg-type]
         def nothing() -> None: ...
+
+
+@vf.task
+def not_a_number() -> float:
+    return float("nan")
+
+
+@vf.task
+def endless() -> object:
+    return {"limit": float("inf")}
+
+
+def test_nan_and_infinity_fail_the_task_instead_of_becoming_null(store: Path) -> None:
+    report = vf.run(vf.Flow("nan", [not_a_number, endless]), store=store)
+    assert report.tasks == {"not_a_number": "failed", "endless": "failed"}
+    for task in report.tasks:
+        reason = failure_reason(store, report.run_id, task)
+        assert "NaN or infinity" in reason, reason
+    with pytest.raises(ValueError, match="NaN or infinity"):
+        vf.run(vf.Flow("nan", [not_a_number]), store=store, params={"x": float("nan")})
