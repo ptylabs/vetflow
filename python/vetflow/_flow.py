@@ -269,7 +269,7 @@ class Flow:
                 f" {', '.join(missing)}"
             )
         self._schedules.append(
-            _Schedule(cron, tz, json.dumps(to_jsonable_python(params)), on_overlap)
+            _Schedule(cron, tz, _json_text(params, "run parameters"), on_overlap)
         )
         return self
 
@@ -301,7 +301,7 @@ def run(
         raise TypeError(
             f"flow {flow.name} needs the run parameters {', '.join(missing)}"
         )
-    return _run(flow, store, json.dumps(to_jsonable_python(params)), None)
+    return _run(flow, store, _json_text(params, "run parameters"), None)
 
 
 def resume(
@@ -519,12 +519,41 @@ class _Spec:
         """The body's result as JSON text, checked against its return hint."""
         if self.output is not None:
             try:
-                result = self.output.dump_python(
-                    self.output.validate_python(result), mode="json"
-                )
+                result = self.output.dump_python(self.output.validate_python(result))
             except pydantic.ValidationError as err:
                 raise TypeError(f"output {_first_error(err)}") from None
-        return json.dumps(to_jsonable_python(result))
+        return _json_text(result, "output")
+
+
+def _json_text(value: Any, what: str) -> str:
+    """``value`` as JSON text, refusing what would come back as something else.
+
+    JSON has no NaN or infinity, and the store reads integers beyond 64 bits as
+    floats, so all of them fail here instead of changing on the way.
+    """
+    plain = to_jsonable_python(value)
+    if _has_huge_int(plain):
+        raise ValueError(f"cannot store {what} with an integer beyond 64 bits")
+    try:
+        return json.dumps(plain, allow_nan=False)
+    except ValueError:
+        raise ValueError(
+            f"cannot store {what} with NaN or infinity, JSON has neither"
+        ) from None
+
+
+def _has_huge_int(value: Any) -> bool:
+    """Whether plain JSON data holds an int no 64-bit integer type can carry."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, int) and not -(2**63) <= item < 2**64:
+            return True
+        if isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
 
 
 _loop: asyncio.AbstractEventLoop | None = None
