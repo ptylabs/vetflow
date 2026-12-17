@@ -451,7 +451,7 @@ def test_nan_and_infinity_fail_the_task_instead_of_becoming_null(store: Path) ->
         reason = failure_reason(store, report.run_id, task)
         assert "NaN or infinity" in reason, reason
     with pytest.raises(ValueError, match="NaN or infinity"):
-        vf.run(vf.Flow("nan", [not_a_number]), store=store, params={"x": float("nan")})
+        vf.run(vf.Flow("nan", [extract]), store=store, limit=float("nan"))
 
 
 @vf.task
