@@ -92,17 +92,10 @@ impl TaskCtx {
     {
         match tokio::task::spawn_blocking(work).await {
             Ok(value) => Ok(value),
-            Err(err) if err.is_panic() => {
-                let payload = err.into_panic();
-                let message = if let Some(text) = payload.downcast_ref::<&str>() {
-                    text.to_string()
-                } else if let Some(text) = payload.downcast_ref::<String>() {
-                    text.clone()
-                } else {
-                    "no message".to_string()
-                };
-                Err(TaskError::msg(format!("blocking work panicked: {message}")))
-            }
+            Err(err) if err.is_panic() => Err(TaskError::msg(format!(
+                "blocking work panicked: {}",
+                panic_message(err.into_panic())
+            ))),
             Err(_) => Err(TaskError::msg("blocking work was aborted")),
         }
     }
@@ -464,6 +457,17 @@ fn is_mermaid_id(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !generated
         && !KEYWORDS.contains(&name)
+}
+
+/// The text a panic was raised with, for `panic!("...")` and `panic!("{x}")`.
+pub(crate) fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        text.to_string()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "no message".to_string()
+    }
 }
 
 #[cfg(test)]

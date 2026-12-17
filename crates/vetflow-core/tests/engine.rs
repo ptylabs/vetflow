@@ -124,6 +124,15 @@ async fn timeout_and_panic_fail_the_task() {
     let report = engine(&store).run(&flow, json!({})).await.unwrap();
     assert_eq!(report.tasks["slow"], TaskState::Failed);
     assert_eq!(report.tasks["panics"], TaskState::Failed);
+    let history = Store::open(&store.0)
+        .unwrap()
+        .history(&report.run_id)
+        .unwrap();
+    let failure = history
+        .iter()
+        .find(|h| h.task.as_deref() == Some("panics") && h.state == "failed")
+        .unwrap();
+    assert_eq!(failure.reason.as_deref(), Some("panicked: bug"));
 }
 
 #[tokio::test]

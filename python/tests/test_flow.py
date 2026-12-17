@@ -469,3 +469,11 @@ def test_integers_beyond_64_bits_fail_instead_of_becoming_floats(store: Path) ->
     assert report.tasks == {"huge": "failed", "largest": "done"}
     assert report.outputs["largest"] == [2**64 - 1, -(2**63)]
     assert "beyond 64 bits" in failure_reason(store, report.run_id, "huge")
+
+
+@pytest.mark.parametrize("max_parallel", [0, -1, 1.5])
+def test_max_parallel_below_one_is_refused_when_the_flow_is_made(
+    max_parallel: int,
+) -> None:
+    with pytest.raises(ValueError, match="max_parallel must be at least 1"):
+        vf.Flow("f", [extract], max_parallel=max_parallel)

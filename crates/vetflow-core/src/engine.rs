@@ -12,7 +12,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::channel::RunKey;
-use crate::flow::{Plan, RunIf, Task, TaskCtx, TaskError, TaskFuture};
+use crate::flow::{Plan, RunIf, Task, TaskCtx, TaskError, TaskFuture, panic_message};
 use crate::logs::{LogLine, Logger};
 use crate::secret::{redact_text, redact_value};
 use crate::store::{Control, ControlRequest, MAX_NESTING, Transition, millis, now_ms, too_deep};
@@ -911,14 +911,15 @@ impl<'f> Exec<'f> {
     fn finish(&mut self, joined: Result<(Id, Outcome), JoinError>) -> Result<(), Error> {
         let (id, outcome) = match joined {
             Ok(pair) => pair,
-            Err(err) => (
-                err.id(),
-                Outcome::failed(if err.is_panic() {
-                    "panicked"
+            Err(err) => {
+                let id = err.id();
+                let message = if err.is_panic() {
+                    format!("panicked: {}", panic_message(err.into_panic()))
                 } else {
-                    "aborted"
-                }),
-            ),
+                    "aborted".to_string()
+                };
+                (id, Outcome::failed(message))
+            }
         };
         let i = self
             .ids
