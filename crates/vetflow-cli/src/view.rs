@@ -109,7 +109,11 @@ pub fn run(history: &[HistoryEntry], now: i64) -> RunRow {
 fn is_terminal(state: TaskState) -> bool {
     matches!(
         state,
-        TaskState::Done | TaskState::Failed | TaskState::Skipped | TaskState::Cancelled
+        TaskState::Done
+            | TaskState::Verified
+            | TaskState::Failed
+            | TaskState::Skipped
+            | TaskState::Cancelled
     )
 }
 

@@ -31,6 +31,21 @@ CREATE TABLE transitions (
 );
 CREATE INDEX transitions_by_task ON transitions(run_id, task, seq);
 
+-- What each verifier said about each attempt's output, passed or not. The
+-- rows of one verification are written with the transition they lead to.
+CREATE TABLE verdicts (
+    seq       INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id    TEXT NOT NULL REFERENCES runs(id),
+    task      TEXT NOT NULL,
+    attempt   INTEGER NOT NULL,
+    verifier  TEXT NOT NULL,
+    passed    INTEGER NOT NULL,             -- 1 or 0
+    feedback  TEXT,                         -- why it was rejected
+    took_ms   INTEGER NOT NULL,
+    at        INTEGER NOT NULL              -- unix ms
+);
+CREATE INDEX verdicts_by_task ON verdicts(run_id, task, seq);
+
 -- What task bodies wrote with their log call, line by line, for each
 -- attempt. Rows are only ever added.
 CREATE TABLE logs (

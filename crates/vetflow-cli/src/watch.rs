@@ -109,7 +109,9 @@ fn draw(bar: &ProgressBar, task: &TaskRow, width: usize) {
     }
     match state {
         Some(TaskState::Running) => bar.set_style(spinning(INDENT)),
-        Some(TaskState::Done) => bar.set_style(still(INDENT, style("✔").green().to_string())),
+        Some(TaskState::Done | TaskState::Verified) => {
+            bar.set_style(still(INDENT, style("✔").green().to_string()));
+        }
         Some(TaskState::Failed) => bar.set_style(still(INDENT, style("✖").red().to_string())),
         Some(TaskState::Skipped | TaskState::Cancelled) => {
             bar.set_style(still(INDENT, style("-").yellow().to_string()));

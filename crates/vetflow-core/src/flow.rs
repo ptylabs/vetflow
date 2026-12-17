@@ -11,7 +11,8 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::channel::RunKey;
-use crate::{Error, Logger, Secret, SecretRef};
+use crate::verify::Verifier;
+use crate::{Error, Logger, OnReject, Secret, SecretRef, Verdict, VerifyCtx};
 
 /// Error returned by a task body. Any `std::error::Error` converts into it.
 #[derive(Debug, Clone)]
@@ -60,6 +61,9 @@ pub struct TaskCtx {
     /// Dependencies that did not succeed, with their state and reason. Only
     /// filled under [`RunIf::AllDone`] or [`RunIf::AnyFailed`].
     pub failures: BTreeMap<String, String>,
+    /// Under [`OnReject::Repair`], why each earlier output of this task was
+    /// rejected, oldest first, as `<verifier>: <feedback>`.
+    pub feedback: Vec<String>,
     pub cancel: CancellationToken,
     pub(crate) secrets: BTreeMap<String, Arc<Secret>>,
     pub(crate) logger: Logger,
@@ -149,6 +153,8 @@ pub struct Task {
     pub(crate) version: String,
     pub(crate) secrets: BTreeMap<String, SecretRef>,
     pub(crate) run_if: RunIf,
+    pub(crate) verifiers: Vec<Verifier>,
+    pub(crate) on_reject: OnReject,
     pub(crate) body: TaskFn,
 }
 
@@ -168,6 +174,8 @@ impl Task {
             version: "1".into(),
             secrets: BTreeMap::new(),
             run_if: RunIf::AllSucceeded,
+            verifiers: Vec::new(),
+            on_reject: OnReject::default(),
             body: Arc::new(move |ctx| Box::pin(body(ctx))),
         }
     }
@@ -216,6 +224,30 @@ impl Task {
     /// than the default, a dependency that did not succeed gives `null` as input.
     pub fn run_if(mut self, rule: RunIf) -> Self {
         self.run_if = rule;
+        self
+    }
+
+    /// A verifier that looks at each output before it counts. Verifiers run
+    /// in the order they are added and the first rejection stops the rest.
+    /// Once they all pass the task is `verified`. Their names are part of the
+    /// cache key, so only an output that passed the same verifiers is reused.
+    /// Limit: an error in a verifier fails the attempt like an error in the
+    /// body, so the body runs again on a retry.
+    pub fn verify<F, Fut>(mut self, name: impl Into<String>, check: F) -> Self
+    where
+        F: Fn(VerifyCtx) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Verdict, TaskError>> + Send + 'static,
+    {
+        self.verifiers.push(Verifier {
+            name: name.into(),
+            check: Arc::new(move |ctx| Box::pin(check(ctx))),
+        });
+        self
+    }
+
+    /// What a rejection does, failing the task by default.
+    pub fn on_reject(mut self, policy: OnReject) -> Self {
+        self.on_reject = policy;
         self
     }
 

@@ -16,10 +16,16 @@ use crate::flow::{Plan, RunIf, Task, TaskCtx, TaskError, TaskFuture};
 use crate::logs::{LogLine, Logger};
 use crate::secret::{redact_text, redact_value};
 use crate::store::{Control, ControlRequest, MAX_NESTING, Transition, millis, now_ms, too_deep};
-use crate::{Error, Flow, HistoryEntry, RunState, Secret, Store, TaskState};
+use crate::verify::NewVerdict;
+use crate::{
+    Error, Flow, HistoryEntry, OnReject, RunState, Secret, Store, TaskState, Verdict, VerifyCtx,
+};
 
 const SCHEDULER: &str = "scheduler";
+/// The retry policy, after an error.
 const POLICY: &str = "policy";
+/// The reject policy, after a verifier rejected an output.
+const VERIFIER: &str = "verifier";
 
 #[derive(Clone)]
 pub struct Engine {
@@ -129,7 +135,7 @@ impl Engine {
         // Read only once the run is ours, so nobody can still be changing it.
         let run_state = exec.store.run_state(run_id)?;
         let snapshot = exec.store.task_states(run_id)?;
-        let failures = failures_by_task(&exec.store.history(run_id)?);
+        let tries = tries_by_task(&exec.store.history(run_id)?);
         if snapshot.is_empty() {
             exec.begin()?;
             return exec.drive(shutdown).await;
@@ -141,13 +147,25 @@ impl Engine {
                     snap.task
                 ))
             })?;
+            let tries = tries.get(&snap.task).copied().unwrap_or_default();
             match snap.state {
-                TaskState::Done => {
+                TaskState::Done | TaskState::Verified => {
                     let hash = snap.output.ok_or_else(|| {
                         Error::Corrupt(format!("done task {} has no output", snap.task))
                     })?;
                     exec.outputs[i] = Some(exec.store.get_blob(&hash)?);
-                    exec.slots[i] = Slot::Finished(TaskState::Done);
+                    exec.slots[i] = if snap.state == TaskState::Done
+                        && !exec.flow.tasks[i].verifiers.is_empty()
+                    {
+                        // Its verifiers had not decided yet, so only they run again.
+                        Slot::Unchecked {
+                            attempt: snap.attempt,
+                            tries,
+                            output: hash,
+                        }
+                    } else {
+                        Slot::Finished(snap.state)
+                    };
                 }
                 TaskState::Failed | TaskState::Skipped | TaskState::Cancelled => {
                     exec.slots[i] = Slot::Finished(snap.state);
@@ -157,7 +175,7 @@ impl Engine {
                 TaskState::Pending | TaskState::Running => {
                     exec.slots[i] = Slot::Pending {
                         next_attempt: snap.attempt + 1,
-                        failures: failures.get(&snap.task).copied().unwrap_or(0),
+                        tries,
                         not_before: None,
                     };
                     if snap.state == TaskState::Running {
@@ -199,18 +217,34 @@ impl Shutdown {
     }
 }
 
+/// How many times a task ran again in this run, after an error and after a
+/// rejection, each counted against its own limit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Tries {
+    failures: u32,
+    rejections: u32,
+}
+
 enum Slot {
     Pending {
         next_attempt: u32,
-        failures: u32,
+        tries: Tries,
         not_before: Option<Instant>,
+    },
+    /// Done, with its verifiers still to run on the stored `output`.
+    Unchecked {
+        attempt: u32,
+        tries: Tries,
+        output: String,
     },
     Running {
         attempt: u32,
-        failures: u32,
+        tries: Tries,
+        /// The stored output its verifiers are checking, or `None` while the
+        /// body runs.
+        checking: Option<String>,
         cancel: CancellationToken,
         stop: Option<Stop>,
-        cache_key: Option<String>,
         /// Values to remove from what the attempt returns.
         secrets: Vec<Arc<Secret>>,
     },
@@ -224,6 +258,8 @@ enum Stop {
 
 enum Outcome {
     Ok(Value),
+    /// The verdicts on an output, stopped at the first rejection.
+    Checked(Vec<NewVerdict>),
     /// The attempt failed, and `retry` says whether retries left apply.
     Err {
         message: String,
@@ -301,7 +337,7 @@ impl<'f> Exec<'f> {
             slots: (0..n)
                 .map(|_| Slot::Pending {
                     next_attempt: 1,
-                    failures: 0,
+                    tries: Tries::default(),
                     not_before: None,
                 })
                 .collect(),
@@ -359,7 +395,10 @@ impl<'f> Exec<'f> {
             } else if !self.paused {
                 self.launch_ready()?;
             }
-            let pending = self.slots.iter().any(|s| matches!(s, Slot::Pending { .. }));
+            let pending = self
+                .slots
+                .iter()
+                .any(|s| matches!(s, Slot::Pending { .. } | Slot::Unchecked { .. }));
             if self.running.is_empty() && !pending {
                 break;
             }
@@ -464,6 +503,11 @@ impl<'f> Exec<'f> {
                 self.slots[i] = Slot::Finished(TaskState::Cancelled);
                 self.record_task(i, attempt, TaskState::Cancelled, Some(reason), actor, None)?;
             }
+            Slot::Unchecked { attempt, .. } => {
+                let attempt = *attempt;
+                self.slots[i] = Slot::Finished(TaskState::Cancelled);
+                self.record_task(i, attempt, TaskState::Cancelled, Some(reason), actor, None)?;
+            }
             Slot::Running { cancel, stop, .. } => {
                 *stop = Some(Stop::Cancel {
                     actor: actor.into(),
@@ -512,7 +556,7 @@ impl<'f> Exec<'f> {
         for (task, attempt, reason) in reopened {
             self.slots[task] = Slot::Pending {
                 next_attempt: attempt + 1,
-                failures: 0,
+                tries: Tries::default(),
                 not_before: None,
             };
             self.record_task(
@@ -533,7 +577,7 @@ impl<'f> Exec<'f> {
         let ended_badly: Vec<(usize, TaskState)> = self.plan.deps[i]
             .iter()
             .filter_map(|&d| match self.slots[d] {
-                Slot::Finished(state) if state != TaskState::Done => Some((d, state)),
+                Slot::Finished(state) if !state.succeeded() => Some((d, state)),
                 _ => None,
             })
             .collect();
@@ -567,7 +611,7 @@ impl<'f> Exec<'f> {
             };
             let deps = &self.plan.deps[i];
             let not_succeeded = deps.iter().find_map(|&d| match self.slots[d] {
-                Slot::Finished(state) if state != TaskState::Done => Some((d, state)),
+                Slot::Finished(state) if !state.succeeded() => Some((d, state)),
                 _ => None,
             });
             let all_ended = deps
@@ -597,146 +641,271 @@ impl<'f> Exec<'f> {
     }
 
     fn launch_ready(&mut self) -> Result<(), Error> {
-        let now = Instant::now();
         for pos in 0..self.plan.order.len() {
             if self.running.len() >= self.flow.max_parallel {
                 break;
             }
             let i = self.plan.order[pos];
-            let Slot::Pending {
-                next_attempt,
-                failures,
-                not_before,
-            } = self.slots[i]
-            else {
-                continue;
-            };
-            let flow = self.flow;
-            let task = &flow.tasks[i];
-            let ready = self.plan.deps[i].iter().all(|&d| match task.run_if {
-                RunIf::AllSucceeded => matches!(self.slots[d], Slot::Finished(TaskState::Done)),
-                RunIf::AllDone | RunIf::AnyFailed => matches!(self.slots[d], Slot::Finished(_)),
-            });
-            if !ready || not_before.is_some_and(|t| t > now) {
-                continue;
+            match self.slots[i] {
+                Slot::Pending {
+                    next_attempt,
+                    tries,
+                    not_before,
+                } => self.launch_body(i, next_attempt, tries, not_before)?,
+                Slot::Unchecked { attempt, tries, .. } => self.launch_verifiers(i, attempt, tries),
+                Slot::Running { .. } | Slot::Finished(_) => {}
             }
-            let dep_failures = self.failures_of(i)?;
-            let inputs: BTreeMap<String, Value> = self.plan.deps[i]
-                .iter()
-                .map(|&d| {
-                    (
-                        self.flow.tasks[d].name.clone(),
-                        self.outputs[d].clone().unwrap_or(Value::Null),
-                    )
-                })
-                .collect();
-
-            let cache_key = task.cache.then(|| {
-                let secret_refs: BTreeMap<&str, String> = task
-                    .secrets
-                    .iter()
-                    .map(|(name, source)| (name.as_str(), source.cache_material()))
-                    .collect();
-                let mut material = json!([
-                    flow.project,
-                    flow.name,
-                    task.name,
-                    task.version,
-                    inputs,
-                    *self.params,
-                    secret_refs
-                ]);
-                // Only tasks that run after a failure have any, and leaving
-                // the empty case out keeps every other cache key as it was.
-                if !dep_failures.is_empty()
-                    && let Some(parts) = material.as_array_mut()
-                {
-                    parts.push(json!(dep_failures));
-                }
-                blake3::hash(material.to_string().as_bytes())
-                    .to_hex()
-                    .to_string()
-            });
-            if let Some(key) = &cache_key
-                && let Some(hash) = self.store.cache_get(key)?
-            {
-                self.outputs[i] = Some(self.store.get_blob(&hash)?);
-                self.slots[i] = Slot::Finished(TaskState::Done);
-                self.record_task(
-                    i,
-                    next_attempt - 1,
-                    TaskState::Done,
-                    Some("cache hit"),
-                    SCHEDULER,
-                    Some(&hash),
-                )?;
-                continue;
-            }
-
-            let cancel = CancellationToken::new();
-            // A secret that cannot be read fails the attempt like an error in
-            // the body, so retries apply to it too.
-            let (work, secrets): (TaskFuture, _) = match resolve_secrets(task) {
-                Ok(secrets) => {
-                    let logger = Logger {
-                        sender: self.log_sender.clone(),
-                        task: task.name.clone(),
-                        attempt: next_attempt,
-                        secrets: secrets.values().cloned().collect(),
-                    };
-                    let ctx = TaskCtx {
-                        run_id: self.run_id.clone(),
-                        task: task.name.clone(),
-                        attempt: next_attempt,
-                        params: Arc::clone(&self.params),
-                        inputs,
-                        failures: dep_failures,
-                        cancel: cancel.clone(),
-                        secrets: secrets.clone(),
-                        logger,
-                        run_key: Arc::clone(&self.run_key),
-                    };
-                    ((task.body)(ctx), secrets.into_values().collect())
-                }
-                Err(message) => (Box::pin(async { Err(TaskError::msg(message)) }), Vec::new()),
-            };
-            let timeout = task.timeout;
-            let token = cancel.clone();
-            let handle = self.running.spawn(async move {
-                let work = async {
-                    let result = match timeout {
-                        Some(limit) => match tokio::time::timeout(limit, work).await {
-                            Ok(result) => result,
-                            Err(_) => return Outcome::failed(format!("timed out after {limit:?}")),
-                        },
-                        None => work.await,
-                    };
-                    match result {
-                        Ok(value) => Outcome::Ok(value),
-                        Err(err) => Outcome::Err {
-                            message: err.to_string(),
-                            retry: err.retry,
-                        },
-                    }
-                };
-                tokio::select! {
-                    biased;
-                    () = token.cancelled() => Outcome::Stopped,
-                    outcome = work => outcome,
-                }
-            });
-            self.ids.insert(handle.id(), i);
-            self.slots[i] = Slot::Running {
-                attempt: next_attempt,
-                failures,
-                cancel,
-                stop: None,
-                cache_key,
-                secrets,
-            };
-            self.record_task(i, next_attempt, TaskState::Running, None, SCHEDULER, None)?;
         }
         Ok(())
+    }
+
+    /// Outputs of the dependencies of task `i`, `null` for those that did not succeed.
+    fn inputs_of(&self, i: usize) -> BTreeMap<String, Value> {
+        self.plan.deps[i]
+            .iter()
+            .map(|&d| {
+                (
+                    self.flow.tasks[d].name.clone(),
+                    self.outputs[d].clone().unwrap_or(Value::Null),
+                )
+            })
+            .collect()
+    }
+
+    /// The key task `i` is cached under, or `None` when it is not cached.
+    fn cache_key(
+        &self,
+        i: usize,
+        inputs: &BTreeMap<String, Value>,
+        dep_failures: &BTreeMap<String, String>,
+    ) -> Option<String> {
+        let flow = self.flow;
+        let task = &flow.tasks[i];
+        if !task.cache {
+            return None;
+        }
+        let secret_refs: BTreeMap<&str, String> = task
+            .secrets
+            .iter()
+            .map(|(name, source)| (name.as_str(), source.cache_material()))
+            .collect();
+        let mut parts = vec![
+            json!(flow.project),
+            json!(flow.name),
+            json!(task.name),
+            json!(task.version),
+            json!(inputs),
+            (*self.params).clone(),
+            json!(secret_refs),
+        ];
+        // Only tasks that run after a failure have any, and leaving the empty
+        // case out keeps every other cache key as it was.
+        if !dep_failures.is_empty() {
+            parts.push(json!(dep_failures));
+        }
+        if !task.verifiers.is_empty() {
+            let names: Vec<&str> = task.verifiers.iter().map(|v| v.name.as_str()).collect();
+            parts.push(json!(names));
+        }
+        Some(
+            blake3::hash(Value::Array(parts).to_string().as_bytes())
+                .to_hex()
+                .to_string(),
+        )
+    }
+
+    /// Why each earlier output of task `i` in this run was rejected, oldest first.
+    fn feedback_of(&self, i: usize) -> Result<Vec<String>, Error> {
+        let name = &self.flow.tasks[i].name;
+        Ok(self
+            .store
+            .verdicts(&self.run_id)?
+            .into_iter()
+            .filter(|v| &v.task == name && !v.passed)
+            .map(|v| format!("{}: {}", v.verifier, v.feedback.unwrap_or_default()))
+            .collect())
+    }
+
+    fn launch_body(
+        &mut self,
+        i: usize,
+        next_attempt: u32,
+        tries: Tries,
+        not_before: Option<Instant>,
+    ) -> Result<(), Error> {
+        let flow = self.flow;
+        let task = &flow.tasks[i];
+        let ready = self.plan.deps[i]
+            .iter()
+            .all(|&d| match (task.run_if, &self.slots[d]) {
+                (RunIf::AllSucceeded, Slot::Finished(state)) => state.succeeded(),
+                (RunIf::AllDone | RunIf::AnyFailed, Slot::Finished(_)) => true,
+                _ => false,
+            });
+        if !ready || not_before.is_some_and(|t| t > Instant::now()) {
+            return Ok(());
+        }
+        let dep_failures = self.failures_of(i)?;
+        let inputs = self.inputs_of(i);
+        let cache_key = self.cache_key(i, &inputs, &dep_failures);
+        if let Some(key) = &cache_key
+            && let Some(hash) = self.store.cache_get(key)?
+        {
+            self.outputs[i] = Some(self.store.get_blob(&hash)?);
+            // Verifiers are part of the key, so a hit already passed them.
+            let state = if task.verifiers.is_empty() {
+                TaskState::Done
+            } else {
+                TaskState::Verified
+            };
+            self.slots[i] = Slot::Finished(state);
+            self.record_task(
+                i,
+                next_attempt - 1,
+                state,
+                Some("cache hit"),
+                SCHEDULER,
+                Some(&hash),
+            )?;
+            return Ok(());
+        }
+        let feedback = match task.on_reject {
+            OnReject::Repair(_) if tries.rejections > 0 => self.feedback_of(i)?,
+            _ => Vec::new(),
+        };
+
+        let cancel = CancellationToken::new();
+        // A secret that cannot be read fails the attempt like an error in
+        // the body, so retries apply to it too.
+        let (work, secrets): (TaskFuture, _) = match resolve_secrets(task) {
+            Ok(secrets) => {
+                let logger = Logger {
+                    sender: self.log_sender.clone(),
+                    task: task.name.clone(),
+                    attempt: next_attempt,
+                    secrets: secrets.values().cloned().collect(),
+                };
+                let ctx = TaskCtx {
+                    run_id: self.run_id.clone(),
+                    task: task.name.clone(),
+                    attempt: next_attempt,
+                    params: Arc::clone(&self.params),
+                    inputs,
+                    failures: dep_failures,
+                    feedback,
+                    cancel: cancel.clone(),
+                    secrets: secrets.clone(),
+                    logger,
+                    run_key: Arc::clone(&self.run_key),
+                };
+                ((task.body)(ctx), secrets.into_values().collect())
+            }
+            Err(message) => (Box::pin(async { Err(TaskError::msg(message)) }), Vec::new()),
+        };
+        let timeout = task.timeout;
+        let token = cancel.clone();
+        let handle = self.running.spawn(async move {
+            let work = async {
+                let result = match timeout {
+                    Some(limit) => match tokio::time::timeout(limit, work).await {
+                        Ok(result) => result,
+                        Err(_) => return Outcome::failed(format!("timed out after {limit:?}")),
+                    },
+                    None => work.await,
+                };
+                match result {
+                    Ok(value) => Outcome::Ok(value),
+                    Err(err) => Outcome::Err {
+                        message: err.to_string(),
+                        retry: err.retry,
+                    },
+                }
+            };
+            tokio::select! {
+                biased;
+                () = token.cancelled() => Outcome::Stopped,
+                outcome = work => outcome,
+            }
+        });
+        self.ids.insert(handle.id(), i);
+        self.slots[i] = Slot::Running {
+            attempt: next_attempt,
+            tries,
+            checking: None,
+            cancel,
+            stop: None,
+            secrets,
+        };
+        self.record_task(i, next_attempt, TaskState::Running, None, SCHEDULER, None)
+    }
+
+    /// Runs the verifiers of task `i` on its stored output, one after another
+    /// until the first rejection.
+    /// Limit: verifiers have no timeout of their own.
+    fn launch_verifiers(&mut self, i: usize, attempt: u32, tries: Tries) {
+        let Slot::Unchecked { output: hash, .. } =
+            std::mem::replace(&mut self.slots[i], Slot::Finished(TaskState::Done))
+        else {
+            return;
+        };
+        let task = &self.flow.tasks[i];
+        let verifiers = task.verifiers.clone();
+        let output = Arc::new(self.outputs[i].clone().unwrap_or(Value::Null));
+        let inputs = Arc::new(self.inputs_of(i));
+        let (run_id, name, params) = (
+            self.run_id.clone(),
+            task.name.clone(),
+            Arc::clone(&self.params),
+        );
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let handle = self.running.spawn(async move {
+            let mut verdicts = Vec::new();
+            for verifier in verifiers {
+                let started = Instant::now();
+                let check = (verifier.check)(VerifyCtx {
+                    run_id: run_id.clone(),
+                    task: name.clone(),
+                    attempt,
+                    output: Arc::clone(&output),
+                    inputs: Arc::clone(&inputs),
+                    params: Arc::clone(&params),
+                });
+                let result = tokio::select! {
+                    biased;
+                    () = token.cancelled() => return Outcome::Stopped,
+                    result = check => result,
+                };
+                let verdict = match result {
+                    Ok(verdict) => verdict,
+                    Err(err) => {
+                        return Outcome::Err {
+                            message: format!("verifier `{}`: {err}", verifier.name),
+                            retry: err.retry,
+                        };
+                    }
+                };
+                let rejected = verdict != Verdict::Pass;
+                verdicts.push(NewVerdict {
+                    verifier: verifier.name,
+                    verdict,
+                    took_ms: millis(started.elapsed()),
+                });
+                if rejected {
+                    break;
+                }
+            }
+            Outcome::Checked(verdicts)
+        });
+        self.ids.insert(handle.id(), i);
+        self.slots[i] = Slot::Running {
+            attempt,
+            tries,
+            checking: Some(hash),
+            cancel,
+            stop: None,
+            secrets: Vec::new(),
+        };
     }
 
     fn finish(&mut self, joined: Result<(Id, Outcome), JoinError>) -> Result<(), Error> {
@@ -757,9 +926,9 @@ impl<'f> Exec<'f> {
             .ok_or_else(|| Error::Corrupt("unknown task handle".into()))?;
         let Slot::Running {
             attempt,
-            failures,
+            tries,
+            checking,
             stop,
-            cache_key,
             secrets,
             ..
         } = std::mem::replace(&mut self.slots[i], Slot::Finished(TaskState::Failed))
@@ -776,7 +945,7 @@ impl<'f> Exec<'f> {
                 message: redact_text(&message, &secrets),
                 retry,
             },
-            Outcome::Stopped => Outcome::Stopped,
+            other => other,
         };
         // Kept, such a value would break the cache and resume, and trying
         // again gives the same value.
@@ -790,33 +959,16 @@ impl<'f> Exec<'f> {
             other => other,
         };
         match outcome {
-            Outcome::Ok(value) => {
-                let (hash, size) = self.store.put_blob(&value)?;
-                if let Some(key) = cache_key {
-                    self.store.cache_put(&key, &hash)?;
-                }
-                // A large output still succeeds, but the note in the history
-                // and the log says why the store is growing.
-                let note = (size > LARGE_OUTPUT).then(|| large_output_note(size));
-                if let Some(note) = &note {
-                    let task = &self.flow.tasks[i].name;
-                    tracing::warn!(run = %self.run_id, task = %task, bytes = size, "{note}");
-                }
-                self.outputs[i] = Some(value);
-                self.slots[i] = Slot::Finished(TaskState::Done);
-                self.record_task(
-                    i,
-                    attempt,
-                    TaskState::Done,
-                    note.as_deref(),
-                    SCHEDULER,
-                    Some(&hash),
-                )?;
+            Outcome::Ok(value) => self.store_output(i, attempt, tries, value)?,
+            Outcome::Checked(verdicts) => {
+                let hash = checking
+                    .ok_or_else(|| Error::Corrupt("verdicts for an unchecked output".into()))?;
+                self.apply_verdicts(i, attempt, tries, &hash, verdicts)?;
             }
             Outcome::Err { message, retry } => {
                 let task = &self.flow.tasks[i].name;
-                if retry && failures < self.flow.tasks[i].retries {
-                    let delay = backoff(self.flow.tasks[i].retry_delay, failures);
+                if retry && tries.failures < self.flow.tasks[i].retries {
+                    let delay = backoff(self.flow.tasks[i].retry_delay, tries.failures);
                     tracing::warn!(
                         run = %self.run_id,
                         task = %task,
@@ -825,9 +977,13 @@ impl<'f> Exec<'f> {
                         error = %message,
                         "task failed, trying again"
                     );
+                    self.outputs[i] = None;
                     self.slots[i] = Slot::Pending {
                         next_attempt: attempt + 1,
-                        failures: failures + 1,
+                        tries: Tries {
+                            failures: tries.failures + 1,
+                            ..tries
+                        },
                         not_before: Some(Instant::now() + delay),
                     };
                     let reason = format!("retry in {delay:?}: {message}");
@@ -840,6 +996,7 @@ impl<'f> Exec<'f> {
                         error = %message,
                         "task failed"
                     );
+                    self.outputs[i] = None;
                     self.record_task(
                         i,
                         attempt,
@@ -850,16 +1007,26 @@ impl<'f> Exec<'f> {
                     )?;
                 }
             }
-            Outcome::Stopped => match stop {
-                Some(Stop::Pause { actor, reason }) => {
+            Outcome::Stopped => match (stop, checking) {
+                // A pause during verification keeps the output, so only the
+                // verifiers run again. Its state is still `done`.
+                (Some(Stop::Pause { .. }), Some(hash)) => {
+                    self.slots[i] = Slot::Unchecked {
+                        attempt,
+                        tries,
+                        output: hash,
+                    };
+                }
+                (Some(Stop::Pause { actor, reason }), None) => {
                     self.slots[i] = Slot::Pending {
                         next_attempt: attempt + 1,
-                        failures,
+                        tries,
                         not_before: None,
                     };
                     self.record_task(i, attempt, TaskState::Pending, Some(&reason), &actor, None)?;
                 }
-                Some(Stop::Cancel { actor, reason }) => {
+                (Some(Stop::Cancel { actor, reason }), _) => {
+                    self.outputs[i] = None;
                     self.slots[i] = Slot::Finished(TaskState::Cancelled);
                     self.record_task(
                         i,
@@ -870,8 +1037,126 @@ impl<'f> Exec<'f> {
                         None,
                     )?;
                 }
-                None => return Err(Error::Corrupt("task stopped without a request".into())),
+                (None, _) => return Err(Error::Corrupt("task stopped without a request".into())),
             },
+        }
+        Ok(())
+    }
+
+    /// Stores what the body returned. Without verifiers the task is finished,
+    /// with them it waits for their verdicts.
+    fn store_output(
+        &mut self,
+        i: usize,
+        attempt: u32,
+        tries: Tries,
+        value: Value,
+    ) -> Result<(), Error> {
+        let (hash, size) = self.store.put_blob(&value)?;
+        // A large output still succeeds, but the note in the history and the
+        // log says why the store is growing.
+        let note = (size > LARGE_OUTPUT).then(|| large_output_note(size));
+        if let Some(note) = &note {
+            let task = &self.flow.tasks[i].name;
+            tracing::warn!(run = %self.run_id, task = %task, bytes = size, "{note}");
+        }
+        self.outputs[i] = Some(value);
+        if self.flow.tasks[i].verifiers.is_empty() {
+            self.cache_output(i, &hash)?;
+            self.slots[i] = Slot::Finished(TaskState::Done);
+        } else {
+            self.slots[i] = Slot::Unchecked {
+                attempt,
+                tries,
+                output: hash.clone(),
+            };
+        }
+        self.record_task(
+            i,
+            attempt,
+            TaskState::Done,
+            note.as_deref(),
+            SCHEDULER,
+            Some(&hash),
+        )
+    }
+
+    fn cache_output(&self, i: usize, hash: &str) -> Result<(), Error> {
+        let inputs = self.inputs_of(i);
+        let dep_failures = self.failures_of(i)?;
+        if let Some(key) = self.cache_key(i, &inputs, &dep_failures) {
+            self.store.cache_put(&key, hash)?;
+        }
+        Ok(())
+    }
+
+    /// Makes the task `verified` when every verdict passed, and otherwise
+    /// applies its reject policy to the rejection, the last verdict.
+    fn apply_verdicts(
+        &mut self,
+        i: usize,
+        attempt: u32,
+        tries: Tries,
+        hash: &str,
+        verdicts: Vec<NewVerdict>,
+    ) -> Result<(), Error> {
+        let task = &self.flow.tasks[i];
+        let rejection = verdicts.last().and_then(|v| match &v.verdict {
+            Verdict::Reject(feedback) => Some(format!("rejected by `{}`: {feedback}", v.verifier)),
+            Verdict::Pass => None,
+        });
+        let Some(reason) = rejection else {
+            self.cache_output(i, hash)?;
+            self.slots[i] = Slot::Finished(TaskState::Verified);
+            return self.record_verdicts(
+                &verdicts,
+                i,
+                attempt,
+                TaskState::Verified,
+                None,
+                SCHEDULER,
+                Some(hash),
+            );
+        };
+        tracing::warn!(run = %self.run_id, task = %task.name, attempt, "{reason}");
+        self.outputs[i] = None;
+        let allowed = match task.on_reject {
+            OnReject::Retry(n) | OnReject::Repair(n) => n,
+            OnReject::Abort => 0,
+        };
+        if tries.rejections < allowed {
+            self.slots[i] = Slot::Pending {
+                next_attempt: attempt + 1,
+                tries: Tries {
+                    rejections: tries.rejections + 1,
+                    ..tries
+                },
+                not_before: None,
+            };
+            return self.record_verdicts(
+                &verdicts,
+                i,
+                attempt,
+                TaskState::Pending,
+                Some(&reason),
+                VERIFIER,
+                None,
+            );
+        }
+        self.record_verdicts(
+            &verdicts,
+            i,
+            attempt,
+            TaskState::Failed,
+            Some(&reason),
+            SCHEDULER,
+            None,
+        )?;
+        if task.on_reject == OnReject::Abort {
+            let why = format!("run aborted, `{}` was rejected", task.name);
+            for other in 0..self.slots.len() {
+                self.cancel_task(other, VERIFIER, &why)?;
+            }
         }
         Ok(())
     }
@@ -904,6 +1189,10 @@ impl<'f> Exec<'f> {
             .iter()
             .map(|s| match s {
                 Slot::Finished(state) => *state,
+                Slot::Unchecked { .. }
+                | Slot::Running {
+                    checking: Some(_), ..
+                } => TaskState::Done,
                 _ => TaskState::Pending,
             })
             .collect()
@@ -960,6 +1249,29 @@ impl<'f> Exec<'f> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn record_verdicts(
+        &mut self,
+        verdicts: &[NewVerdict],
+        i: usize,
+        attempt: u32,
+        state: TaskState,
+        reason: Option<&str>,
+        actor: &str,
+        output: Option<&str>,
+    ) -> Result<(), Error> {
+        let transition = Transition {
+            run_id: &self.run_id,
+            task: Some(&self.flow.tasks[i].name),
+            attempt,
+            state: state.as_str(),
+            reason,
+            actor,
+            output,
+        };
+        self.store.record_verdicts(verdicts, &transition)
+    }
+
     fn record_task(
         &self,
         i: usize,
@@ -993,9 +1305,10 @@ fn resolve_secrets(task: &Task) -> Result<BTreeMap<String, Arc<Secret>>, String>
 }
 
 /// Retries used per task. A failed attempt that leads to a retry is a `pending`
-/// transition by the retry policy, and a reopened task starts with its full budget.
-fn failures_by_task(history: &[HistoryEntry]) -> HashMap<String, u32> {
-    let mut failures: HashMap<String, u32> = HashMap::new();
+/// transition by the retry policy, a rejected one by the reject policy, and a
+/// reopened task starts with its full budget.
+fn tries_by_task(history: &[HistoryEntry]) -> HashMap<String, Tries> {
+    let mut tries: HashMap<String, Tries> = HashMap::new();
     let mut last_state: HashMap<&str, &str> = HashMap::new();
     for entry in history {
         let Some(task) = entry.task.as_deref() else {
@@ -1005,17 +1318,19 @@ fn failures_by_task(history: &[HistoryEntry]) -> HashMap<String, u32> {
         if entry.state != TaskState::Pending.as_str() {
             continue;
         }
-        let count = failures.entry(task.to_string()).or_insert(0);
+        let count = tries.entry(task.to_string()).or_default();
         let reopened = [TaskState::Failed, TaskState::Cancelled, TaskState::Skipped]
             .iter()
             .any(|state| previous == Some(state.as_str()));
         if entry.actor == POLICY {
-            *count += 1;
+            count.failures += 1;
+        } else if entry.actor == VERIFIER {
+            count.rejections += 1;
         } else if reopened {
-            *count = 0;
+            *count = Tries::default();
         }
     }
-    failures
+    tries
 }
 
 /// Outputs above this many bytes of JSON get a note in the history and the log.
@@ -1062,12 +1377,17 @@ mod tests {
             entry("b", Running, SCHEDULER),
             entry("b", Pending, POLICY),
         ];
-        let failures = failures_by_task(&history);
-        assert_eq!(failures["a"], 1);
-        assert_eq!(failures["b"], 1);
+        let tries = tries_by_task(&history);
+        assert_eq!(tries["a"].failures, 1);
+        assert_eq!(tries["b"].failures, 1);
 
-        let mut reopened = history.to_vec();
-        reopened.push(entry("a", Pending, "cli"));
-        assert_eq!(failures_by_task(&reopened)["a"], 0);
+        let mut rejected = history.to_vec();
+        rejected.push(entry("a", Pending, VERIFIER));
+        let tries = tries_by_task(&rejected);
+        assert_eq!((tries["a"].failures, tries["a"].rejections), (1, 1));
+
+        rejected.push(entry("a", Failed, SCHEDULER));
+        rejected.push(entry("a", Pending, "cli"));
+        assert_eq!(tries_by_task(&rejected)["a"], Tries::default());
     }
 }
