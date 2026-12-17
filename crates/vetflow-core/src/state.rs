@@ -9,8 +9,12 @@ pub enum TaskState {
     /// Waiting for its dependencies, a free slot or a retry backoff.
     Pending,
     Running,
+    /// The body returned and its output is stored. With verifiers, they
+    /// still have to pass.
     Done,
-    /// Error, timeout or panic with no retries left.
+    /// Done, and every verifier passed.
+    Verified,
+    /// Error, timeout, panic or rejection with no attempts left.
     Failed,
     /// A task it needs did not finish successfully.
     Skipped,
@@ -25,6 +29,13 @@ pub enum RunState {
     Succeeded,
     Failed,
     Cancelled,
+}
+
+impl TaskState {
+    /// Whether the tasks after it can use its output.
+    pub fn succeeded(self) -> bool {
+        matches!(self, Self::Done | Self::Verified)
+    }
 }
 
 impl RunState {
@@ -67,6 +78,7 @@ named!(TaskState {
     Pending => "pending",
     Running => "running",
     Done => "done",
+    Verified => "verified",
     Failed => "failed",
     Skipped => "skipped",
     Cancelled => "cancelled",

@@ -154,6 +154,52 @@ an attempt, that attempt does not count as a failure, and the task keeps the
 retries it had left when the run is continued. [Crashes and resume](durability.md)
 explains how.
 
+## Checking an output before it counts
+
+A task can return without an error and still be wrong, as a summary written
+by a language model often is. A verifier looks at each output before the
+tasks after it can use it, and a policy decides what a rejection does.
+
+```rust
+Task::new("summary", |ctx| async move { write_summary(&ctx).await })
+    .after(["source"])
+    .verify("short enough", |check| async move {
+        let words = check.output.as_str().unwrap_or("").split_whitespace().count();
+        Ok(if words <= 200 {
+            Verdict::Pass
+        } else {
+            Verdict::Reject(format!("{words} words, the limit is 200"))
+        })
+    })
+    .on_reject(OnReject::Repair(2))
+```
+
+A verifier receives the output together with the inputs and params it was
+made from, so it can compare a summary with its source. Verifiers run in the
+order they are added and the first rejection stops the rest. Once they all
+pass, the task becomes `verified`. The task is `done` while they check it,
+and the tasks after it wait.
+
+A rejection is handled by the task's policy.
+
+- `OnReject::Retry(n)` runs the task again unchanged, up to `n` more times.
+- `OnReject::Repair(n)` runs it again with the reason for every earlier
+  rejection in `ctx.feedback`, up to `n` more times, so a model can correct
+  its own draft.
+- `OnReject::Abort` fails the whole run at once and cancels everything else.
+
+Without a policy the first rejection fails the task. Rejections and errors
+count against separate limits, so `retries` still covers errors. An error
+inside a verifier, such as a provider that does not answer, counts as an error
+of the attempt, and the body runs again on the retry.
+
+Every verdict is stored with the verifier's name, its feedback and how long it
+took. A crash while the verifiers run only repeats the verifiers, because the
+output is already stored. A cached task reuses an output only if the same
+verifiers passed it.
+
+Verifiers are not in the Python API yet.
+
 ## Writing tasks that retry well
 
 A retried task runs again from its first line, so it must be safe to repeat.

@@ -464,7 +464,7 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
         .pop()
         .ok_or_else(|| format!("run {run_id} has no task `{name}`"))?;
     let output = match history.iter().rev().find_map(|e| e.output.as_deref()) {
-        Some(hash) if row.state == "done" => Some(store.get_blob(hash)?),
+        Some(hash) if row.state == "done" || row.state == "verified" => Some(store.get_blob(hash)?),
         _ => None,
     };
     if json {

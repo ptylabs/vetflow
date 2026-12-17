@@ -204,8 +204,9 @@ detail.
 | --- | --- |
 | `pending` | Waiting for its dependencies, a free slot or the wait before a retry |
 | `running` | An attempt is executing |
-| `done` | Finished, and its output is stored |
-| `failed` | Its last attempt failed and it has no retries left |
+| `done` | Finished, and its output is stored. A task with verifiers is `done` while they check it |
+| `verified` | Done, and every verifier passed |
+| `failed` | Its last attempt failed or was rejected, and it has no attempts left |
 | `skipped` | A task it needs did not finish |
 | `cancelled` | Stopped by a user |
 

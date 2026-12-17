@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::logs::{LogEntry, LogLine};
+use crate::verify::{NewVerdict, Verdict, VerdictEntry};
 use crate::{Error, Overlap, RunState, TaskState, schema};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -446,7 +447,8 @@ impl Store {
              WHERE output IS NOT NULL AND run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM transitions WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM controls WHERE run_id IN (SELECT id FROM pruned_runs);
-             DELETE FROM logs WHERE run_id IN (SELECT id FROM pruned_runs);",
+             DELETE FROM logs WHERE run_id IN (SELECT id FROM pruned_runs);
+             DELETE FROM verdicts WHERE run_id IN (SELECT id FROM pruned_runs);",
         )?;
         let runs = tx.execute(
             "DELETE FROM runs WHERE id IN (SELECT id FROM pruned_runs)",
@@ -656,6 +658,65 @@ impl Store {
 
     pub(crate) fn record(&self, t: &Transition<'_>) -> Result<(), Error> {
         insert_transition(&self.conn, t)
+    }
+
+    /// Stores the verdicts of one attempt together with the transition they
+    /// lead to, so a crash never keeps one without the other.
+    pub(crate) fn record_verdicts(
+        &mut self,
+        verdicts: &[NewVerdict],
+        t: &Transition<'_>,
+    ) -> Result<(), Error> {
+        let task = t
+            .task
+            .ok_or_else(|| Error::Corrupt("verdicts without a task".into()))?;
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO verdicts (run_id, task, attempt, verifier, passed, feedback, took_ms, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            for v in verdicts {
+                let feedback = match &v.verdict {
+                    Verdict::Pass => None,
+                    Verdict::Reject(feedback) => Some(feedback.as_str()),
+                };
+                stmt.execute(params![
+                    t.run_id,
+                    task,
+                    t.attempt,
+                    v.verifier,
+                    v.verdict == Verdict::Pass,
+                    feedback,
+                    v.took_ms,
+                    now_ms()
+                ])?;
+            }
+        }
+        insert_transition(&tx, t)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Every verdict of a run, oldest first.
+    pub fn verdicts(&self, run_id: &str) -> Result<Vec<VerdictEntry>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, task, attempt, verifier, passed, feedback, took_ms, at FROM verdicts
+             WHERE run_id = ?1 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map([run_id], |r| {
+            Ok(VerdictEntry {
+                seq: r.get(0)?,
+                task: r.get(1)?,
+                attempt: r.get(2)?,
+                verifier: r.get(3)?,
+                passed: r.get(4)?,
+                feedback: r.get(5)?,
+                took_ms: r.get(6)?,
+                at: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Stores `value` once, under the BLAKE3 hash of its JSON, and returns the
