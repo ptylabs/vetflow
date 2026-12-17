@@ -501,13 +501,34 @@ class _Spec:
 
 
 def _json_text(value: Any, what: str) -> str:
-    """``value`` as JSON text, refusing NaN and infinity rather than storing null."""
+    """``value`` as JSON text, refusing what would come back as something else.
+
+    JSON has no NaN or infinity, and the store reads integers beyond 64 bits as
+    floats, so all of them fail here instead of changing on the way.
+    """
+    plain = to_jsonable_python(value)
+    if _has_huge_int(plain):
+        raise ValueError(f"cannot store {what} with an integer beyond 64 bits")
     try:
-        return json.dumps(to_jsonable_python(value), allow_nan=False)
+        return json.dumps(plain, allow_nan=False)
     except ValueError:
         raise ValueError(
             f"cannot store {what} with NaN or infinity, JSON has neither"
         ) from None
+
+
+def _has_huge_int(value: Any) -> bool:
+    """Whether plain JSON data holds an int no 64-bit integer type can carry."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, int) and not -(2**63) <= item < 2**64:
+            return True
+        if isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
 
 
 _loop: asyncio.AbstractEventLoop | None = None
