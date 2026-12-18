@@ -177,7 +177,8 @@ Task::new("summary", |ctx| async move { write_summary(&ctx).await })
 
 A verifier receives the output together with the inputs and params it was
 made from, so it can compare a summary with its source. Verifiers run in the
-order they are added and the first rejection stops the rest. Once they all
+order they are added and the first rejection stops the rest, and each one of
+a task needs its own name, since its verdicts are stored under it. Once they all
 pass, the task becomes `verified`. The task is `done` while they check it,
 and the tasks after it wait.
 
