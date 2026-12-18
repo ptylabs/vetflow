@@ -156,3 +156,49 @@ def test_changing_a_check_changes_the_cache_version() -> None:
     above = vf.Task(body, verify=[vf.check(lambda n: n > 0)])
     below = vf.Task(body, verify=[vf.check(lambda n: n < 0)])
     assert len({plain.version, above.version, below.version}) == 3
+
+
+@vf.task(verify=[vf.schema()], on_reject=vf.repair(1))
+def shaped(feedback: vf.Feedback) -> Summary:
+    # Forgets the field until a rejection says which one.
+    return Summary(text="fixed") if feedback else {"words": 2}  # type: ignore[return-value]
+
+
+def test_schema_turns_a_broken_return_hint_into_a_rejection(store: Path) -> None:
+    report = vf.run(vf.Flow("schema", [shaped]), store=store)
+    assert report.tasks == {"shaped": "verified"}
+    assert report.outputs["shaped"] == {"text": "fixed"}
+    assert verdicts(store, report.run_id) == [
+        ("shaped", 1, "schema", 0, "at text: Field required"),
+        ("shaped", 2, "schema", 1, None),
+    ]
+
+
+@vf.task(verify=[vf.schema(list[int])])
+def untyped() -> object:
+    return [1, "two", "three"]
+
+
+@vf.task(verify=[vf.schema()])
+def unhinted():  # type: ignore[no-untyped-def]
+    return 1
+
+
+def test_schema_with_its_own_type_lists_every_mismatch(store: Path) -> None:
+    report = vf.run(vf.Flow("own", [untyped, unhinted]), store=store)
+    assert report.tasks == {"untyped": "failed", "unhinted": "failed"}
+    reason = failure_reason(store, report.run_id, "untyped")
+    assert reason == (
+        "rejected by `schema`: at 1: Input should be a valid integer,"
+        " unable to parse string as an integer\n"
+        "at 2: Input should be a valid integer,"
+        " unable to parse string as an integer"
+    ), reason
+    assert "needs a type or a task with a return hint" in failure_reason(
+        store, report.run_id, "unhinted"
+    )
+
+
+def test_schema_has_to_come_first() -> None:
+    with pytest.raises(TypeError, match="has to come first"):
+        vf.task(verify=[vf.check(short), vf.schema()])(lambda: 1)

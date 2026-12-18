@@ -28,6 +28,7 @@ from vetflow._verify import (
     check,
     repair,
     retry,
+    schema,
 )
 
 __all__ = [
@@ -48,6 +49,7 @@ __all__ = [
     "resume",
     "retry",
     "run",
+    "schema",
     "secret",
     "serve",
     "task",
