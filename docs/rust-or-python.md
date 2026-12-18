@@ -19,7 +19,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Task logs | `ctx.log` | `vf.log` |
 | Programs as tasks, with the `process` runner | `Task::process` | Not yet |
 | Cooperative cancellation (`ctx.cancel`) | Yes | Not yet |
-| Verifiers and reject policies | Yes | Not yet |
+| Verifiers and reject policies | Yes | Yes, with `vf.check` |
 | Cache invalidated when the task code changes | By hand, with `.version()` | Yes, from a hash of the source |
 | Type checks | When an input is read, with `serde` | Inputs and outputs, from the type hints |
 

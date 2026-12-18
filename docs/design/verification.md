@@ -1,11 +1,13 @@
 # Verification
 
 > Partly built. Verifiers and the `retry`, `repair` and `abort` policies work
-> from Rust, as [Failures and retries](../failures.md) shows. The rest is
-> tracked in milestone 2 of the [roadmap](../architecture.md#roadmap).
+> from Rust and Python, and so does `vf.check`, as
+> [Failures and retries](../failures.md) shows. Schemas, judges, approvals
+> and `escalate` are still planned, tracked in milestone 2 of the
+> [roadmap](../architecture.md#roadmap).
 
-Today a task that returns without raising ends as `done`. Verification adds a
-second step, in which one or more verifiers look at the output before it
+Without verifiers, a task that returns without raising ends as `done`.
+Verification adds a second step, in which one or more verifiers look at the output before it
 counts, and a policy that decides what happens when they reject it. This is
 the feature that makes vetflow suited to steps whose output cannot be trusted
 blindly, such as a summary written by a language model.
@@ -20,7 +22,7 @@ blindly, such as a summary written by a language model.
         vf.judge("Does it cite only the source?"),  # LLM judge
         vf.approve(by="ops"),                       # human gate
     ],
-    on_fail=vf.repair(max_attempts=2),
+    on_reject=vf.repair(2),
 )
 def summarize(docs: list[Doc]) -> Summary: ...
 ```
