@@ -226,6 +226,20 @@ A verifier is stored under the name of its function, or `check` for a
 lambda, and `name=` gives it another one. Changing a check also changes the
 task's cache key, as changing the task does.
 
+`vf.schema()` checks the output against the task's return hint, or against
+the type it is given, as in `vf.schema(Summary)`. Without it, an output that
+breaks the return hint fails the task as an error. With it, that output is a
+rejection, and its feedback lists every mismatch, one per line, so
+`vf.repair` can send them back to a model that left a field out. It has to
+come first in `verify`, since the checks after it receive the output already
+typed.
+
+```python
+@vf.task(verify=[vf.schema()], on_reject=vf.repair(2))
+def extract(page: str, feedback: vf.Feedback) -> Invoice:
+    return ask_model(page, objections=feedback)
+```
+
 ## Writing tasks that retry well
 
 A retried task runs again from its first line, so it must be safe to repeat.
