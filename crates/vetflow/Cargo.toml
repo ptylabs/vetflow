@@ -12,8 +12,15 @@ keywords.workspace = true
 categories.workspace = true
 rust-version.workspace = true
 
+[package.metadata.docs.rs]
+features = ["schema"]
+
 [lints]
 workspace = true
+
+[features]
+# Task::schema, which checks outputs against a JSON Schema.
+schema = ["vetflow-core/schema"]
 
 [dependencies]
 vetflow-core.workspace = true
