@@ -20,17 +20,33 @@ from vetflow._flow import (
     serve,
     task,
 )
+from vetflow._verify import (
+    Feedback,
+    OnReject,
+    Verifier,
+    abort,
+    check,
+    repair,
+    retry,
+)
 
 __all__ = [
     "Failures",
+    "Feedback",
     "Flow",
+    "OnReject",
     "Report",
     "RunFailed",
     "Secret",
     "Task",
+    "Verifier",
     "__version__",
+    "abort",
+    "check",
     "log",
+    "repair",
     "resume",
+    "retry",
     "run",
     "secret",
     "serve",
