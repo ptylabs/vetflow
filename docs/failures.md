@@ -177,7 +177,8 @@ Task::new("summary", |ctx| async move { write_summary(&ctx).await })
 
 A verifier receives the output together with the inputs and params it was
 made from, so it can compare a summary with its source. Verifiers run in the
-order they are added and the first rejection stops the rest. Once they all
+order they are added and the first rejection stops the rest, and each one of
+a task needs its own name, since its verdicts are stored under it. Once they all
 pass, the task becomes `verified`. The task is `done` while they check it,
 and the tasks after it wait.
 
@@ -216,7 +217,45 @@ took. A crash while the verifiers run only repeats the verifiers, because the
 output is already stored. A cached task reuses an output only if the same
 verifiers passed it.
 
-Verifiers are not in the Python API yet.
+From Python, verifiers go in `verify` and the policy in `on_reject`, as
+`vf.retry(n)`, `vf.repair(n)` or `vf.abort()`. `vf.check` turns any function
+that returns `True` or `False` into a verifier, and the function receives the
+output as the task's return hint describes it. Under `vf.repair`, a parameter
+annotated with `vf.Feedback` receives the reason for every earlier rejection.
+
+```python
+import vetflow as vf
+
+
+def short_enough(summary: str) -> bool:
+    return len(summary.split()) <= 200
+
+
+@vf.task(
+    verify=[vf.check(short_enough, "more than 200 words")],
+    on_reject=vf.repair(2),
+)
+def summary(source: str, feedback: vf.Feedback) -> str:
+    return write_summary(source, objections=feedback)
+```
+
+A verifier is stored under the name of its function, or `check` for a
+lambda, and `name=` gives it another one. Changing a check also changes the
+task's cache key, as changing the task does.
+
+`vf.schema()` checks the output against the task's return hint, or against
+the type it is given, as in `vf.schema(Summary)`. Without it, an output that
+breaks the return hint fails the task as an error. With it, that output is a
+rejection, and its feedback lists every mismatch, one per line, so
+`vf.repair` can send them back to a model that left a field out. It has to
+come first in `verify`, since the checks after it receive the output already
+typed.
+
+```python
+@vf.task(verify=[vf.schema()], on_reject=vf.repair(2))
+def extract(page: str, feedback: vf.Feedback) -> Invoice:
+    return ask_model(page, objections=feedback)
+```
 
 ## Writing tasks that retry well
 
