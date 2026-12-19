@@ -3,7 +3,8 @@ unless ``VETFLOW_LIVE`` is set, and each provider is skipped without its key.
 The Anthropic model can be changed with ``VETFLOW_LIVE_ANTHROPIC_MODEL``, and
 the OpenAI one has to be named in ``VETFLOW_LIVE_OPENAI_MODEL``. With
 ``VETFLOW_LIVE_OPENAI_BASE_URL`` that model runs on any OpenAI-compatible
-server instead, such as a local Ollama, with no key.
+server instead, such as a local Ollama, with ``OPENAI_API_KEY`` only if it
+asks for one.
 """
 
 import os
@@ -28,8 +29,10 @@ def models() -> list[vf.JudgeModel]:
         found.append(vf.anthropic(name))
     openai_model = os.environ.get("VETFLOW_LIVE_OPENAI_MODEL")
     base_url = os.environ.get("VETFLOW_LIVE_OPENAI_BASE_URL")
-    if openai_model and (base_url or os.environ.get("OPENAI_API_KEY")):
-        found.append(vf.openai(openai_model, base_url=base_url))
+    has_key = bool(os.environ.get("OPENAI_API_KEY"))
+    if openai_model and (base_url or has_key):
+        key = vf.secret.env("OPENAI_API_KEY") if has_key else None
+        found.append(vf.openai(openai_model, base_url=base_url, api_key=key))
     return found
 
 
