@@ -119,6 +119,9 @@ fn chaos_child() {
     });
     match result {
         Ok(report) => assert_eq!(report.state, RunState::Succeeded),
+        // The kill can land after the run was closed but before the process
+        // exited, so the next resume finds it already done.
+        Err(Error::RunFinished(_, RunState::Succeeded)) => {}
         Err(Error::RunBusy(_)) => std::process::exit(BUSY_EXIT),
         Err(err) => panic!("{err}"),
     }
