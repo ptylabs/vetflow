@@ -1,0 +1,392 @@
+//! Random flows run on the real engine, checked against what `spec/Run.tla`
+//! promises. Each task fails its first attempts, may have a verifier that
+//! rejects the next ones, and depends on random earlier tasks. Without
+//! interruptions the result of every task is known in advance. With the run
+//! dropped at random moments and resumed, the history must still keep the
+//! invariants of the model. `PROPTEST_CASES` runs more cases.
+
+mod common;
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use common::TempStore;
+use proptest::prelude::*;
+use serde_json::json;
+use vetflow_core::{
+    Engine, Flow, HistoryEntry, OnReject, RunFilter, RunState, Store, Task, TaskError, TaskState,
+    Verdict,
+};
+
+/// How one task behaves. Attempt `n` of its body fails while `n <= fails`,
+/// and its verifier rejects the output while `n <= fails + rejects`. Either
+/// can be `ALWAYS`, so that an interrupted task does not pass just because its
+/// attempt numbers moved on.
+#[derive(Debug, Clone)]
+struct Plan {
+    fails: u32,
+    retries: u32,
+    verifier: Option<(u32, OnReject)>,
+    /// Earlier tasks it runs after.
+    deps: Vec<usize>,
+    /// How long the body takes, in milliseconds.
+    sleep: u64,
+}
+
+const ALWAYS: u32 = 1000;
+
+fn name(i: usize) -> String {
+    format!("t{i}")
+}
+
+fn policy() -> impl Strategy<Value = OnReject> {
+    prop_oneof![
+        (0..3u32).prop_map(OnReject::Retry),
+        (0..3u32).prop_map(OnReject::Repair),
+        Just(OnReject::Abort),
+    ]
+}
+
+fn times() -> impl Strategy<Value = u32> {
+    prop_oneof![3 => 0..3u32, 1 => Just(ALWAYS)]
+}
+
+fn plans() -> impl Strategy<Value = Vec<Plan>> {
+    let task = (
+        times(),
+        0..3u32,
+        proptest::option::of((times(), policy())),
+        any::<u8>(),
+        0..4u64,
+    );
+    proptest::collection::vec(task, 1..7).prop_map(|tasks| {
+        tasks
+            .into_iter()
+            .enumerate()
+            .map(|(i, (fails, retries, verifier, mask, sleep))| Plan {
+                fails,
+                retries,
+                verifier,
+                deps: (0..i).filter(|d| mask & (1 << d) != 0).collect(),
+                sleep,
+            })
+            .collect()
+    })
+}
+
+fn flow(plans: &[Plan], max_parallel: usize) -> Flow {
+    let mut flow = Flow::new("prop").max_parallel(max_parallel);
+    for (i, plan) in plans.iter().enumerate() {
+        let (fails, sleep) = (plan.fails, plan.sleep);
+        let mut task = Task::new(name(i), move |ctx| async move {
+            tokio::time::sleep(Duration::from_millis(sleep)).await;
+            if ctx.attempt <= fails {
+                return Err(TaskError::msg(format!("attempt {} fails", ctx.attempt)));
+            }
+            Ok(json!(ctx.attempt))
+        })
+        .after(plan.deps.iter().map(|&d| name(d)))
+        .retries(plan.retries)
+        .retry_delay(Duration::ZERO);
+        if let Some((rejects, on_reject)) = plan.verifier {
+            let last_rejected = fails + rejects;
+            task = task
+                .verify("enough", move |ctx| async move {
+                    let attempt = ctx.output.as_u64().unwrap_or(0);
+                    Ok(if attempt <= u64::from(last_rejected) {
+                        Verdict::Reject(format!("attempt {attempt} is rejected"))
+                    } else {
+                        Verdict::Pass
+                    })
+                })
+                .on_reject(on_reject);
+        }
+        flow = flow.task(task);
+    }
+    flow
+}
+
+/// What an uninterrupted run does with a task: its final state, how many
+/// attempts it starts, and whether its rejection aborts the run.
+struct Expected {
+    state: TaskState,
+    attempts: u32,
+    aborts: bool,
+}
+
+fn expected(plans: &[Plan]) -> Vec<Expected> {
+    let mut out: Vec<Expected> = Vec::new();
+    for plan in plans {
+        if plan.deps.iter().any(|&d| !out[d].state.succeeded()) {
+            out.push(Expected {
+                state: TaskState::Skipped,
+                attempts: 0,
+                aborts: false,
+            });
+            continue;
+        }
+        if plan.fails > plan.retries {
+            out.push(Expected {
+                state: TaskState::Failed,
+                attempts: plan.retries + 1,
+                aborts: false,
+            });
+            continue;
+        }
+        let Some((rejects, on_reject)) = plan.verifier else {
+            out.push(Expected {
+                state: TaskState::Done,
+                attempts: plan.fails + 1,
+                aborts: false,
+            });
+            continue;
+        };
+        let allowed = match on_reject {
+            OnReject::Retry(n) | OnReject::Repair(n) => n,
+            OnReject::Abort => 0,
+        };
+        out.push(if rejects > allowed {
+            Expected {
+                state: TaskState::Failed,
+                attempts: plan.fails + allowed + 1,
+                aborts: on_reject == OnReject::Abort,
+            }
+        } else {
+            Expected {
+                state: TaskState::Verified,
+                attempts: plan.fails + rejects + 1,
+                aborts: false,
+            }
+        });
+    }
+    out
+}
+
+fn run_state_of(states: &[TaskState]) -> RunState {
+    if states.contains(&TaskState::Failed) {
+        RunState::Failed
+    } else if states.contains(&TaskState::Cancelled) {
+        RunState::Cancelled
+    } else {
+        RunState::Succeeded
+    }
+}
+
+fn engine(store: &TempStore) -> Engine {
+    Engine::new(&store.0).poll_interval(Duration::from_millis(2))
+}
+
+/// Runs the flow, dropping the run after each of `stops` milliseconds and
+/// resuming it, then lets the last resume finish. Returns the run id.
+async fn run_with_stops(store: &TempStore, flow: &Flow, stops: &[u64]) -> String {
+    let engine = engine(store);
+    let mut run_id: Option<String> = None;
+    for &ms in stops {
+        let limit = Duration::from_millis(ms);
+        let result = match &run_id {
+            None => tokio::time::timeout(limit, engine.run(flow, json!({}))).await,
+            Some(id) => tokio::time::timeout(limit, engine.resume(flow, id)).await,
+        };
+        if run_id.is_none() {
+            let runs = Store::open(&store.0)
+                .unwrap()
+                .runs(1, RunFilter::default())
+                .unwrap();
+            run_id = Some(runs[0].id.clone());
+        }
+        if let Ok(report) = result {
+            report.unwrap();
+            return run_id.unwrap();
+        }
+    }
+    match run_id {
+        None => engine.run(flow, json!({})).await.unwrap().run_id,
+        Some(id) => {
+            engine.resume(flow, &id).await.unwrap();
+            id
+        }
+    }
+}
+
+/// Checks the history of a finished run against the invariants of
+/// `spec/Run.tla`, plus the order the dependencies impose. Returns the
+/// final state of every task.
+fn check_history(plans: &[Plan], history: &[HistoryEntry]) -> Vec<TaskState> {
+    let index: HashMap<String, usize> = (0..plans.len()).map(|i| (name(i), i)).collect();
+    let mut current: Vec<Option<TaskState>> = vec![None; plans.len()];
+    let mut last_attempt = vec![0u32; plans.len()];
+    let mut retries_used = vec![0u32; plans.len()];
+    let mut rejections_used = vec![0u32; plans.len()];
+    let mut closed = None;
+
+    for entry in history {
+        assert!(closed.is_none(), "{entry:?} came after the run closed");
+        let Some(task) = &entry.task else {
+            let state: RunState = entry.state.parse().unwrap();
+            if state.is_terminal() {
+                closed = Some(state);
+            }
+            continue;
+        };
+        let i = index[task];
+        let plan = &plans[i];
+        let state: TaskState = entry.state.parse().unwrap();
+        let previous = current[i];
+
+        // Only these transitions exist when nobody sends a control request.
+        let allowed = match previous {
+            None => state == TaskState::Pending,
+            Some(TaskState::Pending) => matches!(
+                state,
+                TaskState::Running | TaskState::Skipped | TaskState::Cancelled
+            ),
+            Some(TaskState::Running) => matches!(
+                state,
+                TaskState::Done | TaskState::Pending | TaskState::Failed | TaskState::Cancelled
+            ),
+            // `done` is final unless a verifier still has to decide.
+            Some(TaskState::Done) if plan.verifier.is_some() => matches!(
+                state,
+                TaskState::Verified | TaskState::Pending | TaskState::Failed | TaskState::Cancelled
+            ),
+            Some(_) => false,
+        };
+        assert!(
+            allowed,
+            "{task} went from {previous:?} to {state}: {entry:?}"
+        );
+
+        // Each attempt starts with `running` and takes the next number, and
+        // every other entry belongs to the attempt that ran last.
+        if state == TaskState::Running {
+            assert_eq!(entry.attempt, last_attempt[i] + 1, "{entry:?}");
+            last_attempt[i] = entry.attempt;
+            for &d in &plan.deps {
+                let wanted = if plans[d].verifier.is_some() {
+                    TaskState::Verified
+                } else {
+                    TaskState::Done
+                };
+                assert_eq!(current[d], Some(wanted), "{task} started before t{d}");
+            }
+        } else {
+            assert_eq!(entry.attempt, last_attempt[i], "{entry:?}");
+        }
+
+        if state == TaskState::Pending && entry.actor == "policy" {
+            retries_used[i] += 1;
+            assert!(retries_used[i] <= plan.retries, "{task} retried too often");
+        }
+        if state == TaskState::Pending && entry.actor == "verifier" {
+            rejections_used[i] += 1;
+            let allowed = match plan.verifier {
+                Some((_, OnReject::Retry(n) | OnReject::Repair(n))) => n,
+                _ => 0,
+            };
+            assert!(rejections_used[i] <= allowed, "{task} ran again too often");
+        }
+        current[i] = Some(state);
+    }
+
+    let finals: Vec<TaskState> = current
+        .iter()
+        .enumerate()
+        .map(|(i, state)| state.unwrap_or_else(|| panic!("t{i} has no history")))
+        .collect();
+    for (i, state) in finals.iter().enumerate() {
+        let finished = match state {
+            TaskState::Done => plans[i].verifier.is_none(),
+            TaskState::Pending | TaskState::Running => false,
+            _ => true,
+        };
+        assert!(finished, "the run closed with t{i} {state}");
+    }
+    assert_eq!(closed, Some(run_state_of(&finals)));
+    finals
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    /// Without interruptions every task ends as worked out in advance and
+    /// starts exactly as many attempts as it needs.
+    #[test]
+    fn an_uninterrupted_run_ends_as_predicted(plans in plans(), max_parallel in 1..4usize) {
+        let store = TempStore::new();
+        let flow = flow(&plans, max_parallel);
+        let run_id = runtime().block_on(run_with_stops(&store, &flow, &[]));
+        let history = Store::open(&store.0).unwrap().history(&run_id).unwrap();
+        let finals = check_history(&plans, &history);
+
+        let expected = expected(&plans);
+        // An abort cancels whatever else is still open at that moment, which
+        // depends on timing, so only the run state is known.
+        if expected.iter().any(|e| e.aborts) {
+            prop_assert!(finals.contains(&TaskState::Failed));
+            return Ok(());
+        }
+        for (i, want) in expected.iter().enumerate() {
+            let task = name(i);
+            let attempts = history
+                .iter()
+                .filter(|e| e.task.as_deref() == Some(task.as_str()) && e.state == "running")
+                .count();
+            prop_assert_eq!(finals[i], want.state, "state of {}", task);
+            prop_assert_eq!(attempts, want.attempts as usize, "attempts of {}", task);
+        }
+    }
+
+    /// A run dropped at random moments and resumed each time still keeps
+    /// every invariant, and the last resume closes it.
+    #[test]
+    fn an_interrupted_run_keeps_the_invariants(
+        plans in plans(),
+        max_parallel in 1..4usize,
+        stops in proptest::collection::vec(0..25u64, 1..5),
+    ) {
+        let store = TempStore::new();
+        let flow = flow(&plans, max_parallel);
+        let run_id = runtime().block_on(run_with_stops(&store, &flow, &stops));
+        let history = Store::open(&store.0).unwrap().history(&run_id).unwrap();
+        check_history(&plans, &history);
+    }
+}
+
+/// The checks above must reject a history that breaks the model, or they
+/// prove nothing.
+#[test]
+fn the_history_check_catches_a_finished_task_that_runs_again() {
+    let plans = vec![Plan {
+        fails: 0,
+        retries: 0,
+        verifier: None,
+        deps: vec![],
+        sleep: 0,
+    }];
+    let entry = |seq, state: &str, attempt| HistoryEntry {
+        seq,
+        task: Some(name(0)),
+        attempt,
+        state: state.into(),
+        reason: None,
+        actor: "scheduler".into(),
+        output: None,
+        at: 0,
+    };
+    let history = vec![
+        entry(1, "pending", 0),
+        entry(2, "running", 1),
+        entry(3, "done", 1),
+        entry(4, "running", 2),
+        entry(5, "done", 2),
+    ];
+    let caught = std::panic::catch_unwind(|| check_history(&plans, &history));
+    assert!(caught.is_err());
+}
