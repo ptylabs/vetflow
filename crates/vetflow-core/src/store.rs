@@ -656,8 +656,31 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub(crate) fn record(&self, t: &Transition<'_>) -> Result<(), Error> {
-        insert_transition(&self.conn, t)
+    /// Adds a transition while `owner` still holds the run, and fails with
+    /// [`Error::LeaseLost`] otherwise. Checking in the same statement keeps a
+    /// process that stalled past its lease from writing over the one that
+    /// took the run, which could otherwise reopen a finished task.
+    pub(crate) fn record(&self, t: &Transition<'_>, owner: &str) -> Result<(), Error> {
+        let added = self.conn.execute(
+            "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, output, at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+             WHERE EXISTS (SELECT 1 FROM active_runs WHERE run_id = ?1 AND owner = ?9)",
+            params![
+                t.run_id,
+                t.task,
+                t.attempt,
+                t.state,
+                t.reason,
+                t.actor,
+                t.output,
+                now_ms(),
+                owner
+            ],
+        )?;
+        if added == 0 {
+            return Err(Error::LeaseLost(t.run_id.into()));
+        }
+        Ok(())
     }
 
     /// Stores the verdicts of one attempt together with the transition they
@@ -666,11 +689,15 @@ impl Store {
         &mut self,
         verdicts: &[NewVerdict],
         t: &Transition<'_>,
+        owner: &str,
     ) -> Result<(), Error> {
         let task = t
             .task
             .ok_or_else(|| Error::Corrupt("verdicts without a task".into()))?;
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        ensure_owner(&tx, t.run_id, owner)?;
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO verdicts (run_id, task, attempt, verifier, passed, feedback, took_ms, at)
@@ -833,12 +860,19 @@ impl Store {
     /// Takes the pending requests of a run in order and marks them applied.
     /// Limit: a crash before their effect is recorded drops them, a window of one
     /// scheduling step.
-    pub(crate) fn take_controls(&mut self, run_id: &str) -> Result<Vec<ControlRequest>, Error> {
+    /// The control requests not applied yet, marked as applied. Only `owner`
+    /// takes them, so a process that lost the run leaves them to the new one.
+    pub(crate) fn take_controls(
+        &mut self,
+        run_id: &str,
+        owner: &str,
+    ) -> Result<Vec<ControlRequest>, Error> {
         // Immediate: take the write lock first, so no request can slip in
         // between the read and the update.
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        ensure_owner(&tx, run_id, owner)?;
         let requests = {
             let mut stmt = tx.prepare(
                 "SELECT action, task, actor FROM controls
@@ -941,6 +975,21 @@ fn run_state(conn: &Connection, run_id: &str) -> Result<Option<RunState>, Error>
         )
         .optional()?;
     state.map(|s| parse(&s)).transpose()
+}
+
+/// Fails with [`Error::LeaseLost`] unless `owner` holds the run. Meant for a
+/// transaction that already took the write lock.
+fn ensure_owner(conn: &Connection, run_id: &str, owner: &str) -> Result<(), Error> {
+    let holds: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM active_runs WHERE run_id = ?1 AND owner = ?2)",
+        [run_id, owner],
+        |r| r.get(0),
+    )?;
+    if holds {
+        Ok(())
+    } else {
+        Err(Error::LeaseLost(run_id.into()))
+    }
 }
 
 fn insert_transition(conn: &Connection, t: &Transition<'_>) -> Result<(), Error> {
@@ -1187,6 +1236,49 @@ mod tests {
         assert!(store.claim_run(&run, "b", TTL).unwrap());
         assert!(!store.renew_run(&run, "a", TTL).unwrap());
         assert!(store.renew_run(&run, "b", TTL).unwrap());
+    }
+
+    #[test]
+    fn a_process_that_lost_the_run_can_no_longer_write_to_it() {
+        let (mut store, run) = store_with_run();
+        let started = Transition {
+            run_id: &run,
+            task: Some("t"),
+            attempt: 1,
+            state: "running",
+            reason: None,
+            actor: "scheduler",
+            output: None,
+        };
+        let rejected = NewVerdict {
+            verifier: "v".into(),
+            verdict: Verdict::Reject("no".into()),
+            took_ms: 1,
+        };
+        assert!(store.claim_run(&run, "a", Duration::ZERO).unwrap());
+        store.record(&started, "a").unwrap();
+        store
+            .request(&run, crate::Control::Cancel, None, "ops")
+            .unwrap();
+        // The lease of `a` ran out while it stalled, and `b` took the run.
+        assert!(store.claim_run(&run, "b", TTL).unwrap());
+
+        let lost = |result: Result<(), Error>| matches!(result, Err(Error::LeaseLost(_)));
+        assert!(lost(store.record(&started, "a")));
+        assert!(lost(store.record_verdicts(&[rejected], &started, "a")));
+        assert!(matches!(
+            store.take_controls(&run, "a"),
+            Err(Error::LeaseLost(_))
+        ));
+        assert_eq!(store.history(&run).unwrap().len(), 2, "created and started");
+        assert!(store.verdicts(&run).unwrap().is_empty());
+
+        store.record(&started, "b").unwrap();
+        assert_eq!(
+            store.take_controls(&run, "b").unwrap().len(),
+            1,
+            "the cancel waited for the new owner"
+        );
     }
 
     #[test]
