@@ -23,7 +23,7 @@ import pydantic
 from pydantic_core import to_jsonable_python
 
 from vetflow import _core
-from vetflow._verify import Feedback, OnReject, Verifier
+from vetflow._verify import Feedback, OnReject, Verifier, _Check, _code_hash
 from vetflow.secret import SecretRef
 
 RunIf = Literal["all_succeeded", "all_done", "any_failed"]
@@ -213,6 +213,10 @@ class Report:
 
 
 # Task states in the order a report counts them.
+# What a Python verifier gives the engine: the feedback of a rejection or None,
+# and the input tokens, output tokens and cost of its model calls, if any.
+_Verdict = tuple[str | None, tuple[int, int, float | None] | None]
+
 _TASK_STATES = [
     "done",
     "verified",
@@ -475,6 +479,13 @@ class _Spec:
         self.after = self.from_tasks + [
             d for d in task.depends_on if d not in self.from_tasks
         ]
+        for verifier in task.verifiers:
+            for seen in verifier.sees:
+                if seen not in self.after:
+                    raise TypeError(
+                        f"{task.name}: verifier `{verifier.name}` sees `{seen}`,"
+                        " which the task does not run after"
+                    )
         self.inputs = {
             p: _adapter(hints.get(p))
             for p in task.parameters
@@ -552,29 +563,34 @@ class _Spec:
 
     # Called from an engine thread, like ``call``.
     def verify(  # pragma: no cover
-        self, index: int, output: str
-    ) -> concurrent.futures.Future[str | None]:
-        """Starts verifier ``index`` on the output, as JSON text, on a daemon
-        thread and returns its future: the feedback of a rejection, or None.
-        Called by the engine.
+        self, index: int, output: str, inputs: str
+    ) -> concurrent.futures.Future[_Verdict]:
+        """Starts verifier ``index`` on the output and inputs, as JSON text, on
+        a daemon thread and returns its future: the feedback of a rejection or
+        None, and what its model calls used. Called by the engine.
         """
-        future: concurrent.futures.Future[str | None] = concurrent.futures.Future()
+        future: concurrent.futures.Future[_Verdict] = concurrent.futures.Future()
         threading.Thread(
             target=self._run_verifier,
-            args=(future, index, output),
+            args=(future, index, output, inputs),
             name=f"vetflow {self.name} verifier",
             daemon=True,
         ).start()
         return future
 
     def _run_verifier(
-        self, future: concurrent.futures.Future[str | None], index: int, output: str
+        self,
+        future: concurrent.futures.Future[_Verdict],
+        index: int,
+        output: str,
+        inputs: str,
     ) -> None:
         if not future.set_running_or_notify_cancel():
             return
         try:
-            value = json.loads(output)
-            future.set_result(self.task.verifiers[index].fn(value, self.output))
+            check = _Check(json.loads(output), self.output, json.loads(inputs))
+            feedback = self.task.verifiers[index].fn(check)
+            future.set_result((feedback, check.usage))
         except BaseException as err:
             future.set_exception(err)
 
@@ -681,21 +697,9 @@ def _first_error(err: pydantic.ValidationError) -> str:
 
 
 def _version(fn: Callable[..., Any], verifiers: list[Verifier]) -> str:
-    """The task's cache version, from its source and that of its verifiers, so
+    """The task's cache version, from its source and its verifiers, so
     changing a check also gives the output a fresh run."""
     if not verifiers:
         return _code_hash(fn)
-    parts = [_code_hash(fn)] + [f"{v.name}:{_code_hash(v.code)}" for v in verifiers]
+    parts = [_code_hash(fn)] + [f"{v.name}:{v.key}" for v in verifiers]
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
-
-
-def _code_hash(fn: Callable[..., Any]) -> str:
-    """Hash of the function's source, so editing a task invalidates its cache.
-
-    Limit: the helpers it calls are not hashed. Pass ``version`` when one changes.
-    """
-    try:
-        code = inspect.getsource(fn).encode()
-    except (OSError, TypeError):
-        code = fn.__code__.co_code
-    return hashlib.sha256(code).hexdigest()[:16]

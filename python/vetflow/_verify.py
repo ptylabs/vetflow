@@ -5,7 +5,9 @@ every verdict.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import hashlib
+import inspect
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -21,9 +23,39 @@ class Feedback(list[str]):
     __module__ = "vetflow"
 
 
+class _Check:
+    """What one verifier call receives, and what its model calls used."""
+
+    def __init__(
+        self,
+        output: Any,
+        hint: pydantic.TypeAdapter[Any] | None,
+        inputs: dict[str, Any],
+    ) -> None:
+        # The output as plain JSON data.
+        self.output = output
+        # The adapter of the task's return hint, if it has one.
+        self.hint = hint
+        # The outputs of the tasks it ran after, by task name.
+        self.inputs = inputs
+        self.usage: tuple[int, int, float | None] | None = None
+
+    def record_usage(
+        self, input_tokens: int, output_tokens: int, cost: float | None
+    ) -> None:
+        """Adds what a model call used to the verdict."""
+        if self.usage is None:
+            self.usage = (input_tokens, output_tokens, cost)
+            return
+        before_in, before_out, before_cost = self.usage
+        if before_cost is not None or cost is not None:
+            cost = (before_cost or 0.0) + (cost or 0.0)
+        self.usage = (before_in + input_tokens, before_out + output_tokens, cost)
+
+
 class Verifier:
     """Looks at a task's output and says whether it counts. Made with
-    ``vf.check`` or ``vf.schema``.
+    ``vf.check``, ``vf.schema`` or ``vf.judge``.
     """
 
     __module__ = "vetflow"
@@ -31,22 +63,37 @@ class Verifier:
     def __init__(
         self,
         name: str,
-        fn: Callable[[Any, pydantic.TypeAdapter[Any] | None], str | None],
-        code: Callable[..., Any],
+        fn: Callable[[_Check], str | None],
+        key: str,
         *,
         schema: bool = False,
+        sees: Iterable[str] = (),
     ) -> None:
         self.name = name
+        # Returns the feedback of a rejection, or None when the output passes.
+        self.fn = fn
+        # Goes into the task's cache key, so changing the verifier gives the
+        # output a fresh run.
+        self.key = key
         # Whether it checks the output against a type, as ``vf.schema`` does.
         self.schema = schema
-        # Takes the output as plain JSON data and the adapter of the task's
-        # return hint, if any, and returns the feedback of a rejection or None.
-        self.fn = fn
-        # The user's function, whose source goes into the task's cache key.
-        self.code = code
+        # The tasks whose outputs it reads, which the task has to run after.
+        self.sees = list(sees)
 
     def __repr__(self) -> str:
         return f"<vetflow verifier {self.name}>"
+
+
+def _code_hash(fn: Callable[..., Any]) -> str:
+    """Hash of the function's source, so editing it invalidates the cache.
+
+    Limit: the helpers it calls are not hashed. Pass ``version`` when one changes.
+    """
+    try:
+        code = inspect.getsource(fn).encode()
+    except (OSError, TypeError):
+        code = fn.__code__.co_code
+    return hashlib.sha256(code).hexdigest()[:16]
 
 
 def check(
@@ -63,15 +110,18 @@ def check(
         name = "check" if fn.__name__ == "<lambda>" else fn.__name__
     feedback = message or f"check `{name}` failed"
 
-    def verdict(output: Any, hint: pydantic.TypeAdapter[Any] | None) -> str | None:
-        passed = fn(hint.validate_python(output) if hint else output)
+    def verdict(check: _Check) -> str | None:
+        output = check.output
+        if check.hint:
+            output = check.hint.validate_python(output)
+        passed = fn(output)
         if not isinstance(passed, bool):
             raise TypeError(
                 f"check `{name}` returned {type(passed).__name__}, not True or False"
             )
         return None if passed else feedback
 
-    return Verifier(name, verdict, fn)
+    return Verifier(name, verdict, _code_hash(fn))
 
 
 def schema(hint: Any = None) -> Verifier:
@@ -85,19 +135,18 @@ def schema(hint: Any = None) -> Verifier:
     """
     own = None if hint is None else pydantic.TypeAdapter(hint)
 
-    def verdict(
-        output: Any, return_hint: pydantic.TypeAdapter[Any] | None
-    ) -> str | None:
-        adapter = own or return_hint
+    def verdict(check: _Check) -> str | None:
+        adapter = own or check.hint
         if adapter is None:
             raise TypeError("vf.schema() needs a type or a task with a return hint")
         try:
-            adapter.validate_python(output)
+            adapter.validate_python(check.output)
         except pydantic.ValidationError as err:
             return _mismatches(err)
         return None
 
-    return Verifier("schema", verdict, verdict, schema=True)
+    key = "" if hint is None else repr(hint)
+    return Verifier("schema", verdict, key, schema=True)
 
 
 def _mismatches(err: pydantic.ValidationError) -> str:

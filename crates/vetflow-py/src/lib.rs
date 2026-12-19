@@ -14,7 +14,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
     CancellationToken, Daemon, Engine, Error, Flow, Logger, OnReject, Overlap, RunIf, RunReport,
-    Schedule, SecretRef, Task, TaskCtx, TaskError, Verdict, VerifyCtx,
+    Schedule, SecretRef, Task, TaskCtx, TaskError, Usage, Verdict, VerifyCtx,
 };
 
 /// A flow as declared in Python, read from the attributes of `vetflow.Flow`.
@@ -368,6 +368,10 @@ async fn call_python(
     Ok(serde_json::from_str(&output)?)
 }
 
+/// What a Python verifier gives back: the feedback of a rejection or `None`,
+/// and the input tokens, output tokens and cost of its model calls, if any.
+type PyVerdict = (Option<String>, Option<(u32, u32, Option<f64>)>);
+
 /// Runs the Python verifier at `index` on the output, on a thread of its own
 /// like a body. An exception in it fails the attempt.
 async fn verify_python(
@@ -376,10 +380,18 @@ async fn verify_python(
     check: VerifyCtx,
 ) -> Result<Verdict, TaskError> {
     let output = check.output.to_string();
-    let start = |py: Python<'_>| verify.call1(py, (index, output));
-    let feedback: Option<String> = wait_for(start, |result| result.extract())
+    let inputs = serde_json::to_string(&*check.inputs)?;
+    let start = |py: Python<'_>| verify.call1(py, (index, output, inputs));
+    let (feedback, usage): PyVerdict = wait_for(start, |result| result.extract())
         .await
         .map_err(TaskError::msg)?;
+    if let Some((input_tokens, output_tokens, cost)) = usage {
+        check.record_usage(Usage {
+            input_tokens,
+            output_tokens,
+            cost,
+        });
+    }
     Ok(match feedback {
         None => Verdict::Pass,
         Some(feedback) => Verdict::Reject(feedback),
@@ -454,6 +466,18 @@ fn cli(py: Python<'_>, args: Vec<String>) -> u8 {
     py.detach(|| vetflow_cli::main_with_args(args))
 }
 
+/// Reads a secret, for code that runs outside a task body, such as a judge
+/// that needs the key of its model provider.
+#[pyfunction]
+fn read_secret(source: SecretSpec) -> PyResult<PySecret> {
+    let secret = secret_ref(source)?
+        .resolve()
+        .map_err(PyRuntimeError::new_err)?;
+    Ok(PySecret {
+        value: SecretString::from(secret.expose()),
+    })
+}
+
 fn to_py_err(err: Error) -> PyErr {
     match err {
         Error::InvalidFlow(_) | Error::InvalidSchedule(_) | Error::TooDeep(_) => {
@@ -470,6 +494,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(serve, m)?)?;
     m.add_function(wrap_pyfunction!(cli, m)?)?;
     m.add_function(wrap_pyfunction!(to_mermaid, m)?)?;
+    m.add_function(wrap_pyfunction!(read_secret, m)?)?;
     m.add_class::<PySecret>()?;
     m.add_class::<TaskLog>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
