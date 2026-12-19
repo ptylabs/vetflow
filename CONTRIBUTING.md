@@ -131,6 +131,13 @@ run, should change the model in the same pull request. Each model also has a
 `Broken` configuration that turns one safeguard off and must fail, so the
 model keeps proving it can catch the bug that safeguard prevents.
 
+`crates/vetflow-core/tests/properties.rs` checks the same invariants on the
+real engine. It runs random flows, drops them at random moments and resumes
+them, then reads the history back. A failing case prints the flow it found,
+and proptest writes its seed to a `.proptest-regressions` file next to the
+test. Commit that file with the fix so the case keeps running. Set
+`PROPTEST_CASES` to try more flows than the default.
+
 Pull requests merge only when the `gate` check is green and the branch is up
 to date with `main`. The `gate` job passes only when every other CI job
 passed, so no check can be skipped or left optional.
