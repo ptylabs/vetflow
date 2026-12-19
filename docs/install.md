@@ -34,6 +34,14 @@ cargo add vetflow serde_json
 cargo add tokio --features macros,rt-multi-thread,time
 ```
 
+The `schema` feature adds `Task::schema`, which checks outputs against a JSON
+Schema. It is off by default because the validator brings about forty crates
+of its own.
+
+```sh
+cargo add vetflow --features schema
+```
+
 The command line tool comes in its own crate.
 
 ```sh

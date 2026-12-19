@@ -177,7 +177,8 @@ Task::new("summary", |ctx| async move { write_summary(&ctx).await })
 
 A verifier receives the output together with the inputs and params it was
 made from, so it can compare a summary with its source. Verifiers run in the
-order they are added and the first rejection stops the rest. Once they all
+order they are added and the first rejection stops the rest, and each one of
+a task needs its own name, since its verdicts are stored under it. Once they all
 pass, the task becomes `verified`. The task is `done` while they check it,
 and the tasks after it wait.
 
@@ -189,6 +190,23 @@ A rejection is handled by the task's policy.
   its own draft.
 - `OnReject::Abort` fails the whole run at once and cancels everything else.
 
+With the `schema` feature, `.schema(&schema)` adds a verifier named `schema`
+that checks each output against a JSON Schema, written with `json!` or made
+by a crate such as `schemars`. Its feedback lists every mismatch, one per
+line, so `OnReject::Repair` can send them back to a model that left a field
+out. A schema that is not valid fails when the task is declared.
+
+```rust
+let schema = json!({
+    "type": "object",
+    "properties": {"title": {"type": "string"}},
+    "required": ["title"],
+});
+Task::new("summary", |ctx| async move { write_summary(&ctx).await })
+    .schema(&schema)?
+    .on_reject(OnReject::Repair(2))
+```
+
 Without a policy the first rejection fails the task. Rejections and errors
 count against separate limits, so `retries` still covers errors. An error
 inside a verifier, such as a provider that does not answer, counts as an error
@@ -199,7 +217,45 @@ took. A crash while the verifiers run only repeats the verifiers, because the
 output is already stored. A cached task reuses an output only if the same
 verifiers passed it.
 
-Verifiers are not in the Python API yet.
+From Python, verifiers go in `verify` and the policy in `on_reject`, as
+`vf.retry(n)`, `vf.repair(n)` or `vf.abort()`. `vf.check` turns any function
+that returns `True` or `False` into a verifier, and the function receives the
+output as the task's return hint describes it. Under `vf.repair`, a parameter
+annotated with `vf.Feedback` receives the reason for every earlier rejection.
+
+```python
+import vetflow as vf
+
+
+def short_enough(summary: str) -> bool:
+    return len(summary.split()) <= 200
+
+
+@vf.task(
+    verify=[vf.check(short_enough, "more than 200 words")],
+    on_reject=vf.repair(2),
+)
+def summary(source: str, feedback: vf.Feedback) -> str:
+    return write_summary(source, objections=feedback)
+```
+
+A verifier is stored under the name of its function, or `check` for a
+lambda, and `name=` gives it another one. Changing a check also changes the
+task's cache key, as changing the task does.
+
+`vf.schema()` checks the output against the task's return hint, or against
+the type it is given, as in `vf.schema(Summary)`. Without it, an output that
+breaks the return hint fails the task as an error. With it, that output is a
+rejection, and its feedback lists every mismatch, one per line, so
+`vf.repair` can send them back to a model that left a field out. It has to
+come first in `verify`, since the checks after it receive the output already
+typed.
+
+```python
+@vf.task(verify=[vf.schema()], on_reject=vf.repair(2))
+def extract(page: str, feedback: vf.Feedback) -> Invoice:
+    return ask_model(page, objections=feedback)
+```
 
 ## Writing tasks that retry well
 

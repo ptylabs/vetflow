@@ -13,8 +13,8 @@ use pyo3::types::{PyCFunction, PyDict, PyTuple};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Error, Flow, Logger, Overlap, RunIf, RunReport, Schedule,
-    SecretRef, Task, TaskCtx, TaskError,
+    CancellationToken, Daemon, Engine, Error, Flow, Logger, OnReject, Overlap, RunIf, RunReport,
+    Schedule, SecretRef, Task, TaskCtx, TaskError, Verdict, VerifyCtx,
 };
 
 /// A flow as declared in Python, read from the attributes of `vetflow.Flow`.
@@ -31,6 +31,8 @@ struct FlowSpec {
 
 /// A task as declared in Python. `call` takes inputs and parameters as JSON
 /// text plus a dict of `Secret` objects, and returns the output as JSON text.
+/// `verify` takes the index of a verifier and the output as JSON text, and
+/// returns the feedback of a rejection or `None`.
 #[derive(FromPyObject)]
 struct TaskSpec {
     name: String,
@@ -42,7 +44,10 @@ struct TaskSpec {
     version: String,
     secrets: Vec<(String, SecretSpec)>,
     run_if: String,
+    verifiers: Vec<String>,
+    on_reject: (String, u32),
     call: Py<PyAny>,
+    verify: Py<PyAny>,
 }
 
 /// Where a secret comes from, read from `vetflow.secret.SecretRef`.
@@ -295,7 +300,25 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
     for (name, secret) in spec.secrets {
         task = task.secret(name, secret_ref(secret)?);
     }
-    Ok(task)
+    let verify = Arc::new(spec.verify);
+    for (index, name) in spec.verifiers.into_iter().enumerate() {
+        let verify = Arc::clone(&verify);
+        task = task.verify(name, move |check| {
+            verify_python(Arc::clone(&verify), index, check)
+        });
+    }
+    let (policy, times) = spec.on_reject;
+    let on_reject = match policy.as_str() {
+        "retry" => OnReject::Retry(times),
+        "repair" => OnReject::Repair(times),
+        "abort" => OnReject::Abort,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown on_reject {other:?}"
+            )));
+        }
+    };
+    Ok(task.on_reject(on_reject))
 }
 
 fn secret_ref(spec: SecretSpec) -> PyResult<SecretRef> {
@@ -326,6 +349,7 @@ async fn call_python(
     let inputs = serde_json::to_string(&ctx.inputs)?;
     let params = ctx.params.to_string();
     let failures = serde_json::to_string(&ctx.failures)?;
+    let feedback = serde_json::to_string(&ctx.feedback)?;
     let mut secrets = Vec::with_capacity(secret_names.len());
     for name in secret_names.iter() {
         let value = SecretString::from(ctx.secret(name)?.expose());
@@ -334,16 +358,33 @@ async fn call_python(
     let log = TaskLog {
         logger: ctx.logger(),
     };
-    let arguments = (inputs, params, secrets, failures, log);
-    let output = call_future(&call, arguments)
+    let start = |py: Python<'_>| {
+        let secrets = secrets_dict(py, secrets)?;
+        call.call1(py, (inputs, params, secrets, failures, feedback, log))
+    };
+    let output: String = wait_for(start, |result| result.extract())
         .await
         .map_err(TaskError::msg)?;
     Ok(serde_json::from_str(&output)?)
 }
 
-/// What a Python task body receives: inputs, run parameters and failed
-/// dependencies as JSON text, its secrets, and the attempt's log.
-type Arguments = (String, String, Vec<(String, PySecret)>, String, TaskLog);
+/// Runs the Python verifier at `index` on the output, on a thread of its own
+/// like a body. An exception in it fails the attempt.
+async fn verify_python(
+    verify: Arc<Py<PyAny>>,
+    index: usize,
+    check: VerifyCtx,
+) -> Result<Verdict, TaskError> {
+    let output = check.output.to_string();
+    let start = |py: Python<'_>| verify.call1(py, (index, output));
+    let feedback: Option<String> = wait_for(start, |result| result.extract())
+        .await
+        .map_err(TaskError::msg)?;
+    Ok(match feedback {
+        None => Verdict::Pass,
+        Some(feedback) => Verdict::Reject(feedback),
+    })
+}
 
 fn secrets_dict(py: Python<'_>, secrets: Vec<(String, PySecret)>) -> PyResult<Bound<'_, PyDict>> {
     let given = PyDict::new(py);
@@ -353,15 +394,17 @@ fn secrets_dict(py: Python<'_>, secrets: Vec<(String, PySecret)>) -> PyResult<Bo
     Ok(given)
 }
 
-/// Starts a body with `call` and waits for the future it returns without
-/// holding a thread. Dropping this cancels the future, which stops an
-/// `async def` body and leaves a plain one to end on its own.
-async fn call_future(call: &Py<PyAny>, arguments: Arguments) -> Result<String, String> {
+/// Gets a `concurrent.futures.Future` from `start` and waits for it without
+/// holding a thread, turning its result into `T` with `extract`. Dropping
+/// this cancels the future, which stops an `async def` body and leaves a
+/// plain one to end on its own.
+async fn wait_for<T: Send + 'static>(
+    start: impl FnOnce(Python<'_>) -> PyResult<Py<PyAny>>,
+    extract: fn(&Bound<'_, PyAny>) -> PyResult<T>,
+) -> Result<T, String> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let future = Python::attach(|py| -> PyResult<Py<PyAny>> {
-        let (inputs, params, secrets, failures, log) = arguments;
-        let secrets = secrets_dict(py, secrets)?;
-        let future = call.call1(py, (inputs, params, secrets, failures, log))?;
+        let future = start(py)?;
         let sender = Mutex::new(Some(sender));
         let done = PyCFunction::new_closure(
             py,
@@ -369,7 +412,7 @@ async fn call_future(call: &Py<PyAny>, arguments: Arguments) -> Result<String, S
             None,
             move |args: &Bound<'_, PyTuple>, _: Option<&Bound<'_, PyDict>>| -> PyResult<()> {
                 let outcome = match args.get_item(0)?.call_method0("result") {
-                    Ok(json) => json.extract::<String>().map_err(|err| err.to_string()),
+                    Ok(result) => extract(&result).map_err(|err| err.to_string()),
                     Err(err) => Err(err.to_string()),
                 };
                 if let Some(sender) = sender
