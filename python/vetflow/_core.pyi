@@ -26,14 +26,18 @@ class _TaskSpec(Protocol):
     version: str
     secrets: list[tuple[str, _SecretRef]]
     run_if: str
+    verifiers: list[str]
+    on_reject: tuple[str, int]
     def call(
         self,
         inputs: str,
         params: str,
         secrets: dict[str, Secret],
         failures: str,
+        feedback: str,
         task_log: TaskLog,
     ) -> Future[str]: ...
+    def verify(self, index: int, output: str) -> Future[str | None]: ...
 
 class _ScheduleSpec(Protocol):
     cron: str

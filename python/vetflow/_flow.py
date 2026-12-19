@@ -23,6 +23,7 @@ import pydantic
 from pydantic_core import to_jsonable_python
 
 from vetflow import _core
+from vetflow._verify import Feedback, OnReject, Verifier
 from vetflow.secret import SecretRef
 
 RunIf = Literal["all_succeeded", "all_done", "any_failed"]
@@ -72,6 +73,8 @@ class Task:
         depends_on: Iterable[Task | str] = (),
         secrets: Mapping[str, SecretRef] | None = None,
         run_if: RunIf = "all_succeeded",
+        verify: Iterable[Verifier] = (),
+        on_reject: OnReject | None = None,
     ) -> None:
         self.fn = fn
         self.is_async = inspect.iscoroutinefunction(fn)
@@ -80,7 +83,22 @@ class Task:
         self.retries = retries
         self.retry_delay = retry_delay
         self.timeout = timeout
-        self.version = version or _code_hash(fn)
+        self.verifiers = list(verify)
+        for verifier in self.verifiers:
+            if not isinstance(verifier, Verifier):
+                raise TypeError(
+                    f"{self.name}: verify takes verifiers such as vf.check(...),"
+                    f" not {verifier!r}"
+                )
+        if any(v.schema for v in self.verifiers[1:]):
+            raise TypeError(f"{self.name}: vf.schema() has to come first in verify")
+        if on_reject is not None and not isinstance(on_reject, OnReject):
+            raise TypeError(
+                f"{self.name}: on_reject takes vf.retry(n), vf.repair(n) or"
+                f" vf.abort(), not {on_reject!r}"
+            )
+        self.on_reject = on_reject or OnReject("retry", 0)
+        self.version = version or _version(fn, self.verifiers)
         self.depends_on = [d.name if isinstance(d, Task) else d for d in depends_on]
         if run_if not in ("all_succeeded", "all_done", "any_failed"):
             raise ValueError(
@@ -116,6 +134,8 @@ def task(
     depends_on: Iterable[Task | str] = (),
     secrets: Mapping[str, SecretRef] | None = None,
     run_if: RunIf = "all_succeeded",
+    verify: Iterable[Verifier] = (),
+    on_reject: OnReject | None = None,
 ) -> Any:
     """Turns a function into a task, with ``@vf.task`` or ``@vf.task(...)``.
 
@@ -134,6 +154,13 @@ def task(
     only when at least one did not succeed, as for an alert. Inputs from a
     dependency that did not succeed are ``None``, and a parameter annotated
     with ``vf.Failures`` receives which ones did not and why.
+
+    ``verify`` lists verifiers, such as ``vf.check``, that look at each
+    output in order before it counts. Once they all pass the task is
+    ``verified``. ``on_reject`` says what a rejection does,
+    ``vf.retry(n)``, ``vf.repair(n)`` or ``vf.abort()``, and without it the
+    first rejection fails the task. Under ``vf.repair`` a parameter annotated
+    with ``vf.Feedback`` receives why the earlier outputs were rejected.
     """
 
     def wrap(fn: Callable[..., Any]) -> Task:
@@ -148,6 +175,8 @@ def task(
             depends_on=depends_on,
             secrets=secrets,
             run_if=run_if,
+            verify=verify,
+            on_reject=on_reject,
         )
 
     if fn is not None:
@@ -418,15 +447,22 @@ class _Spec:
         self.run_if = task.run_if
         self.is_async = task.is_async
         self.secrets = list(task.secrets.items())
+        self.verifiers = [verifier.name for verifier in task.verifiers]
+        self.on_reject = (task.on_reject.policy, task.on_reject.times)
         hints = typing.get_type_hints(task.fn)
-        # The parameter, if any, that receives the failed dependencies.
+        # The parameters, if any, that receive the failed dependencies and the
+        # feedback of earlier rejections.
         self.failures_param = next(
             (p for p in task.parameters if hints.get(p) is Failures), None
         )
+        self.feedback_param = next(
+            (p for p in task.parameters if hints.get(p) is Feedback), None
+        )
+        special = {self.failures_param, self.feedback_param}
         self.from_tasks = [
             p
             for p in task.parameters
-            if p in flow_tasks and p != task.name and p != self.failures_param
+            if p in flow_tasks and p != task.name and p not in special
         ]
         for p in self.from_tasks:
             if p in task.secrets:
@@ -434,9 +470,7 @@ class _Spec:
         self.from_params = [
             p
             for p in task.parameters
-            if p not in self.from_tasks
-            and p not in task.secrets
-            and p != self.failures_param
+            if p not in self.from_tasks and p not in task.secrets and p not in special
         ]
         self.after = self.from_tasks + [
             d for d in task.depends_on if d not in self.from_tasks
@@ -444,9 +478,12 @@ class _Spec:
         self.inputs = {
             p: _adapter(hints.get(p))
             for p in task.parameters
-            if p not in task.secrets and p != self.failures_param
+            if p not in task.secrets and p not in special
         }
         self.output = _adapter(hints.get("return"))
+        # With vf.schema an output that breaks the hint is a rejection instead
+        # of an error.
+        self.checks_output = not any(v.schema for v in task.verifiers)
 
     # The engine calls this from one of its own threads, which coverage
     # cannot trace, so it only hands the work to threads that it can.
@@ -456,6 +493,7 @@ class _Spec:
         params: str,
         secrets: dict[str, _core.Secret],
         failures: str,
+        feedback: str,
         task_log: _core.TaskLog,
     ) -> concurrent.futures.Future[str]:
         """Starts the body and returns its future. Called by the engine.
@@ -465,7 +503,7 @@ class _Spec:
         outlives its timeout neither blocks the engine nor keeps Python from
         exiting.
         """
-        arguments = (inputs, params, secrets, failures, task_log)
+        arguments = (inputs, params, secrets, failures, feedback, task_log)
         if self.is_async:
             loop = _event_loop()
             return asyncio.run_coroutine_threadsafe(self._run_async(*arguments), loop)
@@ -484,12 +522,13 @@ class _Spec:
         params: str,
         secrets: dict[str, _core.Secret],
         failures: str,
+        feedback: str,
         task_log: _core.TaskLog,
     ) -> str:
         # Each asyncio task has its own copy of the context, so this reaches
         # only the coroutines of this attempt.
         _current_log.set(task_log)
-        kwargs = self._arguments(inputs, params, secrets, failures)
+        kwargs = self._arguments(inputs, params, secrets, failures, feedback)
         return self._output(await self.task.fn(**kwargs))
 
     def _run_plain(
@@ -499,14 +538,43 @@ class _Spec:
         params: str,
         secrets: dict[str, _core.Secret],
         failures: str,
+        feedback: str,
         task_log: _core.TaskLog,
     ) -> None:
         if not future.set_running_or_notify_cancel():
             return
         _current_log.set(task_log)
         try:
-            kwargs = self._arguments(inputs, params, secrets, failures)
+            kwargs = self._arguments(inputs, params, secrets, failures, feedback)
             future.set_result(self._output(self.task.fn(**kwargs)))
+        except BaseException as err:
+            future.set_exception(err)
+
+    # Called from an engine thread, like ``call``.
+    def verify(  # pragma: no cover
+        self, index: int, output: str
+    ) -> concurrent.futures.Future[str | None]:
+        """Starts verifier ``index`` on the output, as JSON text, on a daemon
+        thread and returns its future: the feedback of a rejection, or None.
+        Called by the engine.
+        """
+        future: concurrent.futures.Future[str | None] = concurrent.futures.Future()
+        threading.Thread(
+            target=self._run_verifier,
+            args=(future, index, output),
+            name=f"vetflow {self.name} verifier",
+            daemon=True,
+        ).start()
+        return future
+
+    def _run_verifier(
+        self, future: concurrent.futures.Future[str | None], index: int, output: str
+    ) -> None:
+        if not future.set_running_or_notify_cancel():
+            return
+        try:
+            value = json.loads(output)
+            future.set_result(self.task.verifiers[index].fn(value, self.output))
         except BaseException as err:
             future.set_exception(err)
 
@@ -516,12 +584,15 @@ class _Spec:
         params: str,
         secrets: dict[str, _core.Secret],
         failures: str,
+        feedback: str,
     ) -> dict[str, Any]:
         """The keyword arguments of the body, checked against its type hints."""
         values = {**json.loads(params), **json.loads(inputs)}
         kwargs: dict[str, Any] = dict(secrets)
         if self.failures_param:
             kwargs[self.failures_param] = Failures(json.loads(failures))
+        if self.feedback_param:
+            kwargs[self.feedback_param] = Feedback(json.loads(feedback))
         for p, adapter in self.inputs.items():
             if p not in values:
                 continue  # the function's default applies
@@ -532,12 +603,15 @@ class _Spec:
         return kwargs
 
     def _output(self, result: Any) -> str:
-        """The body's result as JSON text, checked against its return hint."""
+        """The body's result as JSON text, in the shape of its return hint.
+        A result that breaks the hint is an error, or with ``vf.schema`` is
+        stored as it is for the verifier to reject."""
         if self.output is not None:
             try:
                 result = self.output.dump_python(self.output.validate_python(result))
             except pydantic.ValidationError as err:
-                raise TypeError(f"output {_first_error(err)}") from None
+                if self.checks_output:
+                    raise TypeError(f"output {_first_error(err)}") from None
         return _json_text(result, "output")
 
 
@@ -604,6 +678,15 @@ def _first_error(err: pydantic.ValidationError) -> str:
     more = err.error_count() - 1
     text = f"at {where}: {first['msg']}" if where else first["msg"]
     return text + (f" (and {more} more)" if more else "")
+
+
+def _version(fn: Callable[..., Any], verifiers: list[Verifier]) -> str:
+    """The task's cache version, from its source and that of its verifiers, so
+    changing a check also gives the output a fresh run."""
+    if not verifiers:
+        return _code_hash(fn)
+    parts = [_code_hash(fn)] + [f"{v.name}:{_code_hash(v.code)}" for v in verifiers]
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
 
 
 def _code_hash(fn: Callable[..., Any]) -> str:
