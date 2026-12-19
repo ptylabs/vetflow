@@ -428,7 +428,7 @@ impl<'f> Exec<'f> {
             action,
             task,
             actor,
-        } in self.store.take_controls(&self.run_id)?
+        } in self.store.take_controls(&self.run_id, &self.lease.owner)?
         {
             let actor = format!("user:{actor}");
             let target = task
@@ -1239,15 +1239,18 @@ impl<'f> Exec<'f> {
     }
 
     fn record_run(&self, state: RunState, reason: Option<&str>, actor: &str) -> Result<(), Error> {
-        self.store.record(&Transition {
-            run_id: &self.run_id,
-            task: None,
-            attempt: 0,
-            state: state.as_str(),
-            reason,
-            actor,
-            output: None,
-        })
+        self.store.record(
+            &Transition {
+                run_id: &self.run_id,
+                task: None,
+                attempt: 0,
+                state: state.as_str(),
+                reason,
+                actor,
+                output: None,
+            },
+            &self.lease.owner,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1270,7 +1273,8 @@ impl<'f> Exec<'f> {
             actor,
             output,
         };
-        self.store.record_verdicts(verdicts, &transition)
+        self.store
+            .record_verdicts(verdicts, &transition, &self.lease.owner)
     }
 
     fn record_task(
@@ -1282,15 +1286,18 @@ impl<'f> Exec<'f> {
         actor: &str,
         output: Option<&str>,
     ) -> Result<(), Error> {
-        self.store.record(&Transition {
-            run_id: &self.run_id,
-            task: Some(&self.flow.tasks[i].name),
-            attempt,
-            state: state.as_str(),
-            reason,
-            actor,
-            output,
-        })
+        self.store.record(
+            &Transition {
+                run_id: &self.run_id,
+                task: Some(&self.flow.tasks[i].name),
+                attempt,
+                state: state.as_str(),
+                reason,
+                actor,
+                output,
+            },
+            &self.lease.owner,
+        )
     }
 }
 

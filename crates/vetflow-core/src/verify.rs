@@ -76,3 +76,34 @@ pub(crate) struct NewVerdict {
     pub verdict: Verdict,
     pub took_ms: i64,
 }
+
+#[cfg(feature = "schema")]
+impl crate::Task {
+    /// A verifier named `schema` that checks each output against a JSON
+    /// Schema, such as one written with `json!` or made by `schemars`. Its
+    /// feedback lists every mismatch, one per line, so [`OnReject::Repair`]
+    /// can send them back. Fails when the schema itself is not valid.
+    pub fn schema(self, schema: &Value) -> Result<Self, crate::Error> {
+        let validator = jsonschema::validator_for(schema).map_err(|err| {
+            crate::Error::InvalidFlow(format!("task `{}`: invalid schema: {err}", self.name))
+        })?;
+        let validator = Arc::new(validator);
+        Ok(self.verify("schema", move |check| {
+            let validator = Arc::clone(&validator);
+            async move {
+                let mismatches: Vec<String> = validator
+                    .iter_errors(&check.output)
+                    .map(|err| match err.instance_path().to_string() {
+                        path if path.is_empty() => err.to_string(),
+                        path => format!("at {path}: {err}"),
+                    })
+                    .collect();
+                Ok(if mismatches.is_empty() {
+                    Verdict::Pass
+                } else {
+                    Verdict::Reject(mismatches.join("\n"))
+                })
+            }
+        }))
+    }
+}

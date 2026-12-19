@@ -113,7 +113,8 @@ python3 scripts/check.py rust deny
 ```
 
 It needs the Rust toolchain, [uv](https://docs.astral.sh/uv/), Node.js for
-`npx`, and the tools from `cargo install cargo-deny cargo-llvm-cov mdbook`.
+`npx`, Java 11 or newer for the TLA+ models, and the tools from
+`cargo install cargo-deny cargo-llvm-cov mdbook`.
 Turn on the
 pre-push hook once per clone, so a push that would fail CI stops on your
 machine:
@@ -121,6 +122,14 @@ machine:
 ```sh
 git config core.hooksPath .githooks
 ```
+
+The `spec` group checks the TLA+ models in `spec/` with TLC. They describe
+how processes share a run through the store, with its lease, crashes and
+retries, and TLC tries every order those steps can happen in. A change to
+that protocol, such as a new write from the engine or a new way to take a
+run, should change the model in the same pull request. Each model also has a
+`Broken` configuration that turns one safeguard off and must fail, so the
+model keeps proving it can catch the bug that safeguard prevents.
 
 Pull requests merge only when the `gate` check is green and the branch is up
 to date with `main`. The `gate` job passes only when every other CI job

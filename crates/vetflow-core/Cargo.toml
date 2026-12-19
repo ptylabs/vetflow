@@ -11,6 +11,9 @@ keywords.workspace = true
 categories.workspace = true
 rust-version.workspace = true
 
+[package.metadata.docs.rs]
+features = ["schema"]
+
 [lints]
 workspace = true
 
@@ -22,7 +25,13 @@ path = "../../examples/etl.rs"
 name = "daemon"
 path = "../../examples/daemon.rs"
 
+[features]
+# Task::schema, which checks outputs against a JSON Schema. Off by default,
+# since the validator brings about forty crates of its own.
+schema = ["dep:jsonschema"]
+
 [dependencies]
+jsonschema = { workspace = true, optional = true }
 blake3.workspace = true
 croner.workspace = true
 getrandom.workspace = true

@@ -1,6 +1,6 @@
 //! Declaring flows and tasks, and validating them into an executable plan.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -353,6 +353,17 @@ impl Flow {
             if index.insert(task.name.as_str(), i).is_some() {
                 return invalid(format!("duplicate task `{}`", task.name));
             }
+            // Verdicts are stored by verifier name, so two with one name
+            // could not be told apart.
+            let mut verifiers = HashSet::new();
+            for verifier in &task.verifiers {
+                if !verifiers.insert(verifier.name.as_str()) {
+                    return invalid(format!(
+                        "task `{}` has two verifiers named `{}`",
+                        task.name, verifier.name
+                    ));
+                }
+            }
         }
         let mut deps = vec![Vec::new(); self.tasks.len()];
         let mut dependents = vec![Vec::new(); self.tasks.len()];
@@ -529,6 +540,12 @@ mod tests {
     fn rejects_duplicates_and_cycles() {
         let dup = Flow::new("f").task(noop("a")).task(noop("a"));
         assert!(dup.plan().is_err());
+        let pass = |_| async { Ok(Verdict::Pass) };
+        let twice = Flow::new("f").task(noop("a").verify("short", pass).verify("short", pass));
+        let Err(Error::InvalidFlow(msg)) = twice.plan() else {
+            panic!("two verifiers with one name accepted")
+        };
+        assert!(msg.contains("two verifiers named `short`"), "{msg}");
         let cycle = Flow::new("f")
             .task(noop("a").after(["c"]))
             .task(noop("b").after(["a"]))

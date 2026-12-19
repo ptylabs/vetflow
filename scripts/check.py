@@ -1,6 +1,6 @@
 """Runs every check a change has to pass, the same way locally and in CI.
 
-    python3 scripts/check.py [rust | deny | python | installed | docs] ...
+    python3 scripts/check.py [rust | deny | python | installed | spec | docs] ...
 
 With no group it runs them all. It stops at the first command that fails and
 exits with its code. CI runs one group per job, and the pre-push hook in
@@ -29,6 +29,8 @@ CHECKS = {
             "--workspace",
             "--all-targets",
             "--locked",
+            "--features",
+            "vetflow-core/schema",
             "--",
             "-D",
             "warnings",
@@ -42,6 +44,8 @@ CHECKS = {
             "--workspace",
             "--exclude",
             "vetflow-py",
+            "--features",
+            "vetflow-core/schema",
             "--locked",
             "--fail-under-lines",
             str(RUST_COVERAGE),
@@ -49,7 +53,7 @@ CHECKS = {
         ["cargo", "test", "--workspace", "--locked", "--doc"],
     ],
     "deny": [
-        ["cargo", "deny", "--locked", "check"],
+        ["cargo", "deny", "--locked", "--all-features", "check"],
     ],
     "python": [
         ["uv", "sync", "--locked"],
@@ -66,6 +70,9 @@ CHECKS = {
     ],
     "installed": [
         [sys.executable, "scripts/check_installed.py"],
+    ],
+    "spec": [
+        [sys.executable, "scripts/check_spec.py"],
     ],
     "docs": [
         ["uvx", "typos@1.53.0"],

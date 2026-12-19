@@ -60,6 +60,13 @@ let engine = Engine::new(default_store()?).lease(Duration::from_secs(60))
 A longer reservation tolerates a slower machine, and a shorter one lets
 another process take over sooner after a crash.
 
+A process can also lose the run while it is still alive, when it stops for
+longer than the reservation, as when the machine goes to sleep. Another
+process may have taken the run by then, so every write to the store checks
+that the reservation is still its own. The first one that finds it is not
+ends that execution with `run ... was taken over by another process`, and the
+attempts it had running are left to the new owner, which runs them again.
+
 ## Retries after a crash
 
 A crash is not a failure of the task. The attempt that was running when the
