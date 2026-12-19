@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
@@ -27,6 +27,48 @@ pub struct VerifyCtx {
     pub output: Arc<Value>,
     pub inputs: Arc<BTreeMap<String, Value>>,
     pub params: Arc<Value>,
+    pub(crate) usage: Arc<Mutex<Option<Usage>>>,
+}
+
+impl VerifyCtx {
+    /// Adds what a call to a model provider used to this verdict, which
+    /// stores it. A verifier that calls twice records twice.
+    /// Limit: a verifier that fails with an error stores no verdict, so what
+    /// it recorded is lost with it.
+    pub fn record_usage(&self, usage: Usage) {
+        let mut total = self
+            .usage
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *total = Some(match total.take() {
+            None => usage,
+            Some(before) => before.add(usage),
+        });
+    }
+}
+
+/// Tokens and cost of the model calls behind a verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Usage {
+    pub input_tokens: u32,
+    pub output_tokens: u32,
+    /// In whatever currency the prices given to the verifier use, and only
+    /// when it was given prices.
+    pub cost: Option<f64>,
+}
+
+impl Usage {
+    fn add(self, other: Usage) -> Usage {
+        let cost = match (self.cost, other.cost) {
+            (None, None) => None,
+            (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+        };
+        Usage {
+            input_tokens: self.input_tokens.saturating_add(other.input_tokens),
+            output_tokens: self.output_tokens.saturating_add(other.output_tokens),
+            cost,
+        }
+    }
 }
 
 /// What happens when a verifier rejects an output.
@@ -68,6 +110,8 @@ pub struct VerdictEntry {
     pub took_ms: i64,
     /// Unix ms.
     pub at: i64,
+    /// What the model calls behind it used, if the verifier recorded it.
+    pub usage: Option<Usage>,
 }
 
 /// A verdict about to be stored.
@@ -75,6 +119,7 @@ pub(crate) struct NewVerdict {
     pub verifier: String,
     pub verdict: Verdict,
     pub took_ms: i64,
+    pub usage: Option<Usage>,
 }
 
 #[cfg(feature = "schema")]

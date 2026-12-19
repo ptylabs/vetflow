@@ -29,7 +29,7 @@ pub use store::{
     RunSummary, Store, TaskSnapshot,
 };
 pub use tokio_util::sync::CancellationToken;
-pub use verify::{OnReject, Verdict, VerdictEntry, VerifyCtx};
+pub use verify::{OnReject, Usage, Verdict, VerdictEntry, VerifyCtx};
 
 /// Errors of the engine and the store. A failed task is a task state, not an error.
 #[derive(Debug, thiserror::Error)]
