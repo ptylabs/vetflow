@@ -2,7 +2,7 @@
 
 > Partly built. Verifiers and the `retry`, `repair` and `abort` policies work
 > from Rust and Python, and so do `vf.check`, `vf.schema`, `vf.judge` and
-> `Task::schema`, as [Failures and retries](../failures.md) shows. Approvals
+> `Task::schema`, as [Checking outputs](../verification.md) shows. Approvals
 > and `escalate` are still planned, tracked in milestone 2 of the
 > [roadmap](../architecture.md#roadmap).
 

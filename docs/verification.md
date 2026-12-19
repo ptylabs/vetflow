@@ -1,0 +1,223 @@
+# Checking outputs
+
+A task can return without an error and still be wrong, as a summary written
+by a language model often is. A verifier looks at each output before the
+tasks after it can use it, and a policy decides what a rejection does. A task
+whose verifiers all pass ends as `verified` instead of `done`, and the tasks
+after it wait while they check it.
+
+There are three kinds built in. A check is any function that returns true or
+false, a schema compares the output with the shape it should have, and a
+judge asks a language model a yes or no question about it.
+
+## From Python
+
+Verifiers go in `verify` and the policy in `on_reject`. They run in the order
+they are listed, and the first rejection stops the rest.
+
+```python
+import vetflow as vf
+
+# The price of a million input and output tokens, from the provider's price
+# list. These numbers are only an example.
+claude = vf.anthropic("claude-haiku-5-5", price=(1.0, 5.0))
+
+
+def short_enough(summary: Summary) -> bool:
+    return len(summary.text.split()) <= 200
+
+
+@vf.task(
+    verify=[
+        vf.schema(),
+        vf.check(short_enough, "more than 200 words"),
+        vf.judge("Does it use only figures from the source?", claude, sees=["source"]),
+    ],
+    on_reject=vf.repair(2),
+)
+def summary(source: dict, feedback: vf.Feedback) -> Summary:
+    return write_summary(source, objections=feedback)
+```
+
+`vf.check(fn, message)` passes when `fn` returns `True`. The function receives
+the output as the task's return hint describes it, a `Summary` here, and
+`message` is the feedback when it returns `False`. A check is stored under the
+name of its function, or `check` for a lambda, and `name=` gives it another
+one.
+
+`vf.schema()` checks the output against the task's return hint, or against
+the type it is given, as in `vf.schema(Summary)`. Without it, an output that
+breaks the return hint fails the task as an error. With it, that output is a
+rejection, and its feedback lists every mismatch, one per line, so
+`vf.repair` can send them back to a model that left a field out. It has to
+come first in `verify`, since the checks after it receive the output already
+typed.
+
+`vf.judge(question, model)` asks a language model the question about the
+output. A yes passes, and a no is a rejection whose feedback is the model's
+reason. [Judges](#judges) below covers the models and what they see.
+
+Changing a verifier changes the task's cache key, as changing the task does,
+so an output is only reused if the same verifiers passed it.
+
+## From Rust
+
+A verifier is a name and an async closure that receives the output, together
+with the inputs and params it was made from.
+
+```rust
+Task::new("summary", |ctx| async move { write_summary(&ctx).await })
+    .after(["source"])
+    .verify("short enough", |check| async move {
+        let words = check.output.as_str().unwrap_or("").split_whitespace().count();
+        Ok(if words <= 200 {
+            Verdict::Pass
+        } else {
+            Verdict::Reject(format!("{words} words, the limit is 200"))
+        })
+    })
+    .on_reject(OnReject::Repair(2))
+```
+
+Each verifier of a task needs its own name, since its verdicts are stored
+under it.
+
+With the `schema` feature, `.schema(&schema)` adds a verifier named `schema`
+that checks each output against a JSON Schema, written with `json!` or made
+by a crate such as `schemars`. Its feedback lists every mismatch, one per
+line. A schema that is not valid fails when the task is declared.
+
+```rust
+let schema = json!({
+    "type": "object",
+    "properties": {"title": {"type": "string"}},
+    "required": ["title"],
+});
+Task::new("summary", |ctx| async move { write_summary(&ctx).await })
+    .schema(&schema)?
+    .on_reject(OnReject::Repair(2))
+```
+
+A judge from Rust is a verifier like any other, written with the HTTP client
+the program already uses. `check.record_usage` stores the tokens of the call,
+and its cost if you know the prices, with the verdict. This one uses
+`reqwest` and the Anthropic API.
+
+```rust
+.verify("judge", move |check| {
+    let (http, key) = (http.clone(), key.clone());
+    async move {
+        let prompt = format!(
+            "Does this summary use only figures from the source?\n\n\
+             Summary: {}\n\nSource: {}\n\n\
+             Answer with pass true or false and a short reason.",
+            check.output, check.inputs["source"],
+        );
+        let reply: Value = http
+            .post("https://api.anthropic.com/v1/messages")
+            .header("x-api-key", key.expose())
+            .header("anthropic-version", "2023-06-01")
+            .json(&json!({
+                "model": "claude-haiku-5-5",
+                "max_tokens": 1024,
+                "messages": [{"role": "user", "content": prompt}],
+                "tools": [{"name": "verdict", "input_schema": {
+                    "type": "object",
+                    "properties": {"reason": {"type": "string"}, "pass": {"type": "boolean"}},
+                    "required": ["reason", "pass"],
+                }}],
+                "tool_choice": {"type": "tool", "name": "verdict"},
+            }))
+            .send().await?
+            .error_for_status()?
+            .json().await?;
+        let tokens = |field: &str| reply["usage"][field].as_u64().unwrap_or(0) as u32;
+        check.record_usage(Usage {
+            input_tokens: tokens("input_tokens"),
+            output_tokens: tokens("output_tokens"),
+            cost: None,
+        });
+        let answer = &reply["content"][0]["input"];
+        Ok(match answer["pass"].as_bool() {
+            Some(true) => Verdict::Pass,
+            Some(false) => Verdict::Reject(answer["reason"].as_str().unwrap_or("").into()),
+            None => return Err(TaskError::msg("the judge gave no verdict")),
+        })
+    }
+})
+```
+
+## What a rejection does
+
+The task's policy decides.
+
+| Python | Rust | What it does |
+| --- | --- | --- |
+| `vf.retry(n)` | `OnReject::Retry(n)` | Runs the task again unchanged, up to `n` more times. |
+| `vf.repair(n)` | `OnReject::Repair(n)` | Runs it again, up to `n` more times, with the reason for every earlier rejection, so a model can correct its own draft. |
+| `vf.abort()` | `OnReject::Abort` | Fails the whole run at once and cancels everything else. |
+
+Under repair, the reasons reach the task in a parameter annotated with
+`vf.Feedback` in Python, and in `ctx.feedback` in Rust, oldest first, as
+`<verifier>: <feedback>`.
+
+Without a policy, the first rejection fails the task. Rejections and errors
+count against separate limits, so `retries` still covers errors. An error
+inside a verifier, such as a provider that does not answer or a judge whose
+answer is not a verdict, counts as an error of the attempt, and the body runs
+again on the retry.
+
+## Judges
+
+`vf.anthropic(model)` reaches Claude through the `anthropic` SDK, and
+`vf.openai(model)` reaches the OpenAI API through the `openai` SDK. Each comes
+as an extra, `pip install 'vetflow[anthropic]'` or
+`pip install 'vetflow[openai]'`.
+
+With `base_url`, `vf.openai` talks to any server compatible with the OpenAI
+API instead, such as Ollama, vLLM or LM Studio, so a judge can run on a local
+model. The server has to support structured output with a JSON schema.
+
+```python
+local = vf.openai("qwen3:8b", base_url="http://localhost:11434/v1")
+```
+
+The key comes from a [secret](secrets.md) source, `ANTHROPIC_API_KEY` or
+`OPENAI_API_KEY` by default, and `api_key=` takes any other, such as
+`vf.secret.file("~/.keys/anthropic")`. It is read when the judge runs and only
+reaches the provider's client. A model with a `base_url` needs no key unless
+it is given one.
+
+The model sees the output and nothing else, unless `sees` names tasks the task
+runs after. Their outputs are added to the question, so the judge can compare
+a summary with its source. A name the task does not run after is refused when
+the flow is built. Sending only what the question needs keeps each call cheap
+and keeps the rest of the data away from the provider.
+
+A judge is stored as `judge` unless `name=` says otherwise, and two judges on
+one task need different names. The question, the model and `sees` are part of
+the task's cache key, while the key and the price are not, since they change
+nothing in what the model is asked. `max_tokens` caps the length of the
+answer, 1024 by default.
+
+## What is stored
+
+Every verdict is stored with the verifier's name, whether it passed, its
+feedback and how long it took. A judge also stores the input and output
+tokens of its call, and its cost when its model was given `price`, the cost
+of a million input tokens and of a million output tokens, in whatever
+currency you give it. Take the numbers from the provider's price list, since
+they change.
+
+Providers report tokens but not money, so without a price only the tokens are
+stored, and vetflow keeps no price list that would go stale. From Rust,
+`Store::verdicts(run_id)` reads them back, and the `verdicts` table of the
+store holds them for any other tool.
+
+```sql
+SELECT task, attempt, verifier, passed, input_tokens, output_tokens, cost
+FROM verdicts WHERE run_id = '01JF...' ORDER BY seq;
+```
+
+A crash while the verifiers run only repeats the verifiers, because the
+output is already stored.

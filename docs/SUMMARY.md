@@ -14,6 +14,7 @@
 
 - [Tasks and flows](tasks.md)
 - [Failures and retries](failures.md)
+- [Checking outputs](verification.md)
 - [The cache](cache.md)
 - [Crashes and resume](durability.md)
 - [Projects and the store](store.md)
