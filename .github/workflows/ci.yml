@@ -71,11 +71,19 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: python3 scripts/check.py installed
 
+  # The TLA+ models in spec/, checked with TLC.
+  spec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/check.py spec
+
   # Fails unless every job above succeeded. A skipped or cancelled job fails it
   # too, so a new job only has to be added to `needs` to become required.
   gate:
     if: always()
-    needs: [docs, rust, deny, python, installed]
+    needs: [docs, rust, deny, python, installed, spec]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
