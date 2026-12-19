@@ -1,6 +1,8 @@
 """vf.judge against recorded provider responses, so no test calls a network.
-The responses follow each provider's documented format, and the nightly live
-job runs the same judges against the real services.
+The OpenAI-compatible rejection was recorded from Qwen4 35B on llama.cpp, the
+copy without usage drops its token counts, and the other responses follow
+each provider's documented format. The nightly live job runs the same judges
+against the real services.
 """
 
 import json
@@ -125,6 +127,11 @@ def title() -> dict[str, str]:
     return {"body": "no title here"}
 
 
+NO_TITLE = (
+    'The output contains only a "body" field; there is no title (no title'
+    " key/heading, and the body itself states there is no title)."
+)
+
 LOCAL = vf.openai("qwen3:8b", base_url="http://localhost:11434/v1")
 
 
@@ -142,7 +149,7 @@ def test_an_openai_compatible_server_needs_no_key_and_records_tokens_only(
 
     assert report.tasks["page"] == "failed"
     assert verdicts(store, report.run_id) == [
-        (1, "has title", 0, "The title is missing.", 300, 20, None)
+        (1, "has title", 0, NO_TITLE, 122, 105, None)
     ]
     request = provider.requests[0]
     assert str(request.url) == "http://localhost:11434/v1/chat/completions"
@@ -237,7 +244,7 @@ def test_a_server_that_counts_no_tokens_records_no_usage(
     report = vf.run(vf.Flow("uncounted", [title, page]), store=store)
 
     assert verdicts(store, report.run_id) == [
-        (1, "has title", 0, "The title is missing.", None, None, None)
+        (1, "has title", 0, NO_TITLE, None, None, None)
     ]
 
 
