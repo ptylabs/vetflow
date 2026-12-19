@@ -213,7 +213,9 @@ inside a verifier, such as a provider that does not answer, counts as an error
 of the attempt, and the body runs again on the retry.
 
 Every verdict is stored with the verifier's name, its feedback and how long it
-took. A crash while the verifiers run only repeats the verifiers, because the
+took. A verifier that calls a language model can also store what the call
+used, with `check.record_usage(Usage { input_tokens, output_tokens, cost })`,
+where `cost` is `None` unless the verifier knows the prices. A crash while the verifiers run only repeats the verifiers, because the
 output is already stored. A cached task reuses an output only if the same
 verifiers passed it.
 
