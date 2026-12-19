@@ -278,11 +278,12 @@ closure can take a clone of `ctx.cancel` and stop early when
 | `secrets` | Keys and passwords the task receives, see [Secrets](secrets.md). |
 | `depends_on` | Tasks that must finish first without passing their output. |
 | `run_if` | When the task runs, given how its dependencies ended, see [Tasks that run after a failure](failures.md#tasks-that-run-after-a-failure). |
+| `verify`, `on_reject` | Verifiers that check each output before it counts, and what a rejection does, see [Checking an output before it counts](failures.md#checking-an-output-before-it-counts). |
 
 In Rust each option is a method of `Task`, as in `.cache(true)`,
 `.retries(3)`, `.retry_delay(Duration::from_secs(5))`,
 `.timeout(Duration::from_secs(60))`, `.version("2")`,
-`.secret(name, source)` and `.run_if(RunIf::AllDone)`. `Task::process` runs
-another program as a task, see [Runners](design/runners.md). Verifiers and
-budgets are designed but not built, and are described in
-[Design and roadmap](design/README.md).
+`.secret(name, source)`, `.run_if(RunIf::AllDone)`, `.verify(name, check)`
+and `.on_reject(OnReject::Repair(2))`. `Task::process` runs another program
+as a task, see [Runners](design/runners.md). Budgets are designed but not
+built, and are described in [Design and roadmap](design/README.md).
