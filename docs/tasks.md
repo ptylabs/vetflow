@@ -79,8 +79,10 @@ against it and turned back into the declared type, so `clean` gets `Row`
 objects and not dictionaries. Each output is checked against the return hint
 before it is stored. A mismatch fails the task with a `TypeError` that says
 where, such as `output at 0.valid: Input should be a valid boolean, unable to
-interpret input`. Without
-hints, a task takes and returns plain JSON values.
+interpret input`, unless the task has `vf.schema()`, which turns it into a
+rejection that `vf.repair` can act on, as
+[Checking an output before it counts](failures.md#checking-an-output-before-it-counts)
+shows. Without hints, a task takes and returns plain JSON values.
 
 Because every output is stored, outputs should stay small, in the order of
 what you would put in one database row or a small JSON document. A large

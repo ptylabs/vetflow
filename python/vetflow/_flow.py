@@ -90,6 +90,8 @@ class Task:
                     f"{self.name}: verify takes verifiers such as vf.check(...),"
                     f" not {verifier!r}"
                 )
+        if any(v.schema for v in self.verifiers[1:]):
+            raise TypeError(f"{self.name}: vf.schema() has to come first in verify")
         if on_reject is not None and not isinstance(on_reject, OnReject):
             raise TypeError(
                 f"{self.name}: on_reject takes vf.retry(n), vf.repair(n) or"
@@ -479,6 +481,9 @@ class _Spec:
             if p not in task.secrets and p not in special
         }
         self.output = _adapter(hints.get("return"))
+        # With vf.schema an output that breaks the hint is a rejection instead
+        # of an error.
+        self.checks_output = not any(v.schema for v in task.verifiers)
 
     # The engine calls this from one of its own threads, which coverage
     # cannot trace, so it only hands the work to threads that it can.
@@ -569,9 +574,7 @@ class _Spec:
             return
         try:
             value = json.loads(output)
-            if self.output is not None:
-                value = self.output.validate_python(value)
-            future.set_result(self.task.verifiers[index].fn(value))
+            future.set_result(self.task.verifiers[index].fn(value, self.output))
         except BaseException as err:
             future.set_exception(err)
 
@@ -600,12 +603,15 @@ class _Spec:
         return kwargs
 
     def _output(self, result: Any) -> str:
-        """The body's result as JSON text, checked against its return hint."""
+        """The body's result as JSON text, in the shape of its return hint.
+        A result that breaks the hint is an error, or with ``vf.schema`` is
+        stored as it is for the verifier to reject."""
         if self.output is not None:
             try:
                 result = self.output.dump_python(self.output.validate_python(result))
             except pydantic.ValidationError as err:
-                raise TypeError(f"output {_first_error(err)}") from None
+                if self.checks_output:
+                    raise TypeError(f"output {_first_error(err)}") from None
         return _json_text(result, "output")
 
 

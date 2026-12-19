@@ -1,9 +1,9 @@
 # Verification
 
 > Partly built. Verifiers and the `retry`, `repair` and `abort` policies work
-> from Rust and Python, and so does `vf.check`, as
-> [Failures and retries](../failures.md) shows. Schemas, judges, approvals
-> and `escalate` are still planned, tracked in milestone 2 of the
+> from Rust and Python, and so do `vf.check` and `vf.schema`, as
+> [Failures and retries](../failures.md) shows. Schemas from Rust, judges,
+> approvals and `escalate` are still planned, tracked in milestone 2 of the
 > [roadmap](../architecture.md#roadmap).
 
 Without verifiers, a task that returns without raising ends as `done`.
@@ -17,7 +17,7 @@ blindly, such as a summary written by a language model.
 ```python
 @vf.task(
     verify=[
-        vf.schema(Summary),                         # structure
+        vf.schema(),                                # structure
         vf.check(lambda s: len(s.text) < 2000),     # assertion
         vf.judge("Does it cite only the source?"),  # LLM judge
         vf.approve(by="ops"),                       # human gate
