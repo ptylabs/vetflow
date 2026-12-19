@@ -1,0 +1,20 @@
+{
+  "id": "msg_01JudgePass",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-4-5",
+  "content": [
+    {
+      "type": "tool_use",
+      "id": "toolu_01Pass",
+      "name": "verdict",
+      "input": {
+        "reason": "Every figure matches the source.",
+        "pass": true
+      }
+    }
+  ],
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "usage": {"input_tokens": 430, "output_tokens": 21}
+}

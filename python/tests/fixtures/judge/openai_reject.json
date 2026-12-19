@@ -1,0 +1,19 @@
+{
+  "id": "chatcmpl-JudgeReject",
+  "object": "chat.completion",
+  "created": 1766100000,
+  "model": "qwen3:8b",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{\"reason\": \"The title is missing.\", \"pass\": false}",
+        "refusal": null
+      },
+      "finish_reason": "stop",
+      "logprobs": null
+    }
+  ],
+  "usage": {"prompt_tokens": 300, "completion_tokens": 20, "total_tokens": 320}
+}

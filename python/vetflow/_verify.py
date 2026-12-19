@@ -43,14 +43,8 @@ class _Check:
     def record_usage(
         self, input_tokens: int, output_tokens: int, cost: float | None
     ) -> None:
-        """Adds what a model call used to the verdict."""
-        if self.usage is None:
-            self.usage = (input_tokens, output_tokens, cost)
-            return
-        before_in, before_out, before_cost = self.usage
-        if before_cost is not None or cost is not None:
-            cost = (before_cost or 0.0) + (cost or 0.0)
-        self.usage = (before_in + input_tokens, before_out + output_tokens, cost)
+        """Stores what the verifier's model call used with its verdict."""
+        self.usage = (input_tokens, output_tokens, cost)
 
 
 class Verifier:
