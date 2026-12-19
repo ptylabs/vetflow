@@ -340,3 +340,59 @@ async fn a_verifier_sees_the_inputs_the_output_was_made_from() {
     let report = engine(&store).run(&flow, json!({})).await.unwrap();
     assert_eq!(report.tasks["summary"], TaskState::Verified);
 }
+
+#[cfg(feature = "schema")]
+#[tokio::test]
+async fn schema_rejects_an_output_with_every_mismatch_and_repair_fixes_it() {
+    let store = TempStore::new();
+    let schema = json!({
+        "type": "object",
+        "properties": {"title": {"type": "string"}, "words": {"type": "integer"}},
+        "required": ["title", "words"],
+    });
+    let flow = Flow::new("f").task(
+        Task::new("summary", |ctx| async move {
+            Ok(if ctx.feedback.is_empty() {
+                json!({"words": "many"})
+            } else {
+                json!({"title": "fixed", "words": 2})
+            })
+        })
+        .schema(&schema)
+        .unwrap()
+        .on_reject(OnReject::Repair(1)),
+    );
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.tasks["summary"], TaskState::Verified);
+
+    let verdicts = Store::open(&store.0)
+        .unwrap()
+        .verdicts(&report.run_id)
+        .unwrap();
+    assert_eq!(verdicts[0].verifier, "schema");
+    let feedback = verdicts[0].feedback.as_deref().unwrap();
+    let mut lines: Vec<&str> = feedback.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            "\"title\" is a required property",
+            "at /words: \"many\" is not of type \"integer\"",
+        ],
+        "{feedback}"
+    );
+    assert!(verdicts[1].passed);
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn an_invalid_schema_is_refused_when_the_task_is_declared() {
+    let task = Task::new("summary", |_| async { Ok(json!(1)) });
+    let Err(err) = task.schema(&json!({"type": 12})) else {
+        panic!("an invalid schema was accepted")
+    };
+    assert!(
+        err.to_string().contains("task `summary`: invalid schema"),
+        "{err}"
+    );
+}

@@ -190,6 +190,23 @@ A rejection is handled by the task's policy.
   its own draft.
 - `OnReject::Abort` fails the whole run at once and cancels everything else.
 
+With the `schema` feature, `.schema(&schema)` adds a verifier named `schema`
+that checks each output against a JSON Schema, written with `json!` or made
+by a crate such as `schemars`. Its feedback lists every mismatch, one per
+line, so `OnReject::Repair` can send them back to a model that left a field
+out. A schema that is not valid fails when the task is declared.
+
+```rust
+let schema = json!({
+    "type": "object",
+    "properties": {"title": {"type": "string"}},
+    "required": ["title"],
+});
+Task::new("summary", |ctx| async move { write_summary(&ctx).await })
+    .schema(&schema)?
+    .on_reject(OnReject::Repair(2))
+```
+
 Without a policy the first rejection fails the task. Rejections and errors
 count against separate limits, so `retries` still covers errors. An error
 inside a verifier, such as a provider that does not answer, counts as an error

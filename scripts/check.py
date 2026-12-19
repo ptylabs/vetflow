@@ -29,6 +29,8 @@ CHECKS = {
             "--workspace",
             "--all-targets",
             "--locked",
+            "--features",
+            "vetflow-core/schema",
             "--",
             "-D",
             "warnings",
@@ -42,6 +44,8 @@ CHECKS = {
             "--workspace",
             "--exclude",
             "vetflow-py",
+            "--features",
+            "vetflow-core/schema",
             "--locked",
             "--fail-under-lines",
             str(RUST_COVERAGE),
@@ -49,7 +53,7 @@ CHECKS = {
         ["cargo", "test", "--workspace", "--locked", "--doc"],
     ],
     "deny": [
-        ["cargo", "deny", "--locked", "check"],
+        ["cargo", "deny", "--locked", "--all-features", "check"],
     ],
     "python": [
         ["uv", "sync", "--locked"],
