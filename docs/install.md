@@ -23,6 +23,15 @@ vetflow --version
 python -c "import vetflow; print(vetflow.__version__)"
 ```
 
+The language model judges of `vf.judge` call providers through their own
+SDKs, which come as extras. `vetflow[anthropic]` brings the Anthropic SDK and
+`vetflow[openai]` the OpenAI one, which also reaches Ollama, vLLM, LM Studio
+and any other server compatible with the OpenAI API.
+
+```sh
+pip install 'vetflow[anthropic]'
+```
+
 ## Rust
 
 The crate `vetflow` holds the engine, the store, the daemon and the
