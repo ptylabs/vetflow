@@ -88,10 +88,26 @@ inspect runs without the key; showing content requires it.
 
 - Outputs are content-addressed, so a modified output no longer matches its
   hash.
-- Transitions and the journal form a hash chain; each entry includes the
-  hash of the previous one. `vetflow audit verify <run>` checks it.
+- The history of each run is a hash chain. A run starts it with the BLAKE3
+  hash of its own record, its project, flow, parameters and creation time.
+  Every transition then stores the hash of the one before it together with
+  its own columns and the verdicts written with it, people's decisions
+  included, and the run keeps the newest hash as its head.
+  `vetflow verify <run>` or `vetflow verify --all` walks the chain again,
+  reads every output back against its hash, and names the first transition,
+  verdict or output that no longer matches.
 - Approvals and manual actions are signed (Ed25519) with the actor's key, so
   "who approved this" can be proven, not just read.
+
+The chain proves less than it may seem. Changing a transition or a verdict,
+removing or reordering rows, or deleting the newest transitions of a run is
+caught, unless whoever did it also recomputed every hash after the change
+and the run's head. That takes knowing how vetflow builds them, but no
+secret, so the chain catches mistakes, careless edits and tools that write
+to the store directly, not a determined person with write access to the
+file. Signing the head with a key that person does not hold closes the gap
+and comes with identities in milestone 5. Task logs, control requests and
+the cache are outside the chain, and a pruned run leaves no trace at all.
 
 ### 5. Isolation and egress
 
@@ -170,7 +186,7 @@ What it guarantees:
 A failed handshake fails the attempt with a reason that starts with
 `handshake` and is not retried automatically. The engine says nothing to a
 task it refuses, it closes the socket. Handshakes time out after five seconds.
-Once the audit chain exists, failed handshakes will be recorded in it.
+Failed handshakes are not part of a run's history yet.
 
 On a local pipe the value is authentication, versioning and attempt binding
 more than secrecy; between machines it is also the encryption.

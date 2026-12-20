@@ -90,6 +90,11 @@ finished runs older than that, as [the command line chapter](cli.md#cleaning-up-
 explains. SQLite reuses the space it frees, so the file stops growing but does
 not shrink. `sqlite3 <store> VACUUM` shrinks it, while no run is writing.
 
+Each run's history is a hash chain, and `vetflow verify --all` checks that
+nothing in it was changed after it was written, as
+[the command line chapter](cli.md#checking-that-a-history-was-not-changed)
+shows.
+
 A copy of the file taken while runs are writing may be inconsistent. The
 `sqlite3` tool makes a safe copy at any time.
 
