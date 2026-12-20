@@ -1,6 +1,7 @@
 //! Random flows run on the real engine, checked against what `spec/Run.tla`
 //! promises. Each task fails its first attempts, may have a verifier that
-//! rejects the next ones, and depends on random earlier tasks. Without
+//! rejects the next ones, may wait for a person who turns down the first
+//! outputs they see, and depends on random earlier tasks. Without
 //! interruptions the result of every task is known in advance. With the run
 //! dropped at random moments and resumed, the history must still keep the
 //! invariants of the model. `PROPTEST_CASES` runs more cases.
@@ -14,19 +15,25 @@ use common::TempStore;
 use proptest::prelude::*;
 use serde_json::json;
 use vetflow_core::{
-    Engine, Flow, HistoryEntry, OnReject, RunFilter, RunState, Store, Task, TaskError, TaskState,
-    Verdict,
+    Control, Engine, Flow, HistoryEntry, OnReject, RunFilter, RunState, Store, Task, TaskError,
+    TaskState, Verdict,
 };
 
 /// How one task behaves. Attempt `n` of its body fails while `n <= fails`,
-/// and its verifier rejects the output while `n <= fails + rejects`. Either
-/// can be `ALWAYS`, so that an interrupted task does not pass just because its
-/// attempt numbers moved on.
+/// and its verifier rejects the output while `n <= fails + rejects`. With an
+/// approval, or a rejection under `Escalate`, a person decides, turning down
+/// the first `person_rejects` outputs of the task and accepting the rest.
+/// Any count can be `ALWAYS`, so that an interrupted task does not pass just
+/// because its attempt numbers moved on.
 #[derive(Debug, Clone)]
 struct Plan {
     fails: u32,
     retries: u32,
-    verifier: Option<(u32, OnReject)>,
+    /// How many outputs the verifier rejects, if the task has one.
+    verifier: Option<u32>,
+    on_reject: OnReject,
+    approval: bool,
+    person_rejects: u32,
     /// Earlier tasks it runs after.
     deps: Vec<usize>,
     /// How long the body takes, in milliseconds.
@@ -34,6 +41,13 @@ struct Plan {
 }
 
 const ALWAYS: u32 = 1000;
+
+impl Plan {
+    /// Whether something still decides on an output after the body.
+    fn checked(&self) -> bool {
+        self.verifier.is_some() || self.approval
+    }
+}
 
 fn name(i: usize) -> String {
     format!("t{i}")
@@ -44,6 +58,7 @@ fn policy() -> impl Strategy<Value = OnReject> {
         (0..3u32).prop_map(OnReject::Retry),
         (0..3u32).prop_map(OnReject::Repair),
         Just(OnReject::Abort),
+        Just(OnReject::Escalate),
     ]
 }
 
@@ -55,7 +70,10 @@ fn plans() -> impl Strategy<Value = Vec<Plan>> {
     let task = (
         times(),
         0..3u32,
-        proptest::option::of((times(), policy())),
+        proptest::option::of(times()),
+        policy(),
+        any::<bool>(),
+        times(),
         any::<u8>(),
         0..4u64,
     );
@@ -63,13 +81,23 @@ fn plans() -> impl Strategy<Value = Vec<Plan>> {
         tasks
             .into_iter()
             .enumerate()
-            .map(|(i, (fails, retries, verifier, mask, sleep))| Plan {
-                fails,
-                retries,
-                verifier,
-                deps: (0..i).filter(|d| mask & (1 << d) != 0).collect(),
-                sleep,
-            })
+            .map(
+                |(
+                    i,
+                    (fails, retries, verifier, on_reject, approval, person_rejects, mask, sleep),
+                )| {
+                    Plan {
+                        fails,
+                        retries,
+                        verifier,
+                        on_reject,
+                        approval,
+                        person_rejects,
+                        deps: (0..i).filter(|d| mask & (1 << d) != 0).collect(),
+                        sleep,
+                    }
+                },
+            )
             .collect()
     })
 }
@@ -87,19 +115,21 @@ fn flow(plans: &[Plan], max_parallel: usize) -> Flow {
         })
         .after(plan.deps.iter().map(|&d| name(d)))
         .retries(plan.retries)
-        .retry_delay(Duration::ZERO);
-        if let Some((rejects, on_reject)) = plan.verifier {
+        .retry_delay(Duration::ZERO)
+        .on_reject(plan.on_reject);
+        if let Some(rejects) = plan.verifier {
             let last_rejected = fails + rejects;
-            task = task
-                .verify("enough", move |ctx| async move {
-                    let attempt = ctx.output.as_u64().unwrap_or(0);
-                    Ok(if attempt <= u64::from(last_rejected) {
-                        Verdict::Reject(format!("attempt {attempt} is rejected"))
-                    } else {
-                        Verdict::Pass
-                    })
+            task = task.verify("enough", move |ctx| async move {
+                let attempt = ctx.output.as_u64().unwrap_or(0);
+                Ok(if attempt <= u64::from(last_rejected) {
+                    Verdict::Reject(format!("attempt {attempt} is rejected"))
+                } else {
+                    Verdict::Pass
                 })
-                .on_reject(on_reject);
+            });
+        }
+        if plan.approval {
+            task = task.approve("people");
         }
         flow = flow.task(task);
     }
@@ -125,43 +155,66 @@ fn expected(plans: &[Plan]) -> Vec<Expected> {
             });
             continue;
         }
-        if plan.fails > plan.retries {
-            out.push(Expected {
-                state: TaskState::Failed,
-                attempts: plan.retries + 1,
-                aborts: false,
-            });
-            continue;
-        }
-        let Some((rejects, on_reject)) = plan.verifier else {
-            out.push(Expected {
-                state: TaskState::Done,
-                attempts: plan.fails + 1,
-                aborts: false,
-            });
-            continue;
-        };
-        let allowed = match on_reject {
-            OnReject::Retry(n) | OnReject::Repair(n) => n,
-            OnReject::Abort => 0,
-            // Nobody decides in these runs, so the plans never escalate.
-            OnReject::Escalate => unreachable!("plans never escalate"),
-        };
-        out.push(if rejects > allowed {
-            Expected {
-                state: TaskState::Failed,
-                attempts: plan.fails + allowed + 1,
-                aborts: on_reject == OnReject::Abort,
-            }
-        } else {
-            Expected {
-                state: TaskState::Verified,
-                attempts: plan.fails + rejects + 1,
-                aborts: false,
-            }
-        });
+        out.push(expected_task(plan));
     }
     out
+}
+
+/// Plays one task attempt by attempt, as the engine runs it.
+fn expected_task(plan: &Plan) -> Expected {
+    let allowed = match plan.on_reject {
+        OnReject::Retry(n) | OnReject::Repair(n) => n,
+        OnReject::Abort | OnReject::Escalate => 0,
+    };
+    let ends = |state, attempts, aborts| Expected {
+        state,
+        attempts,
+        aborts,
+    };
+    let (mut retries, mut rejections, mut decisions) = (0, 0, 0);
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        if attempt <= plan.fails {
+            if retries == plan.retries {
+                return ends(TaskState::Failed, attempt, false);
+            }
+            retries += 1;
+            continue;
+        }
+        let verifier_rejects = plan
+            .verifier
+            .is_some_and(|rejects| attempt <= plan.fails + rejects);
+        if verifier_rejects && plan.on_reject == OnReject::Escalate {
+            // The person takes over the rejection, and turning it down too
+            // fails the task.
+            decisions += 1;
+            let state = if decisions > plan.person_rejects {
+                TaskState::Verified
+            } else {
+                TaskState::Failed
+            };
+            return ends(state, attempt, false);
+        }
+        let person_rejects = !verifier_rejects && plan.approval && {
+            decisions += 1;
+            decisions <= plan.person_rejects
+        };
+        if verifier_rejects || person_rejects {
+            if rejections == allowed {
+                let aborts = plan.on_reject == OnReject::Abort;
+                return ends(TaskState::Failed, attempt, aborts);
+            }
+            rejections += 1;
+            continue;
+        }
+        let state = if plan.checked() {
+            TaskState::Verified
+        } else {
+            TaskState::Done
+        };
+        return ends(state, attempt, false);
+    }
 }
 
 fn run_state_of(states: &[TaskState]) -> RunState {
@@ -178,16 +231,53 @@ fn engine(store: &TempStore) -> Engine {
     Engine::new(&store.0).poll_interval(Duration::from_millis(2))
 }
 
+/// The person of every plan: how many decisions they have sent per task.
+struct People<'a> {
+    plans: &'a [Plan],
+    sent: Vec<u32>,
+}
+
+impl People<'_> {
+    /// Decides on every task the run waits for, turning down the first
+    /// `person_rejects` outputs of each.
+    fn decide(&mut self, store: &TempStore, run_id: &str) {
+        let mut store = Store::open(&store.0).unwrap();
+        for snapshot in store.task_states(run_id).unwrap() {
+            if snapshot.state != TaskState::Waiting {
+                continue;
+            }
+            let i = snapshot.task[1..].parse::<usize>().unwrap();
+            self.sent[i] += 1;
+            let (action, reason) = if self.sent[i] <= self.plans[i].person_rejects {
+                (Control::Reject, Some("not yet"))
+            } else {
+                (Control::Approve, None)
+            };
+            store
+                .request(run_id, action, Some(&snapshot.task), "person", reason)
+                .unwrap();
+        }
+    }
+}
+
 /// Runs the flow, dropping the run after each of `stops` milliseconds and
-/// resuming it, then lets the last resume finish. Returns the run id.
-async fn run_with_stops(store: &TempStore, flow: &Flow, stops: &[u64]) -> String {
+/// resuming it, then lets the last resume finish. Whenever the run stops to
+/// wait for people, they decide and it is resumed. Returns the run id.
+async fn run_with_stops(store: &TempStore, flow: &Flow, plans: &[Plan], stops: &[u64]) -> String {
     let engine = engine(store);
+    let mut people = People {
+        plans,
+        sent: vec![0; plans.len()],
+    };
     let mut run_id: Option<String> = None;
-    for &ms in stops {
-        let limit = Duration::from_millis(ms);
-        let result = match &run_id {
-            None => tokio::time::timeout(limit, engine.run(flow, json!({}))).await,
-            Some(id) => tokio::time::timeout(limit, engine.resume(flow, id)).await,
+    let mut stops = stops.iter();
+    loop {
+        let limit = stops.next().map(|&ms| Duration::from_millis(ms));
+        let result = match (&run_id, limit) {
+            (None, Some(limit)) => tokio::time::timeout(limit, engine.run(flow, json!({}))).await,
+            (Some(id), Some(limit)) => tokio::time::timeout(limit, engine.resume(flow, id)).await,
+            (None, None) => Ok(engine.run(flow, json!({})).await),
+            (Some(id), None) => Ok(engine.resume(flow, id).await),
         };
         if run_id.is_none() {
             let runs = Store::open(&store.0)
@@ -196,17 +286,13 @@ async fn run_with_stops(store: &TempStore, flow: &Flow, stops: &[u64]) -> String
                 .unwrap();
             run_id = Some(runs[0].id.clone());
         }
-        if let Ok(report) = result {
-            report.unwrap();
-            return run_id.unwrap();
+        let Ok(report) = result else { continue };
+        let report = report.unwrap();
+        let id = run_id.clone().unwrap();
+        if report.state != RunState::Waiting {
+            return id;
         }
-    }
-    match run_id {
-        None => engine.run(flow, json!({})).await.unwrap().run_id,
-        Some(id) => {
-            engine.resume(flow, &id).await.unwrap();
-            id
-        }
+        people.decide(store, &id);
     }
 }
 
@@ -220,6 +306,7 @@ fn check_history(plans: &[Plan], history: &[HistoryEntry]) -> Vec<TaskState> {
     let mut retries_used = vec![0u32; plans.len()];
     let mut rejections_used = vec![0u32; plans.len()];
     let mut closed = None;
+    let mut run_waits = false;
 
     for entry in history {
         assert!(closed.is_none(), "{entry:?} came after the run closed");
@@ -228,9 +315,20 @@ fn check_history(plans: &[Plan], history: &[HistoryEntry]) -> Vec<TaskState> {
             if state.is_terminal() {
                 closed = Some(state);
             }
+            run_waits = state == RunState::Waiting;
             continue;
         };
+        let by_person = entry.actor.starts_with("user:");
         let i = index[task];
+        // While the run waits nothing moves until a person decides. A turned
+        // down output that fails its task is recorded by the scheduler.
+        let decided = by_person
+            || current[i] == Some(TaskState::Waiting) && entry.state == TaskState::Failed.as_str();
+        assert!(
+            !run_waits || decided,
+            "{entry:?} moved while the run waited"
+        );
+        run_waits = false;
         let plan = &plans[i];
         let state: TaskState = entry.state.parse().unwrap();
         let previous = current[i];
@@ -246,11 +344,22 @@ fn check_history(plans: &[Plan], history: &[HistoryEntry]) -> Vec<TaskState> {
                 state,
                 TaskState::Done | TaskState::Pending | TaskState::Failed | TaskState::Cancelled
             ),
-            // `done` is final unless a verifier still has to decide.
-            Some(TaskState::Done) if plan.verifier.is_some() => matches!(
-                state,
-                TaskState::Verified | TaskState::Pending | TaskState::Failed | TaskState::Cancelled
-            ),
+            // `done` is final unless a verifier or a person still has to
+            // decide. With an approval only a person makes it `verified`.
+            Some(TaskState::Done) if plan.checked() => match state {
+                TaskState::Verified => !plan.approval,
+                TaskState::Waiting => plan.approval || plan.on_reject == OnReject::Escalate,
+                TaskState::Pending | TaskState::Failed | TaskState::Cancelled => true,
+                _ => false,
+            },
+            // Only a person's decision ends the wait.
+            Some(TaskState::Waiting) => {
+                matches!(
+                    state,
+                    TaskState::Verified | TaskState::Pending | TaskState::Failed
+                ) && (by_person || state == TaskState::Failed)
+                    || state == TaskState::Cancelled
+            }
             Some(_) => false,
         };
         assert!(
@@ -264,7 +373,7 @@ fn check_history(plans: &[Plan], history: &[HistoryEntry]) -> Vec<TaskState> {
             assert_eq!(entry.attempt, last_attempt[i] + 1, "{entry:?}");
             last_attempt[i] = entry.attempt;
             for &d in &plan.deps {
-                let wanted = if plans[d].verifier.is_some() {
+                let wanted = if plans[d].checked() {
                     TaskState::Verified
                 } else {
                     TaskState::Done
@@ -279,11 +388,11 @@ fn check_history(plans: &[Plan], history: &[HistoryEntry]) -> Vec<TaskState> {
             retries_used[i] += 1;
             assert!(retries_used[i] <= plan.retries, "{task} retried too often");
         }
-        if state == TaskState::Pending && entry.actor == "verifier" {
+        if state == TaskState::Pending && (entry.actor == "verifier" || by_person) {
             rejections_used[i] += 1;
-            let allowed = match plan.verifier {
-                Some((_, OnReject::Retry(n) | OnReject::Repair(n))) => n,
-                _ => 0,
+            let allowed = match plan.on_reject {
+                OnReject::Retry(n) | OnReject::Repair(n) => n,
+                OnReject::Abort | OnReject::Escalate => 0,
             };
             assert!(rejections_used[i] <= allowed, "{task} ran again too often");
         }
@@ -297,8 +406,8 @@ fn check_history(plans: &[Plan], history: &[HistoryEntry]) -> Vec<TaskState> {
         .collect();
     for (i, state) in finals.iter().enumerate() {
         let finished = match state {
-            TaskState::Done => plans[i].verifier.is_none(),
-            TaskState::Pending | TaskState::Running => false,
+            TaskState::Done => !plans[i].checked(),
+            TaskState::Pending | TaskState::Running | TaskState::Waiting => false,
             _ => true,
         };
         assert!(finished, "the run closed with t{i} {state}");
@@ -323,7 +432,7 @@ proptest! {
     fn an_uninterrupted_run_ends_as_predicted(plans in plans(), max_parallel in 1..4usize) {
         let store = TempStore::new();
         let flow = flow(&plans, max_parallel);
-        let run_id = runtime().block_on(run_with_stops(&store, &flow, &[]));
+        let run_id = runtime().block_on(run_with_stops(&store, &flow, &plans, &[]));
         let history = Store::open(&store.0).unwrap().history(&run_id).unwrap();
         let finals = check_history(&plans, &history);
 
@@ -355,7 +464,7 @@ proptest! {
     ) {
         let store = TempStore::new();
         let flow = flow(&plans, max_parallel);
-        let run_id = runtime().block_on(run_with_stops(&store, &flow, &stops));
+        let run_id = runtime().block_on(run_with_stops(&store, &flow, &plans, &stops));
         let history = Store::open(&store.0).unwrap().history(&run_id).unwrap();
         check_history(&plans, &history);
     }
@@ -369,6 +478,9 @@ fn the_history_check_catches_a_finished_task_that_runs_again() {
         fails: 0,
         retries: 0,
         verifier: None,
+        on_reject: OnReject::default(),
+        approval: false,
+        person_rejects: 0,
         deps: vec![],
         sleep: 0,
     }];
