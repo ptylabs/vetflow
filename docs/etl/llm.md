@@ -51,44 +51,46 @@ def write(facts: dict) -> Edition:
 ## Check it with a second call
 
 A second call that compares the text with the facts catches much of what the
-first one gets wrong. Feed its objections back to the writer and try again,
-a few times at most.
+first one gets wrong. `vf.judge` makes that call after the task returns, and
+`vf.repair` feeds its objections back to the writer for the next draft, a
+few times at most.
 
 ```python
-@vf.task(retries=2, timeout=900)
-def write_and_check(facts: dict) -> Edition:
-    objections: list[str] = []
-    for _ in range(3):
-        draft = write_draft(facts, objections)
-        review = review_draft(draft, facts)
-        if review.approved:
-            return draft
-        objections = review.objections
-    raise ValueError("rejected three times: " + "; ".join(objections))
+# Prices from the provider's price list. These are only an example.
+claude = vf.anthropic("claude-haiku-5-5", price=(1.0, 5.0))
+
+CHECKED = vf.judge(
+    "Does every figure, name, date and source in the edition come from the"
+    " facts, without presenting a correlation as a cause?",
+    claude,
+    sees=["facts"],
+)
+
+
+@vf.task(retries=2, timeout=900, verify=[vf.schema(), CHECKED], on_reject=vf.repair(2))
+def write(facts: dict, feedback: vf.Feedback) -> Edition:
+    return write_draft(facts, objections=feedback)
 ```
 
-The writer and the reviewer are in one task because the objections have to
-reach the next draft, and only the final, approved draft is worth storing.
-After three rejections the task fails, and vetflow's retries start the whole
-exchange again.
+After the third rejection the task fails. Each rejected draft stays in the
+history with the judge's reason and the tokens and cost of the call, so you
+can see what the judge objected to and what the drafts cost.
+[Checking outputs](../verification.md) covers judges in full.
 
-Tune the reviewer as carefully as the writer. In the newsroom test the first
+Tune the judge as carefully as the writer. In the newsroom test the first
 reviewer rejected nearly everything, and the first edition took nine drafts
-over three attempts. Once its prompt said to reject only wrong figures, names,
+over three attempts. Once its question asked only about wrong figures, names,
 dates or sources, and correlation presented as cause, the editions of the
-night needed one or two drafts each. A reviewer is not a guarantee either.
-The one that let "Chess.com" through had read the facts.
-
-vetflow does not see the drafts, the objections or their cost, since they
-happen inside one task. Verifiers that run after a task, with the objections
-fed back by vetflow itself and recorded in the history, are designed in
-[Verification](../design/verification.md).
+night needed one or two drafts each. A judge is not a guarantee either. The
+one that let "Chess.com" through had read the facts.
 
 ## Count the money
 
 Every call costs something, including the drafts that were rejected and the
-attempts that failed. Add up the cost of every call where someone will see it,
-in a table or a counter, not only in the output of the task that succeeded.
+attempts that failed. The judge's calls are stored with its verdicts, but the
+writer's calls happen inside the task, where vetflow does not see them. Add up
+their cost where someone will see it, in a table or a counter, not only in the
+output of the task that succeeded.
 
 ```python
 def record_cost(usd: float) -> None:

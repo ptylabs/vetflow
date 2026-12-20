@@ -1,0 +1,48 @@
+name: Live
+
+# Runs the judges against the real model providers once a night. It never
+# gates a pull request. When it fails it opens an issue, or comments on the
+# one already open, so a provider change does not go unnoticed. Each provider
+# runs only when its key is set as a repository secret.
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  judges:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv run pytest -q python/tests/test_judge_live.py -rs
+        env:
+          VETFLOW_LIVE: "1"
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          VETFLOW_LIVE_ANTHROPIC_MODEL: ${{ vars.VETFLOW_LIVE_ANTHROPIC_MODEL }}
+          VETFLOW_LIVE_OPENAI_MODEL: ${{ vars.VETFLOW_LIVE_OPENAI_MODEL }}
+      - name: Report the failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          open=$(gh issue list --label live-failure --state open --json number --jq '.[0].number')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "Failed again: $RUN_URL"
+          else
+            gh label create live-failure --color B60205 --force \
+              --description "The nightly live job against real providers failed"
+            gh issue create --label live-failure \
+              --title "The nightly live job failed" \
+              --body "The judges failed against a real provider: $RUN_URL"
+          fi

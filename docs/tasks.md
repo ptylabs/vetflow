@@ -81,7 +81,7 @@ before it is stored. A mismatch fails the task with a `TypeError` that says
 where, such as `output at 0.valid: Input should be a valid boolean, unable to
 interpret input`, unless the task has `vf.schema()`, which turns it into a
 rejection that `vf.repair` can act on, as
-[Checking an output before it counts](failures.md#checking-an-output-before-it-counts)
+[Checking outputs](verification.md)
 shows. Without hints, a task takes and returns plain JSON values.
 
 Because every output is stored, outputs should stay small, in the order of
@@ -280,7 +280,7 @@ closure can take a clone of `ctx.cancel` and stop early when
 | `secrets` | Keys and passwords the task receives, see [Secrets](secrets.md). |
 | `depends_on` | Tasks that must finish first without passing their output. |
 | `run_if` | When the task runs, given how its dependencies ended, see [Tasks that run after a failure](failures.md#tasks-that-run-after-a-failure). |
-| `verify`, `on_reject` | Verifiers that check each output before it counts, and what a rejection does, see [Checking an output before it counts](failures.md#checking-an-output-before-it-counts). |
+| `verify`, `on_reject` | Verifiers that check each output before it counts, and what a rejection does, see [Checking outputs](verification.md). |
 
 In Rust each option is a method of `Task`, as in `.cache(true)`,
 `.retries(3)`, `.retry_delay(Duration::from_secs(5))`,
