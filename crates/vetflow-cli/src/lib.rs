@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{CommandFactory, Parser, Subcommand};
-use vetflow_core::{Control, RunFilter, RunState, Store};
+use vetflow_core::{Content, Control, RunFilter, RunState, Store};
 
 #[derive(Parser)]
 #[command(name = "vetflow", version, about = "Inspect and control vetflow runs")]
@@ -86,6 +86,14 @@ enum Command {
     /// Delete finished runs older than an age, with their history, their
     /// outputs and the cache entries that point at them. Running, paused and
     /// waiting runs stay.
+    /// Destroy the key of a finished run, so its params, outputs, logs and
+    /// reasons can never be read again. Its states, times and history stay,
+    /// and the cache computes its outputs again. There is no undo, so it
+    /// takes the full run id.
+    Shred {
+        /// The full id of the run.
+        run: String,
+    },
     Prune {
         /// Such as `30d`, `12h` or `2w`.
         #[arg(long, value_parser = parse_age)]
@@ -331,6 +339,7 @@ fn run(cli: &Cli) -> Result {
             older_than,
             dry_run,
         } => prune(&mut store, *older_than, *dry_run, cli.json),
+        Command::Shred { run } => shred(&mut store, run, cli.json),
         Command::Watch { run } => watch::watch(&store, run.as_deref(), cli.json),
         Command::Task { target } => task(&store, target, cli.json),
         Command::Logs {
@@ -457,6 +466,34 @@ fn prune(store: &mut Store, older_than: Duration, dry_run: bool, json: bool) -> 
     Ok(())
 }
 
+fn shred(store: &mut Store, run: &str, json: bool) -> Result {
+    let run_id = store.resolve_run(run)?;
+    if run_id != run.to_ascii_uppercase() {
+        return Err(format!("give the full run id to shred it, such as {run_id}").into());
+    }
+    let shredded = store.shred(&run_id)?;
+    if json {
+        let out = serde_json::json!({ "run": run_id, "shredded_now": shredded });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else if shredded {
+        println!("shredded run {run_id}, its content cannot be read any more");
+    } else {
+        println!("run {run_id} was shredded already");
+    }
+    Ok(())
+}
+
+/// Why the content of a run is not shown, or `None` when it can be read.
+fn unreadable(content: &Content) -> Option<String> {
+    match content {
+        Content::Readable => None,
+        Content::Shredded => Some("the content of this run was shredded".into()),
+        Content::NoKey(why) => Some(format!(
+            "the content of this run is encrypted and cannot be read here: {why}"
+        )),
+    }
+}
+
 /// `1 run`, `2 runs`.
 fn plural(count: usize, one: &str, many: &str) -> String {
     let word = if count == 1 { one } else { many };
@@ -491,14 +528,19 @@ fn runs(store: &Store, filter: RunFilter<'_>, limit: u32, json: bool) -> Result 
 fn show(store: &Store, run: &str, json: bool) -> Result {
     let run_id = store.resolve_run(run)?;
     let info = store.run_info(&run_id)?;
+    let content = store.content(&run_id)?;
+    let params = match content {
+        Content::Readable => Some(store.params(&run_id)?),
+        _ => None,
+    };
     let history = store.history(&run_id)?;
     let now = now_ms();
     let run_row = view::run(&history, now);
     let tasks = view::tasks(&history, now);
     if json {
         let out = serde_json::json!({
-            "id": run_id, "project": info.project, "flow": info.flow, "params": info.params,
-            "run": run_row, "tasks": tasks,
+            "id": run_id, "project": info.project, "flow": info.flow, "params": params,
+            "content": content, "run": run_row, "tasks": tasks,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
@@ -511,6 +553,9 @@ fn show(store: &Store, run: &str, json: bool) -> Result {
         output::or_dash(run_row.started_at.map(output::time)),
         output::or_dash(run_row.duration_ms.map(output::duration)),
     );
+    if let Some(why) = unreadable(&content) {
+        println!("{why}\n");
+    }
     let reasons: Vec<String> = tasks
         .iter()
         .filter(|t| matches!(t.state.as_str(), "failed" | "cancelled"))
@@ -555,8 +600,11 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
     let row = view::tasks(&history, now_ms())
         .pop()
         .ok_or_else(|| format!("run {run_id} has no task `{name}`"))?;
+    let content = store.content(&run_id)?;
     let output = match history.iter().rev().find_map(|e| e.output.as_deref()) {
-        Some(hash) if row.state == "done" || row.state == "verified" => {
+        Some(hash)
+            if content == Content::Readable && (row.state == "done" || row.state == "verified") =>
+        {
             Some(store.get_blob(&run_id, hash)?)
         }
         _ => None,
@@ -573,6 +621,7 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
             "history": history,
             "verdicts": verdicts,
             "output": output,
+            "content": content,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
@@ -584,6 +633,9 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
         output::or_dash(row.attempt_ms.map(output::duration)),
         output::or_dash(row.duration_ms.map(output::duration)),
     );
+    if let Some(why) = unreadable(&content) {
+        println!("{why}\n");
+    }
     let rows: Vec<Vec<String>> = history
         .into_iter()
         .map(|e| {

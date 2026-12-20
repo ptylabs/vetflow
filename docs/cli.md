@@ -219,6 +219,37 @@ entries nobody used since the cutoff go. `--dry-run`
 prints the same counts without deleting anything. The whole deletion is one
 transaction, so a prune that is interrupted deletes nothing.
 
+## Destroying the content of a run
+
+`shred` destroys the key of one finished run, so its params, outputs, logs,
+reasons and feedback can never be read again, in this store or in any copy
+made from now on. Its states, times, attempts and who acted stay, and its
+history still verifies. A cache entry that pointed at its outputs becomes a
+miss, so the task runs again the next time. There is no undo, so it takes the
+full run id and not a prefix.
+
+```sh
+vetflow shred 01MA2Q5M2DJ4VQ1E8ZK0R5W3TN
+```
+
+```text
+shredded run 01MA2Q5M2DJ4VQ1E8ZK0R5W3TN, its content cannot be read any more
+```
+
+SQLite overwrites the deleted key in the file at once. A copy of the store
+made before the shred, together with the master key, still opens the run, so
+backups need the same care. `show` and `task` then say that the content was
+shredded, and `logs` refuses.
+
+## Without the key
+
+The metadata of a store reads without its master key, such as on a machine
+the store was copied to without the key. `runs`, `show`, `task` and `watch`
+show states, attempts, times and verdicts, leave out the params, outputs and
+reasons, and say why. `verify` checks the whole history and says that it left
+the outputs out. `logs` needs the key. So does a rejection with its reason
+and a retry, while pause, resume and cancel work without it.
+
 ## Checking that a history was not changed
 
 Every transition of a run carries a hash of everything recorded before it,
@@ -239,7 +270,8 @@ It exits with an error when any run is broken, so it fits a scheduled check.
 The first transition that does not match is the one that was changed, or one
 before it whose hash someone recomputed. It also says when a verdict belongs
 to no transition, when an output is missing or no longer matches its hash, and
-when the newest transitions of a run are missing. What this does and does not
+when the newest transitions of a run are missing. Without the run's key, as
+after a shred, it checks everything but the outputs. What this does and does not
 prove is in [Security](security.md#4-integrity-and-audit).
 
 ## In scripts
@@ -289,6 +321,7 @@ vetflow retry <run>/<task>                  # re-run it and what depends on it
 vetflow approve <run>/<task>                # accept the output of a waiting task
 vetflow reject <run>/<task> --reason "..."  # turn it down, the reason is the feedback
 vetflow prune --older-than 30d [--dry-run]  # delete old finished runs
+vetflow shred <run>                         # destroy the content of a finished run for good
 vetflow verify <run> | --all                # check that histories were not changed
 vetflow key [backup <file> | restore <file> | rotate]  # the master key of the store
 

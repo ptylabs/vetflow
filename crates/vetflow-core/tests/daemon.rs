@@ -73,7 +73,7 @@ async fn starts_runs_on_schedule_and_records_why() {
         first.reason.as_deref(),
         Some(r#"cron * * * * * * UTC {"region":"eu"}"#)
     );
-    assert_eq!(s.run_info(&run).unwrap().params, json!({ "region": "eu" }));
+    assert_eq!(s.params(&run).unwrap(), json!({ "region": "eu" }));
 }
 
 #[tokio::test]

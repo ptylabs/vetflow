@@ -1,6 +1,6 @@
 //! `vetflow verify`: walks the hash chain of runs again, see `Store::verify`.
 
-use vetflow_core::{RunFilter, Store};
+use vetflow_core::{Content, RunFilter, Store};
 
 use crate::{Result, output};
 
@@ -18,17 +18,20 @@ pub fn verify(store: &Store, run: Option<&str>, json: bool) -> Result {
     let mut results = Vec::with_capacity(ids.len());
     for id in ids {
         let broken = store.verify(&id)?;
-        results.push((id, broken));
+        // Without the run's key the chain is checked, its outputs are not.
+        let outputs_checked = store.content(&id)? == Content::Readable;
+        results.push((id, broken, outputs_checked));
     }
-    let broken = results.iter().filter(|(_, b)| b.is_some()).count();
+    let broken = results.iter().filter(|(_, b, _)| b.is_some()).count();
 
     if json {
         let out: Vec<_> = results
             .iter()
-            .map(|(id, b)| {
+            .map(|(id, b, outputs_checked)| {
                 serde_json::json!({
                     "run": id,
                     "intact": b.is_none(),
+                    "outputs_checked": outputs_checked,
                     "break": b,
                     "problem": b.map(|b| b.to_string()),
                 })
@@ -38,9 +41,14 @@ pub fn verify(store: &Store, run: Option<&str>, json: bool) -> Result {
     } else {
         let rows: Vec<Vec<String>> = results
             .iter()
-            .map(|(id, b)| match b {
-                None => vec![id.clone(), "intact".into(), String::new()],
-                Some(b) => vec![id.clone(), "broken".into(), b.to_string()],
+            .map(|(id, b, outputs_checked)| match (b, outputs_checked) {
+                (None, true) => vec![id.clone(), "intact".into(), String::new()],
+                (None, false) => vec![
+                    id.clone(),
+                    "intact".into(),
+                    "outputs not checked, no key for them".into(),
+                ],
+                (Some(b), _) => vec![id.clone(), "broken".into(), b.to_string()],
             })
             .collect();
         print!("{}", output::table(&["RUN", "HISTORY", "PROBLEM"], &rows));
