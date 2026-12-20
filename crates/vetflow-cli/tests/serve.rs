@@ -70,7 +70,10 @@ fn serves_the_example_manifest_on_its_schedule() {
         .find(|t| t.task == "count")
         .unwrap();
     // The folder holds the manifest alone.
-    assert_eq!(store.get_blob(&count.output.unwrap()).unwrap(), json!(1));
+    assert_eq!(
+        store.get_blob(&run.id, &count.output.unwrap()).unwrap(),
+        json!(1)
+    );
     let report: Vec<String> = store
         .logs(&run.id, "report", None, 0)
         .unwrap()

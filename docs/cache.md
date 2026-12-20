@@ -33,7 +33,9 @@ Before a cached task runs, vetflow builds a key from
 
 If an earlier run of the same flow stored an output under the same key, the
 task becomes `done` straight away with that output, and its history says
-`cache hit`. Otherwise it runs, and when it succeeds its output
+`cache hit`. The run keeps its own copy of the output, sealed with its own
+key, and the cache points at that copy from then on, so deleting the earlier
+run does not empty the cache. Otherwise it runs, and when it succeeds its output
 is stored under the key. A failed attempt stores nothing.
 
 Since every run parameter is part of the key, a run with `city="Madrid"` and

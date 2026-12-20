@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 use crate::chain::{self, Break};
 use crate::keys::{self, Key, KeyLocation};
@@ -15,6 +16,15 @@ use crate::verify::{NewVerdict, Usage, Verdict, VerdictEntry};
 use crate::{Error, Overlap, RunState, TaskState, schema};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What a run's params are sealed for.
+const PARAMS_CONTEXT: &[u8] = b"vetflow params";
+
+/// What an output is sealed for: its id, so sealed data cannot be passed off
+/// as another output of the run.
+fn output_context(hash: &str) -> Vec<u8> {
+    format!("vetflow output {hash}").into_bytes()
+}
 
 /// serde_json refuses to read JSON nested deeper than this, so the store
 /// refuses to write it rather than keep a value it cannot read back.
@@ -181,6 +191,8 @@ pub struct Store {
     path: Option<PathBuf>,
     /// The master key once read or created, see `keys.rs`.
     master: std::cell::OnceCell<Key>,
+    /// The blob-id key once opened.
+    id_key: std::cell::OnceCell<Key>,
 }
 
 impl Store {
@@ -201,6 +213,7 @@ impl Store {
             conn,
             path: (!in_memory).then(|| path.to_path_buf()),
             master: std::cell::OnceCell::new(),
+            id_key: std::cell::OnceCell::new(),
         })
     }
 
@@ -304,8 +317,6 @@ impl Store {
     }
 
     /// The data key of a run, opened with the master key.
-    // Only the tests read run keys until content is encrypted with them.
-    #[cfg(test)]
     pub(crate) fn run_key(&self, run_id: &str) -> Result<Key, Error> {
         let sealed: Option<Vec<u8>> = self
             .conn
@@ -315,9 +326,23 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?;
-        let sealed = sealed.ok_or_else(|| Error::Key(format!("run {run_id} has no data key")))?;
+        let sealed = sealed.ok_or_else(|| Error::RunKeyGone(run_id.into()))?;
         let bytes = self.master()?.open(&sealed, &keys::run_context(run_id))?;
         Key::from_slice(&bytes)
+    }
+
+    /// The key that turns an output into its blob id, opened with the master
+    /// key.
+    fn id_key(&self) -> Result<&Key, Error> {
+        if let Some(key) = self.id_key.get() {
+            return Ok(key);
+        }
+        let master = self.master()?;
+        let (_, sealed) = self
+            .store_key_row()?
+            .ok_or_else(|| Error::Key("the store has no master key yet".into()))?;
+        let key = Key::from_slice(&master.open(&sealed, keys::STORE_CONTEXT)?)?;
+        Ok(self.id_key.get_or_init(|| key))
     }
 
     /// Writes the master key to `file`, readable only by its owner. An
@@ -569,7 +594,7 @@ impl Store {
     }
 
     pub fn run_info(&self, run_id: &str) -> Result<RunInfo, Error> {
-        let row: Option<(String, String, String)> = self
+        let row: Option<(String, String, Vec<u8>)> = self
             .conn
             .query_row(
                 "SELECT project, flow, params FROM runs WHERE id = ?1",
@@ -578,10 +603,11 @@ impl Store {
             )
             .optional()?;
         let (project, flow, params) = row.ok_or_else(|| Error::RunNotFound(run_id.into()))?;
+        let params = self.run_key(run_id)?.open(&params, PARAMS_CONTEXT)?;
         Ok(RunInfo {
             project,
             flow,
-            params: serde_json::from_str(&params)?,
+            params: serde_json::from_slice(&params)?,
         })
     }
 
@@ -650,9 +676,7 @@ impl Store {
         // Emptied first in case an earlier call left rows behind.
         tx.execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS pruned_runs (id TEXT PRIMARY KEY);
-             CREATE TEMP TABLE IF NOT EXISTS pruned_blobs (hash TEXT PRIMARY KEY);
-             DELETE FROM pruned_runs;
-             DELETE FROM pruned_blobs;",
+             DELETE FROM pruned_runs;",
         )?;
         tx.execute(
             "INSERT INTO pruned_runs
@@ -663,24 +687,21 @@ impl Store {
                     ORDER BY seq DESC LIMIT 1) IN ('succeeded', 'failed', 'cancelled')",
             [before],
         )?;
+        // A cache entry whose newest copy was in a deleted run goes with it.
         tx.execute_batch(
-            "INSERT OR IGNORE INTO pruned_blobs
-             SELECT output FROM transitions
-             WHERE output IS NOT NULL AND run_id IN (SELECT id FROM pruned_runs);
+            "DELETE FROM cache WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM transitions WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM controls WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM logs WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM verdicts WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM run_keys WHERE run_id IN (SELECT id FROM pruned_runs);",
         )?;
-        let runs = tx.execute(
-            "DELETE FROM runs WHERE id IN (SELECT id FROM pruned_runs)",
+        let blobs = tx.execute(
+            "DELETE FROM blobs WHERE run_id IN (SELECT id FROM pruned_runs)",
             [],
         )?;
-        let blobs = tx.execute(
-            "DELETE FROM blobs WHERE hash IN (SELECT hash FROM pruned_blobs)
-               AND hash NOT IN (SELECT output FROM transitions WHERE output IS NOT NULL)
-               AND hash NOT IN (SELECT output FROM cache)",
+        let runs = tx.execute(
+            "DELETE FROM runs WHERE id IN (SELECT id FROM pruned_runs)",
             [],
         )?;
         if dry_run {
@@ -948,7 +969,7 @@ impl Store {
         // One read transaction, so a run still being written is checked as
         // of a single moment.
         let tx = self.conn.unchecked_transaction()?;
-        let run: Option<(String, String, String, i64, String)> = tx
+        let run: Option<(String, String, Vec<u8>, i64, String)> = tx
             .query_row(
                 "SELECT project, flow, params, created_at, head FROM runs WHERE id = ?1",
                 [run_id],
@@ -1030,15 +1051,10 @@ impl Store {
             if chain::link(&prev, &link, &own) != stored {
                 return Ok(Some(Break::Transition(seq)));
             }
-            if let Some(output) = &output {
-                let data: Option<Vec<u8>> = tx
-                    .query_row("SELECT data FROM blobs WHERE hash = ?1", [output], |r| {
-                        r.get(0)
-                    })
-                    .optional()?;
-                if data.is_none_or(|data| blake3::hash(&data).to_hex().as_str() != output) {
-                    return Ok(Some(Break::Output(seq)));
-                }
+            if let Some(output) = &output
+                && !self.output_matches(&tx, run_id, output)?
+            {
+                return Ok(Some(Break::Output(seq)));
             }
             prev = stored;
         }
@@ -1052,40 +1068,72 @@ impl Store {
         Ok(None)
     }
 
-    /// Stores `value` once, under the BLAKE3 hash of its JSON, and returns the
-    /// hash and the size in bytes.
-    pub(crate) fn put_blob(&self, value: &Value) -> Result<(String, usize), Error> {
-        let data = serde_json::to_vec(value)?;
-        let hash = blake3::hash(&data).to_hex().to_string();
+    /// Whether output `hash` of `run_id` is there, opens with the run's key
+    /// and still has that id.
+    fn output_matches(&self, conn: &Connection, run_id: &str, hash: &str) -> Result<bool, Error> {
+        let sealed: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT data FROM blobs WHERE run_id = ?1 AND hash = ?2",
+                [run_id, hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(sealed) = sealed else {
+            return Ok(false);
+        };
+        let data = match self.run_key(run_id)?.open(&sealed, &output_context(hash)) {
+            Ok(data) => data,
+            Err(Error::Decrypt) => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        let id = blake3::keyed_hash(self.id_key()?.as_bytes(), &data);
+        Ok(id.to_hex().as_str() == hash)
+    }
+
+    /// Stores `value` as an output of `run_id`, sealed with the run's key,
+    /// and returns its id and its size in bytes. The id is the BLAKE3 of the
+    /// JSON keyed with the store's blob-id key, so the same value gets the
+    /// same id in every run of this store and an unrelated id anywhere else.
+    pub(crate) fn put_blob(&self, run_id: &str, value: &Value) -> Result<(String, usize), Error> {
+        let data = Zeroizing::new(serde_json::to_vec(value)?);
+        let hash = blake3::keyed_hash(self.id_key()?.as_bytes(), &data)
+            .to_hex()
+            .to_string();
+        let sealed = self.run_key(run_id)?.seal(&data, &output_context(&hash))?;
         self.conn.execute(
-            "INSERT OR IGNORE INTO blobs (hash, data) VALUES (?1, ?2)",
-            params![hash, data],
+            "INSERT OR IGNORE INTO blobs (run_id, hash, data) VALUES (?1, ?2, ?3)",
+            params![run_id, hash, sealed],
         )?;
         Ok((hash, data.len()))
     }
 
-    pub fn get_blob(&self, hash: &str) -> Result<Value, Error> {
-        let data: Vec<u8> =
-            self.conn
-                .query_row("SELECT data FROM blobs WHERE hash = ?1", [hash], |r| {
-                    r.get(0)
-                })?;
+    /// An output of `run_id`, opened with the run's key.
+    pub fn get_blob(&self, run_id: &str, hash: &str) -> Result<Value, Error> {
+        let sealed: Vec<u8> = self.conn.query_row(
+            "SELECT data FROM blobs WHERE run_id = ?1 AND hash = ?2",
+            [run_id, hash],
+            |r| r.get(0),
+        )?;
+        let data = self.run_key(run_id)?.open(&sealed, &output_context(hash))?;
         Ok(serde_json::from_slice(&data)?)
     }
 
-    pub(crate) fn cache_get(&self, key: &str) -> Result<Option<String>, Error> {
+    /// The run holding the newest copy of a cached output, and its id.
+    pub(crate) fn cache_get(&self, key: &str) -> Result<Option<(String, String)>, Error> {
         Ok(self
             .conn
-            .query_row("SELECT output FROM cache WHERE key = ?1", [key], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT run_id, output FROM cache WHERE key = ?1",
+                [key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?)
     }
 
-    pub(crate) fn cache_put(&self, key: &str, output: &str) -> Result<(), Error> {
+    pub(crate) fn cache_put(&self, key: &str, run_id: &str, output: &str) -> Result<(), Error> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO cache (key, output, at) VALUES (?1, ?2, ?3)",
-            params![key, output, now_ms()],
+            "INSERT OR REPLACE INTO cache (key, run_id, output, at) VALUES (?1, ?2, ?3, ?4)",
+            params![key, run_id, output, now_ms()],
         )?;
         Ok(())
     }
@@ -1257,7 +1305,8 @@ fn insert_run(
         return Err(Error::TooDeep("the params".into()));
     }
     let id = ulid::Ulid::generate().to_string();
-    let params = params.to_string();
+    let run_key = Key::random()?;
+    let params = run_key.seal(params.to_string().as_bytes(), PARAMS_CONTEXT)?;
     let created_at = now_ms();
     let head = chain::start(&chain::RunRecord {
         id: &id,
@@ -1272,10 +1321,12 @@ fn insert_run(
         params![id, project, flow, params, created_at, head],
     )?;
     conn.execute("INSERT INTO active_runs (run_id) VALUES (?1)", [&id])?;
-    let run_key = master.seal(Key::random()?.as_bytes(), &keys::run_context(&id))?;
     conn.execute(
         "INSERT INTO run_keys (run_id, key) VALUES (?1, ?2)",
-        params![id, run_key],
+        params![
+            id,
+            master.seal(run_key.as_bytes(), &keys::run_context(&id))?
+        ],
     )?;
     append(
         conn,

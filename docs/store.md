@@ -84,7 +84,7 @@ network file systems such as NFS or SMB.
 ## Size and backups
 
 The store grows with every run, since history is never rewritten and outputs
-are kept. In the newsroom experiment, about 600 runs with small outputs over
+are kept, one copy in every run that made or reused them. In the newsroom experiment, about 600 runs with small outputs over
 one night left a store of 7 MB. `vetflow prune --older-than 30d` deletes the
 finished runs older than that, as [the command line chapter](cli.md#cleaning-up-old-runs)
 explains. SQLite reuses the space it frees, so the file stops growing but does
@@ -102,8 +102,13 @@ A copy of the file taken while runs are writing may be inconsistent. The
 sqlite3 ~/.local/share/vetflow/store-v3.db ".backup 'vetflow-backup.db'"
 ```
 
-Anyone who can read the file can read every run and its outputs, since the
-content is not encrypted yet. On Linux and macOS the default folder is
+The parameters and outputs of every run are encrypted with the run's own
+key, so the file alone does not show them. The ids of outputs are keyed
+hashes, which tell nothing about what they hold either. Logs, verifier
+feedback and the reasons people give are still stored as they are until the
+rest of [#129](https://github.com/ptylabs/vetflow/issues/129) lands, and the
+names of projects, flows and tasks, states and times always stay readable. On
+Linux and macOS the default folder is
 created readable only by its owner. Secrets never reach the store, as
 [Secrets](secrets.md) explains.
 
@@ -111,9 +116,7 @@ created readable only by its owner. Secrets never reach the store, as
 
 The first run in a store makes a master key, which is kept outside the
 store, and every run gets its own data key, sealed with it and kept with the
-run. Encrypting outputs, parameters and logs with those keys is being added
-in [#129](https://github.com/ptylabs/vetflow/issues/129), and the keys exist
-already so that stores made from now on are ready for it.
+run. The run's parameters and outputs are encrypted with that data key.
 
 The master key goes in the operating system's keyring, the Keychain on
 macOS, the Credential Manager on Windows and the Secret Service on Linux.
@@ -135,7 +138,7 @@ vetflow key restore ~/vetflow-master.key
 vetflow key rotate
 ```
 
-Once the content is encrypted, losing the master key means losing it, so
+Losing the master key means losing the content of every run, so
 keep a backup somewhere other than the store, such as a password manager.
 `backup` writes the key to a new file readable only by you and never prints
 it. `restore` puts it back where the store looks for it, after checking that

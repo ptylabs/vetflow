@@ -750,7 +750,7 @@ async fn prune_deletes_old_runs_and_dry_run_only_counts() {
     let count = || json_of(&store.0, &["runs"]).as_array().unwrap().len();
 
     let would = json_of(&store.0, &["prune", "--older-than", "0s", "--dry-run"]);
-    assert_eq!(would, json!({ "runs": 2, "outputs": 1, "dry_run": true }));
+    assert_eq!(would, json!({ "runs": 2, "outputs": 2, "dry_run": true }));
     assert_eq!(count(), 2);
 
     let (ok, stdout, stderr) = vetflow(&store.0, &["prune", "--older-than", "1d"]);
@@ -760,7 +760,7 @@ async fn prune_deletes_old_runs_and_dry_run_only_counts() {
 
     let (ok, stdout, stderr) = vetflow(&store.0, &["prune", "--older-than", "0s"]);
     assert!(ok, "{stderr}");
-    assert_eq!(stdout.trim(), "deleted 2 runs and 1 stored output");
+    assert_eq!(stdout.trim(), "deleted 2 runs and 2 stored outputs");
     assert_eq!(count(), 0);
 
     let (ok, _, stderr) = vetflow(&store.0, &["prune"]);

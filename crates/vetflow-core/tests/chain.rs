@@ -263,7 +263,7 @@ async fn changing_the_run_record_breaks_the_chain_at_the_first_transition() {
     let run = recorded_run(&store).await;
     let conn = tamper(&store);
     conn.execute(
-        "UPDATE runs SET params = '{\"day\":2}' WHERE id = ?1",
+        "UPDATE runs SET params = CAST(params || x'00' AS BLOB) WHERE id = ?1",
         [&run],
     )
     .unwrap();

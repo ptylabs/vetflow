@@ -53,8 +53,8 @@ pub(crate) struct RunRecord<'a> {
     pub id: &'a str,
     pub project: &'a str,
     pub flow: &'a str,
-    /// The params as stored, JSON text.
-    pub params: &'a str,
+    /// The params as stored, sealed.
+    pub params: &'a [u8],
     pub created_at: i64,
 }
 
@@ -108,7 +108,7 @@ pub(crate) fn start(run: &RunRecord<'_>) -> String {
         run.id,
         run.project,
         run.flow,
-        run.params,
+        blake3::hash(run.params).to_hex().as_str(),
         run.created_at
     ]))
 }
