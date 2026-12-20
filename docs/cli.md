@@ -286,6 +286,7 @@ vetflow approve <run>/<task>                # accept the output of a waiting tas
 vetflow reject <run>/<task> --reason "..."  # turn it down, the reason is the feedback
 vetflow prune --older-than 30d [--dry-run]  # delete old finished runs
 vetflow verify <run> | --all                # check that histories were not changed
+vetflow key [backup <file> | restore <file> | rotate]  # the master key of the store
 
 vetflow register [--name N] -- <command>    # let the supervisor start this project
 vetflow unregister <project>
