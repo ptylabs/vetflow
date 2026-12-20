@@ -33,7 +33,7 @@ CREATE TABLE transitions (
     task     TEXT,
     attempt  INTEGER NOT NULL DEFAULT 0,
     state    TEXT NOT NULL,
-    reason   TEXT,
+    reason   BLOB,                          -- text, sealed with the run's key
     actor    TEXT NOT NULL,                 -- scheduler | policy | user:<name>
     output   TEXT,
     at       INTEGER NOT NULL,
@@ -53,7 +53,7 @@ CREATE TABLE verdicts (
     attempt   INTEGER NOT NULL,
     verifier  TEXT NOT NULL,
     passed    INTEGER NOT NULL,             -- 1 or 0
-    feedback  TEXT,                         -- why it was rejected
+    feedback  BLOB,                         -- why it was rejected, sealed
     took_ms   INTEGER NOT NULL,
     at        INTEGER NOT NULL,             -- unix ms
     -- What the model calls behind it used, NULL when it recorded nothing.
@@ -71,7 +71,7 @@ CREATE TABLE logs (
     run_id   TEXT NOT NULL REFERENCES runs(id),
     task     TEXT NOT NULL,
     attempt  INTEGER NOT NULL,
-    line     TEXT NOT NULL,
+    line     BLOB NOT NULL,                 -- sealed with the run's key
     at       INTEGER NOT NULL               -- unix ms
 );
 CREATE INDEX logs_by_task ON logs(run_id, task, seq);
@@ -110,7 +110,7 @@ CREATE TABLE controls (
     action        TEXT NOT NULL,
     task          TEXT,
     actor         TEXT NOT NULL,
-    reason        TEXT,                     -- why a person rejected an output
+    reason        BLOB,                     -- why a person rejected an output, sealed
     requested_at  INTEGER NOT NULL,
     applied_at    INTEGER
 );

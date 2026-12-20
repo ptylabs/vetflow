@@ -58,7 +58,9 @@ the table it gives the reason for each failed or cancelled task, such as the
 error of its last attempt. `task`
 shows the full history of one task and its stored output, with the time of its
 last attempt and the total since the first one, retries and their waits
-included. `--json` gives both as `attempt_ms` and `duration_ms`.
+included. `--json` gives both as `attempt_ms` and `duration_ms`. When the task
+has verifiers or waits for a person, `task` also lists every verdict, with the
+attempt, who gave it, whether it passed and the feedback of a rejection.
 
 ```sh
 vetflow task 01M9WETP/peak
@@ -276,7 +278,7 @@ to the profile that `$PROFILE` names.
 vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # list runs, newest first
 vetflow show <run>                          # tasks of a run with states and times
 vetflow watch [<run>]                       # follow a run live until it ends
-vetflow task <run>/<task>                   # one task: history, attempts, output
+vetflow task <run>/<task>                   # one task: history, verdicts, output
 vetflow logs <run>/<task> [--attempt N] [--follow]  # what the task wrote to its log
 
 vetflow pause <run> [--hard]

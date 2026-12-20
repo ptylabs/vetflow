@@ -8,10 +8,9 @@ asks for one.
 """
 
 import os
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 
+import history
 import pytest
 
 import vetflow as vf
@@ -62,10 +61,9 @@ def test_a_real_judge_passes_a_faithful_summary_and_rejects_a_wrong_one(
 
     assert report.tasks["faithful"] == "verified"
     assert report.tasks["wrong"] == "failed"
-    with closing(sqlite3.connect(store)) as conn:
-        rows = conn.execute(
-            "SELECT task, passed, feedback, input_tokens, output_tokens FROM verdicts"
-        ).fetchall()
-    by_task = {row[0]: row[1:] for row in rows}
-    assert by_task["wrong"][0] == 0 and by_task["wrong"][1]
-    assert all(row[2] > 0 and row[3] > 0 for row in by_task.values())
+    by_task = {v["task"]: v for v in history.verdicts(store, report.run_id)}
+    assert not by_task["wrong"]["passed"] and by_task["wrong"]["feedback"]
+    assert all(
+        v["usage"]["input_tokens"] > 0 and v["usage"]["output_tokens"] > 0
+        for v in by_task.values()
+    )

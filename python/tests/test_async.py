@@ -2,16 +2,15 @@
 
 import asyncio
 import signal
-import sqlite3
 import subprocess
 import sys
 import textwrap
 import threading
 import time
-from contextlib import closing
 from pathlib import Path
 
 import pytest
+from history import reasons
 
 import vetflow as vf
 
@@ -19,15 +18,6 @@ import vetflow as vf
 @pytest.fixture
 def store(tmp_path: Path) -> Path:
     return tmp_path / "runs.db"
-
-
-def reasons(store: Path, task: str) -> list[str]:
-    with closing(sqlite3.connect(store)) as conn:
-        rows = conn.execute(
-            "SELECT reason FROM transitions WHERE task = ? AND reason IS NOT NULL",
-            (task,),
-        ).fetchall()
-    return [reason for (reason,) in rows]
 
 
 def test_async_tasks_wait_together_and_mix_with_plain_ones(store: Path) -> None:
@@ -85,7 +75,7 @@ def test_an_exception_fails_the_task_with_its_message(store: Path) -> None:
 
     report = vf.run(vf.Flow("broken", [broken]), store=store)
     assert report.tasks == {"broken": "failed"}
-    assert "ValueError: bad row 7" in reasons(store, "broken")
+    assert "ValueError: bad row 7" in reasons(store, report.run_id, "broken")
 
 
 def test_a_timeout_cancels_the_coroutine(store: Path) -> None:
@@ -103,7 +93,7 @@ def test_a_timeout_cancels_the_coroutine(store: Path) -> None:
 
     report = vf.run(vf.Flow("slow", [slow]), store=store)
     assert report.tasks == {"slow": "failed"}
-    assert reasons(store, "slow") == ["timed out after 300ms"]
+    assert reasons(store, report.run_id, "slow") == ["timed out after 300ms"]
     assert cancelled.wait(timeout=2), "the coroutine was not cancelled"
     assert not finished.is_set()
 

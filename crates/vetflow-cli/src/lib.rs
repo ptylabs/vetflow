@@ -67,7 +67,7 @@ enum Command {
         /// Run id or a unique prefix of it.
         run: Option<String>,
     },
-    /// One task: its full history, attempts and output.
+    /// One task: its full history, attempts, verdicts and output.
     Task {
         /// `<run>/<task>`; the run may be a unique prefix.
         target: String,
@@ -83,8 +83,9 @@ enum Command {
         #[arg(long, short)]
         follow: bool,
     },
-    /// Delete finished runs older than an age, with their history and the
-    /// outputs nothing else uses. Running and paused runs and the cache stay.
+    /// Delete finished runs older than an age, with their history, their
+    /// outputs and the cache entries that point at them. Running, paused and
+    /// waiting runs stay.
     Prune {
         /// Such as `30d`, `12h` or `2w`.
         #[arg(long, value_parser = parse_age)]
@@ -560,9 +561,19 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
         }
         _ => None,
     };
+    let verdicts: Vec<_> = store
+        .verdicts(&run_id)?
+        .into_iter()
+        .filter(|v| v.task == name)
+        .collect();
     if json {
-        let out =
-            serde_json::json!({ "run": run_id, "task": row, "history": history, "output": output });
+        let out = serde_json::json!({
+            "run": run_id,
+            "task": row,
+            "history": history,
+            "verdicts": verdicts,
+            "output": output,
+        });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
     }
@@ -589,6 +600,28 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
         "{}",
         output::table(&["AT", "ATTEMPT", "STATE", "ACTOR", "REASON"], &rows)
     );
+    if !verdicts.is_empty() {
+        let rows: Vec<Vec<String>> = verdicts
+            .into_iter()
+            .map(|v| {
+                vec![
+                    output::time(v.at),
+                    v.attempt.to_string(),
+                    v.verifier,
+                    if v.passed { "passed" } else { "rejected" }.to_string(),
+                    v.feedback.unwrap_or_default(),
+                ]
+            })
+            .collect();
+        println!(
+            "
+verdicts"
+        );
+        print!(
+            "{}",
+            output::table(&["AT", "ATTEMPT", "VERIFIER", "VERDICT", "FEEDBACK"], &rows)
+        );
+    }
     if let Some(value) = output {
         println!("\noutput\n{}", serde_json::to_string_pretty(&value)?);
     }

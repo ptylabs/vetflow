@@ -6,13 +6,12 @@ against the real services.
 """
 
 import json
-import sqlite3
 import sys
 from collections.abc import Iterator
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+import history
 import httpx
 import pytest
 
@@ -59,12 +58,25 @@ def serve(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
 
 
 def verdicts(store: Path, run_id: str) -> list[tuple[Any, ...]]:
-    with closing(sqlite3.connect(store)) as conn:
-        return conn.execute(
-            "SELECT attempt, verifier, passed, feedback, input_tokens, output_tokens,"
-            " cost FROM verdicts WHERE run_id = ? ORDER BY seq",
-            (run_id,),
-        ).fetchall()
+    rows = []
+    for v in history.verdicts(store, run_id):
+        usage = v["usage"] or {
+            "input_tokens": None,
+            "output_tokens": None,
+            "cost": None,
+        }
+        rows.append(
+            (
+                v["attempt"],
+                v["verifier"],
+                int(v["passed"]),
+                v["feedback"],
+                usage["input_tokens"],
+                usage["output_tokens"],
+                usage["cost"],
+            )
+        )
+    return rows
 
 
 CLAUDE = vf.anthropic(
@@ -169,10 +181,7 @@ def test_an_answer_that_is_not_a_verdict_fails_the_attempt(
 
     assert report.tasks["page"] == "failed"
     assert verdicts(store, report.run_id) == []
-    with closing(sqlite3.connect(store)) as conn:
-        (reason,) = conn.execute(
-            "SELECT reason FROM transitions WHERE task = 'page' AND state = 'failed'"
-        ).fetchone()
+    reason = history.failure_reason(store, report.run_id, "page")
     assert "answered 'Yes, it looks fine.', not a verdict" in reason
 
 
@@ -186,10 +195,7 @@ def test_a_missing_key_fails_the_attempt_and_names_its_source(
 
     assert report.tasks["summary"] == "failed"
     assert provider.requests == []
-    with closing(sqlite3.connect(store)) as conn:
-        (reason,) = conn.execute(
-            "SELECT reason FROM transitions WHERE task = 'summary' AND state = 'failed'"
-        ).fetchone()
+    reason = history.failure_reason(store, report.run_id, "summary")
     assert "environment variable JUDGE_KEY is not set" in reason
 
 
@@ -257,10 +263,7 @@ def test_a_claude_answer_without_the_verdict_tool_fails_the_attempt(
     report = vf.run(vf.Flow("chatty", [source, notes, summary]), store=store)
 
     assert report.tasks["summary"] == "failed"
-    with closing(sqlite3.connect(store)) as conn:
-        (reason,) = conn.execute(
-            "SELECT reason FROM transitions WHERE task = 'summary' AND state = 'failed'"
-        ).fetchone()
+    reason = history.failure_reason(store, report.run_id, "summary")
     assert "the judge claude-haiku-4-5 gave no verdict" in reason
 
 

@@ -26,6 +26,50 @@ fn output_context(hash: &str) -> Vec<u8> {
     format!("vetflow output {hash}").into_bytes()
 }
 
+/// What each text column of a run is sealed for, so a sealed value cannot be
+/// moved into a column of another kind.
+const REASON_CONTEXT: &[u8] = b"vetflow reason";
+const FEEDBACK_CONTEXT: &[u8] = b"vetflow feedback";
+const LOG_CONTEXT: &[u8] = b"vetflow log";
+const CONTROL_CONTEXT: &[u8] = b"vetflow control reason";
+
+fn seal_text(key: &Key, text: Option<&str>, context: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+    text.map(|text| key.seal(text.as_bytes(), context))
+        .transpose()
+}
+
+/// Opens the sealed text of one run, taking the run's key from the store the
+/// first time a value needs it.
+struct TextOpener<'a> {
+    store: &'a Store,
+    run_id: &'a str,
+    key: Option<Key>,
+}
+
+impl<'a> TextOpener<'a> {
+    fn new(store: &'a Store, run_id: &'a str) -> Self {
+        Self {
+            store,
+            run_id,
+            key: None,
+        }
+    }
+
+    fn open(&mut self, sealed: Option<&[u8]>, context: &[u8]) -> Result<Option<String>, Error> {
+        let Some(sealed) = sealed else {
+            return Ok(None);
+        };
+        let key = match self.key.take() {
+            Some(key) => key,
+            None => self.store.run_key(self.run_id)?,
+        };
+        let plain = key.open(sealed, context);
+        self.key = Some(key);
+        let text = String::from_utf8(plain?.to_vec()).map_err(|_| Error::Decrypt)?;
+        Ok(Some(text))
+    }
+}
+
 /// serde_json refuses to read JSON nested deeper than this, so the store
 /// refuses to write it rather than keep a value it cannot read back.
 pub(crate) const MAX_NESTING: usize = 127;
@@ -580,6 +624,7 @@ impl Store {
     /// Records the last transition of a run and forgets its lease, both or
     /// neither. False when `owner` no longer holds the run.
     pub(crate) fn finish_run(&mut self, last: &Transition<'_>, owner: &str) -> Result<bool, Error> {
+        let key = self.run_key(last.run_id)?;
         let tx = self.conn.transaction()?;
         let closed = tx.execute(
             "DELETE FROM active_runs WHERE run_id = ?1 AND owner = ?2",
@@ -588,7 +633,7 @@ impl Store {
         if closed == 0 {
             return Ok(false);
         }
-        append(&tx, last, &[])?;
+        append(&tx, &key, last, &[])?;
         tx.commit()?;
         Ok(true)
     }
@@ -669,8 +714,8 @@ impl Store {
     }
 
     /// Deletes finished runs created before `before`, in Unix milliseconds, with
-    /// their history, logs, requests and the outputs nothing else uses. The cache
-    /// stays. With `dry_run` it only counts.
+    /// their history, logs, requests, keys, outputs and the cache entries that
+    /// point at their outputs. With `dry_run` it only counts.
     pub fn prune(&mut self, before: i64, dry_run: bool) -> Result<Pruned, Error> {
         let tx = self.conn.transaction()?;
         // Emptied first in case an earlier call left rows behind.
@@ -845,29 +890,36 @@ impl Store {
             "SELECT seq, task, attempt, state, reason, actor, output, at
              FROM transitions WHERE run_id = ?1 ORDER BY seq",
         )?;
-        let rows = stmt.query_map([run_id], |r| {
-            Ok(HistoryEntry {
+        let mut rows = stmt.query([run_id])?;
+        let mut opener = TextOpener::new(self, run_id);
+        let mut history = Vec::new();
+        while let Some(r) = rows.next()? {
+            let sealed: Option<Vec<u8>> = r.get(4)?;
+            let reason = opener.open(sealed.as_deref(), REASON_CONTEXT)?;
+            history.push(HistoryEntry {
                 seq: r.get(0)?,
                 task: r.get(1)?,
                 attempt: r.get(2)?,
                 state: r.get(3)?,
-                reason: r.get(4)?,
+                reason,
                 actor: r.get(5)?,
                 output: r.get(6)?,
                 at: r.get(7)?,
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+            });
+        }
+        Ok(history)
     }
 
     pub(crate) fn add_logs(&mut self, run_id: &str, lines: &[LogLine]) -> Result<(), Error> {
+        let key = self.run_key(run_id)?;
         let tx = self.conn.transaction()?;
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO logs (run_id, task, attempt, line, at) VALUES (?1, ?2, ?3, ?4, ?5)",
             )?;
             for l in lines {
-                stmt.execute(params![run_id, l.task, l.attempt, l.line, l.at])?;
+                let line = key.seal(l.line.as_bytes(), LOG_CONTEXT)?;
+                stmt.execute(params![run_id, l.task, l.attempt, line, l.at])?;
             }
         }
         tx.commit()?;
@@ -889,15 +941,19 @@ impl Store {
                AND (?4 IS NULL OR attempt = ?4)
              ORDER BY seq",
         )?;
-        let rows = stmt.query_map(params![run_id, task, after, attempt], |r| {
-            Ok(LogEntry {
+        let mut rows = stmt.query(params![run_id, task, after, attempt])?;
+        let mut opener = TextOpener::new(self, run_id);
+        let mut entries = Vec::new();
+        while let Some(r) = rows.next()? {
+            let sealed: Vec<u8> = r.get(2)?;
+            entries.push(LogEntry {
                 seq: r.get(0)?,
                 attempt: r.get(1)?,
-                line: r.get(2)?,
+                line: opener.open(Some(&sealed), LOG_CONTEXT)?.unwrap_or_default(),
                 at: r.get(3)?,
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+            });
+        }
+        Ok(entries)
     }
 
     /// Adds a transition while `owner` still holds the run, and fails with
@@ -905,12 +961,13 @@ impl Store {
     /// keeps a process that stalled past its lease from writing over the one
     /// that took the run, which could otherwise reopen a finished task.
     pub(crate) fn record(&self, t: &Transition<'_>, owner: &str) -> Result<(), Error> {
+        let key = self.run_key(t.run_id)?;
         let tx = rusqlite::Transaction::new_unchecked(
             &self.conn,
             rusqlite::TransactionBehavior::Immediate,
         )?;
         ensure_owner(&tx, t.run_id, owner)?;
-        append(&tx, t, &[])?;
+        append(&tx, &key, t, &[])?;
         tx.commit()?;
         Ok(())
     }
@@ -923,11 +980,12 @@ impl Store {
         t: &Transition<'_>,
         owner: &str,
     ) -> Result<(), Error> {
+        let key = self.run_key(t.run_id)?;
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         ensure_owner(&tx, t.run_id, owner)?;
-        append(&tx, t, verdicts)?;
+        append(&tx, &key, t, verdicts)?;
         tx.commit()?;
         Ok(())
     }
@@ -939,14 +997,19 @@ impl Store {
                     input_tokens, output_tokens, cost
              FROM verdicts WHERE run_id = ?1 ORDER BY seq",
         )?;
-        let rows = stmt.query_map([run_id], |r| {
-            Ok(VerdictEntry {
+        let mut rows = stmt.query([run_id])?;
+        let mut opener = TextOpener::new(self, run_id);
+        let mut verdicts = Vec::new();
+        while let Some(r) = rows.next()? {
+            let sealed: Option<Vec<u8>> = r.get(5)?;
+            let feedback = opener.open(sealed.as_deref(), FEEDBACK_CONTEXT)?;
+            verdicts.push(VerdictEntry {
                 seq: r.get(0)?,
                 task: r.get(1)?,
                 attempt: r.get(2)?,
                 verifier: r.get(3)?,
                 passed: r.get(4)?,
-                feedback: r.get(5)?,
+                feedback,
                 took_ms: r.get(6)?,
                 at: r.get(7)?,
                 usage: match (r.get(8)?, r.get(9)?) {
@@ -957,9 +1020,9 @@ impl Store {
                     }),
                     _ => None,
                 },
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+            });
+        }
+        Ok(verdicts)
     }
 
     /// Walks the hash chain of a run again and returns where it breaks, or
@@ -998,7 +1061,7 @@ impl Store {
             while let Some(r) = rows.next()? {
                 let task: String = r.get(2)?;
                 let verifier: String = r.get(4)?;
-                let feedback: Option<String> = r.get(6)?;
+                let feedback = stored_bytes(r, 6)?;
                 let content = chain::VerdictRecord {
                     task: &task,
                     attempt: r.get(3)?,
@@ -1028,7 +1091,7 @@ impl Store {
             let seq: i64 = r.get(0)?;
             let task: Option<String> = r.get(1)?;
             let state: String = r.get(3)?;
-            let reason: Option<String> = r.get(4)?;
+            let reason = stored_bytes(r, 4)?;
             let actor: String = r.get(5)?;
             let output: Option<String> = r.get(6)?;
             let stored: String = r.get(8)?;
@@ -1184,6 +1247,8 @@ impl Store {
         reason: Option<&str>,
     ) -> Result<(), Error> {
         self.run_info(run_id)?;
+        let key = self.run_key(run_id)?;
+        let reason = seal_text(&key, reason, CONTROL_CONTEXT)?;
         // Immediate, so two retries of the same finished run cannot both
         // see it finished and reopen it twice.
         let tx = self
@@ -1199,6 +1264,7 @@ impl Store {
             let actor = format!("user:{actor}");
             append(
                 &tx,
+                &key,
                 &Transition {
                     run_id,
                     task: None,
@@ -1231,31 +1297,34 @@ impl Store {
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         ensure_owner(&tx, run_id, owner)?;
-        let requests = {
+        // action, task, actor and the sealed reason of each request.
+        type Row = (String, Option<String>, String, Option<Vec<u8>>);
+        let rows: Vec<Row> = {
             let mut stmt = tx.prepare(
                 "SELECT action, task, actor, reason FROM controls
                  WHERE run_id = ?1 AND applied_at IS NULL ORDER BY id",
             )?;
             let rows = stmt.query_map([run_id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?;
-            rows.map(|row| {
-                let (action, task, actor, reason) = row?;
-                Ok(ControlRequest {
-                    action: parse(&action)?,
-                    task,
-                    actor,
-                    reason,
-                })
-            })
-            .collect::<Result<Vec<_>, Error>>()?
+            rows.collect::<Result<_, _>>()?
         };
         tx.execute(
             "UPDATE controls SET applied_at = ?2 WHERE run_id = ?1 AND applied_at IS NULL",
             params![run_id, now_ms()],
         )?;
         tx.commit()?;
-        Ok(requests)
+        let mut opener = TextOpener::new(self, run_id);
+        rows.into_iter()
+            .map(|(action, task, actor, reason)| {
+                Ok(ControlRequest {
+                    action: parse(&action)?,
+                    task,
+                    actor,
+                    reason: opener.open(reason.as_deref(), CONTROL_CONTEXT)?,
+                })
+            })
+            .collect()
     }
 }
 
@@ -1330,6 +1399,7 @@ fn insert_run(
     )?;
     append(
         conn,
+        &run_key,
         &Transition {
             run_id: &id,
             task: None,
@@ -1371,10 +1441,29 @@ fn ensure_owner(conn: &Connection, run_id: &str, owner: &str) -> Result<(), Erro
     }
 }
 
+/// A sealed column as the bytes it holds. A value someone wrote by hand as
+/// text reads as its bytes too, so `verify` sees a changed value and not a
+/// type error.
+fn stored_bytes(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Vec<u8>>> {
+    Ok(match row.get_ref(i)? {
+        rusqlite::types::ValueRef::Null => None,
+        rusqlite::types::ValueRef::Blob(bytes) | rusqlite::types::ValueRef::Text(bytes) => {
+            Some(bytes.to_vec())
+        }
+        other => Some(format!("{other:?}").into_bytes()),
+    })
+}
+
 /// Adds a transition and the verdicts that lead to it at the end of the
 /// run's hash chain, and moves the run's head to it. Meant for a transaction
-/// that already took the write lock, so the chain never forks.
-fn append(conn: &Connection, t: &Transition<'_>, verdicts: &[NewVerdict]) -> Result<(), Error> {
+/// that already took the write lock, so the chain never forks. The reason
+/// and the feedback are sealed with `key`, the run's key.
+fn append(
+    conn: &Connection,
+    key: &Key,
+    t: &Transition<'_>,
+    verdicts: &[NewVerdict],
+) -> Result<(), Error> {
     let task = match (t.task, verdicts.is_empty()) {
         (Some(task), _) => task,
         (None, true) => "",
@@ -1384,17 +1473,23 @@ fn append(conn: &Connection, t: &Transition<'_>, verdicts: &[NewVerdict]) -> Res
         r.get(0)
     })?;
     let at = now_ms();
+    let reason = seal_text(key, t.reason, REASON_CONTEXT)?;
+    let feedback: Vec<Option<Vec<u8>>> = verdicts
+        .iter()
+        .map(|v| match &v.verdict {
+            Verdict::Pass => Ok(None),
+            Verdict::Reject(feedback) => seal_text(key, Some(feedback), FEEDBACK_CONTEXT),
+        })
+        .collect::<Result<_, Error>>()?;
     let records: Vec<chain::VerdictRecord<'_>> = verdicts
         .iter()
-        .map(|v| chain::VerdictRecord {
+        .zip(&feedback)
+        .map(|(v, feedback)| chain::VerdictRecord {
             task,
             attempt: t.attempt,
             verifier: &v.verifier,
             passed: v.verdict == Verdict::Pass,
-            feedback: match &v.verdict {
-                Verdict::Pass => None,
-                Verdict::Reject(feedback) => Some(feedback.as_str()),
-            },
+            feedback: feedback.as_deref(),
             took_ms: v.took_ms,
             at,
             input_tokens: v.usage.map(|u| u.input_tokens),
@@ -1408,7 +1503,7 @@ fn append(conn: &Connection, t: &Transition<'_>, verdicts: &[NewVerdict]) -> Res
         task: t.task,
         attempt: t.attempt,
         state: t.state,
-        reason: t.reason,
+        reason: reason.as_deref(),
         actor: t.actor,
         output: t.output,
         at,
@@ -1418,7 +1513,7 @@ fn append(conn: &Connection, t: &Transition<'_>, verdicts: &[NewVerdict]) -> Res
         "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, output, at, hash)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
-            t.run_id, t.task, t.attempt, t.state, t.reason, t.actor, t.output, at, hash
+            t.run_id, t.task, t.attempt, t.state, reason, t.actor, t.output, at, hash
         ],
     )?;
     let seq = conn.last_insert_rowid();

@@ -102,12 +102,14 @@ A copy of the file taken while runs are writing may be inconsistent. The
 sqlite3 ~/.local/share/vetflow/store-v3.db ".backup 'vetflow-backup.db'"
 ```
 
-The parameters and outputs of every run are encrypted with the run's own
-key, so the file alone does not show them. The ids of outputs are keyed
-hashes, which tell nothing about what they hold either. Logs, verifier
-feedback and the reasons people give are still stored as they are until the
-rest of [#129](https://github.com/ptylabs/vetflow/issues/129) lands, and the
-names of projects, flows and tasks, states and times always stay readable. On
+The content of every run is encrypted with the run's own key, so the file
+alone does not show it. That covers the parameters, the outputs, the log
+lines, the feedback of verifiers, the reasons of the history (error messages,
+retries, the reasons people give) and the reason of a pending rejection. The
+ids of outputs are keyed hashes, which tell nothing about what they hold
+either. The names of projects, flows, tasks and verifiers, states, attempts,
+who acted, times, tokens and costs stay readable, since they are what
+inspecting and scheduling runs needs. On
 Linux and macOS the default folder is
 created readable only by its owner. Secrets never reach the store, as
 [Secrets](secrets.md) explains.
@@ -116,7 +118,7 @@ created readable only by its owner. Secrets never reach the store, as
 
 The first run in a store makes a master key, which is kept outside the
 store, and every run gets its own data key, sealed with it and kept with the
-run. The run's parameters and outputs are encrypted with that data key.
+run. The run's content is encrypted with that data key.
 
 The master key goes in the operating system's keyring, the Keychain on
 macOS, the Credential Manager on Windows and the Secret Service on Linux.
