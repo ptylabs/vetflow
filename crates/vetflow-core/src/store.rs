@@ -1,5 +1,6 @@
 //! The SQLite store. Its format is in `schema.rs`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -7,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
+use crate::chain::{self, Break};
 use crate::logs::{LogEntry, LogLine};
 use crate::verify::{NewVerdict, Usage, Verdict, VerdictEntry};
 use crate::{Error, Overlap, RunState, TaskState, schema};
@@ -357,7 +359,7 @@ impl Store {
         if closed == 0 {
             return Ok(false);
         }
-        insert_transition(&tx, last)?;
+        append(&tx, last, &[])?;
         tx.commit()?;
         Ok(true)
     }
@@ -673,29 +675,17 @@ impl Store {
     }
 
     /// Adds a transition while `owner` still holds the run, and fails with
-    /// [`Error::LeaseLost`] otherwise. Checking in the same statement keeps a
-    /// process that stalled past its lease from writing over the one that
-    /// took the run, which could otherwise reopen a finished task.
+    /// [`Error::LeaseLost`] otherwise. Checking in the same write transaction
+    /// keeps a process that stalled past its lease from writing over the one
+    /// that took the run, which could otherwise reopen a finished task.
     pub(crate) fn record(&self, t: &Transition<'_>, owner: &str) -> Result<(), Error> {
-        let added = self.conn.execute(
-            "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, output, at)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
-             WHERE EXISTS (SELECT 1 FROM active_runs WHERE run_id = ?1 AND owner = ?9)",
-            params![
-                t.run_id,
-                t.task,
-                t.attempt,
-                t.state,
-                t.reason,
-                t.actor,
-                t.output,
-                now_ms(),
-                owner
-            ],
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
         )?;
-        if added == 0 {
-            return Err(Error::LeaseLost(t.run_id.into()));
-        }
+        ensure_owner(&tx, t.run_id, owner)?;
+        append(&tx, t, &[])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -707,40 +697,11 @@ impl Store {
         t: &Transition<'_>,
         owner: &str,
     ) -> Result<(), Error> {
-        let task = t
-            .task
-            .ok_or_else(|| Error::Corrupt("verdicts without a task".into()))?;
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         ensure_owner(&tx, t.run_id, owner)?;
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO verdicts (run_id, task, attempt, verifier, passed, feedback, took_ms, at,
-                                       input_tokens, output_tokens, cost)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            )?;
-            for v in verdicts {
-                let feedback = match &v.verdict {
-                    Verdict::Pass => None,
-                    Verdict::Reject(feedback) => Some(feedback.as_str()),
-                };
-                stmt.execute(params![
-                    t.run_id,
-                    task,
-                    t.attempt,
-                    v.verifier,
-                    v.verdict == Verdict::Pass,
-                    feedback,
-                    v.took_ms,
-                    now_ms(),
-                    v.usage.map(|u| u.input_tokens),
-                    v.usage.map(|u| u.output_tokens),
-                    v.usage.and_then(|u| u.cost),
-                ])?;
-            }
-        }
-        insert_transition(&tx, t)?;
+        append(&tx, t, verdicts)?;
         tx.commit()?;
         Ok(())
     }
@@ -773,6 +734,107 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Walks the hash chain of a run again and returns where it breaks, or
+    /// `None` when its record, transitions and verdicts are as they were
+    /// written. What this proves is in `docs/security.md`.
+    pub fn verify(&self, run_id: &str) -> Result<Option<Break>, Error> {
+        // One read transaction, so a run still being written is checked as
+        // of a single moment.
+        let tx = self.conn.unchecked_transaction()?;
+        let run: Option<(String, String, String, i64, String)> = tx
+            .query_row(
+                "SELECT project, flow, params, created_at, head FROM runs WHERE id = ?1",
+                [run_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        let (project, flow, params, created_at, head) =
+            run.ok_or_else(|| Error::RunNotFound(run_id.into()))?;
+        let mut prev = chain::start(&chain::RunRecord {
+            id: run_id,
+            project: &project,
+            flow: &flow,
+            params: &params,
+            created_at,
+        });
+
+        // The verdicts of each transition, in the order they were written.
+        let mut verdicts: BTreeMap<i64, Vec<(i64, Value)>> = BTreeMap::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT seq, transition, task, attempt, verifier, passed, feedback, took_ms, at,
+                        input_tokens, output_tokens, cost
+                 FROM verdicts WHERE run_id = ?1 ORDER BY seq",
+            )?;
+            let mut rows = stmt.query([run_id])?;
+            while let Some(r) = rows.next()? {
+                let task: String = r.get(2)?;
+                let verifier: String = r.get(4)?;
+                let feedback: Option<String> = r.get(6)?;
+                let content = chain::VerdictRecord {
+                    task: &task,
+                    attempt: r.get(3)?,
+                    verifier: &verifier,
+                    passed: r.get(5)?,
+                    feedback: feedback.as_deref(),
+                    took_ms: r.get(7)?,
+                    at: r.get(8)?,
+                    input_tokens: r.get(9)?,
+                    output_tokens: r.get(10)?,
+                    cost: r.get(11)?,
+                }
+                .content();
+                verdicts
+                    .entry(r.get(1)?)
+                    .or_default()
+                    .push((r.get(0)?, content));
+            }
+        }
+
+        let mut stmt = tx.prepare(
+            "SELECT seq, task, attempt, state, reason, actor, output, at, hash
+             FROM transitions WHERE run_id = ?1 ORDER BY seq",
+        )?;
+        let mut rows = stmt.query([run_id])?;
+        while let Some(r) = rows.next()? {
+            let seq: i64 = r.get(0)?;
+            let task: Option<String> = r.get(1)?;
+            let state: String = r.get(3)?;
+            let reason: Option<String> = r.get(4)?;
+            let actor: String = r.get(5)?;
+            let output: Option<String> = r.get(6)?;
+            let stored: String = r.get(8)?;
+            let own: Vec<Value> = verdicts
+                .remove(&seq)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(_, content)| content)
+                .collect();
+            let link = chain::Link {
+                run_id,
+                task: task.as_deref(),
+                attempt: r.get(2)?,
+                state: &state,
+                reason: reason.as_deref(),
+                actor: &actor,
+                output: output.as_deref(),
+                at: r.get(7)?,
+            };
+            if chain::link(&prev, &link, &own) != stored {
+                return Ok(Some(Break::Transition(seq)));
+            }
+            prev = stored;
+        }
+        let stray = verdicts.values().flatten().map(|(seq, _)| *seq).min();
+        if let Some(seq) = stray {
+            return Ok(Some(Break::Verdict(seq)));
+        }
+        if prev != head {
+            return Ok(Some(Break::Head));
+        }
+        Ok(None)
     }
 
     /// Stores `value` once, under the BLAKE3 hash of its JSON, and returns the
@@ -872,7 +934,7 @@ impl Store {
         if action == Control::Retry && run_state(&tx, run_id)?.is_some_and(RunState::is_terminal) {
             tx.execute("INSERT INTO active_runs (run_id) VALUES (?1)", [run_id])?;
             let actor = format!("user:{actor}");
-            insert_transition(
+            append(
                 &tx,
                 &Transition {
                     run_id,
@@ -883,6 +945,7 @@ impl Store {
                     actor: &actor,
                     output: None,
                 },
+                &[],
             )?;
         }
         tx.commit()?;
@@ -978,12 +1041,22 @@ fn insert_run(
         return Err(Error::TooDeep("the params".into()));
     }
     let id = ulid::Ulid::generate().to_string();
+    let params = params.to_string();
+    let created_at = now_ms();
+    let head = chain::start(&chain::RunRecord {
+        id: &id,
+        project,
+        flow,
+        params: &params,
+        created_at,
+    });
     conn.execute(
-        "INSERT INTO runs (id, project, flow, params, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![id, project, flow, params.to_string(), now_ms()],
+        "INSERT INTO runs (id, project, flow, params, created_at, head)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, project, flow, params, created_at, head],
     )?;
     conn.execute("INSERT INTO active_runs (run_id) VALUES (?1)", [&id])?;
-    insert_transition(
+    append(
         conn,
         &Transition {
             run_id: &id,
@@ -994,6 +1067,7 @@ fn insert_run(
             actor: "scheduler",
             output: None,
         },
+        &[],
     )?;
     Ok(id)
 }
@@ -1025,20 +1099,81 @@ fn ensure_owner(conn: &Connection, run_id: &str, owner: &str) -> Result<(), Erro
     }
 }
 
-fn insert_transition(conn: &Connection, t: &Transition<'_>) -> Result<(), Error> {
+/// Adds a transition and the verdicts that lead to it at the end of the
+/// run's hash chain, and moves the run's head to it. Meant for a transaction
+/// that already took the write lock, so the chain never forks.
+fn append(conn: &Connection, t: &Transition<'_>, verdicts: &[NewVerdict]) -> Result<(), Error> {
+    let task = match (t.task, verdicts.is_empty()) {
+        (Some(task), _) => task,
+        (None, true) => "",
+        (None, false) => return Err(Error::Corrupt("verdicts without a task".into())),
+    };
+    let prev: String = conn.query_row("SELECT head FROM runs WHERE id = ?1", [t.run_id], |r| {
+        r.get(0)
+    })?;
+    let at = now_ms();
+    let records: Vec<chain::VerdictRecord<'_>> = verdicts
+        .iter()
+        .map(|v| chain::VerdictRecord {
+            task,
+            attempt: t.attempt,
+            verifier: &v.verifier,
+            passed: v.verdict == Verdict::Pass,
+            feedback: match &v.verdict {
+                Verdict::Pass => None,
+                Verdict::Reject(feedback) => Some(feedback.as_str()),
+            },
+            took_ms: v.took_ms,
+            at,
+            input_tokens: v.usage.map(|u| u.input_tokens),
+            output_tokens: v.usage.map(|u| u.output_tokens),
+            cost: v.usage.and_then(|u| u.cost),
+        })
+        .collect();
+    let contents: Vec<Value> = records.iter().map(chain::VerdictRecord::content).collect();
+    let link = chain::Link {
+        run_id: t.run_id,
+        task: t.task,
+        attempt: t.attempt,
+        state: t.state,
+        reason: t.reason,
+        actor: t.actor,
+        output: t.output,
+        at,
+    };
+    let hash = chain::link(&prev, &link, &contents);
     conn.execute(
-        "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, output, at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, output, at, hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
-            t.run_id,
-            t.task,
-            t.attempt,
-            t.state,
-            t.reason,
-            t.actor,
-            t.output,
-            now_ms()
+            t.run_id, t.task, t.attempt, t.state, t.reason, t.actor, t.output, at, hash
         ],
+    )?;
+    let seq = conn.last_insert_rowid();
+    let mut stmt = conn.prepare(
+        "INSERT INTO verdicts (run_id, transition, task, attempt, verifier, passed, feedback,
+                               took_ms, at, input_tokens, output_tokens, cost)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+    )?;
+    for v in &records {
+        stmt.execute(params![
+            t.run_id,
+            seq,
+            v.task,
+            v.attempt,
+            v.verifier,
+            v.passed,
+            v.feedback,
+            v.took_ms,
+            v.at,
+            v.input_tokens,
+            v.output_tokens,
+            v.cost,
+        ])?;
+    }
+    conn.execute(
+        "UPDATE runs SET head = ?2 WHERE id = ?1",
+        params![t.run_id, hash],
     )?;
     Ok(())
 }
@@ -1294,6 +1429,61 @@ mod tests {
             .request(&run, crate::Control::Approve, Some("t"), "ops", None)
             .unwrap();
         assert_eq!(free(&store), 1);
+    }
+
+    /// Someone who changes a transition and gives it a matching hash still
+    /// breaks the chain at the next transition, which names the old hash.
+    #[test]
+    fn a_changed_transition_with_a_recomputed_hash_breaks_the_next_one() {
+        let (store, run) = store_with_run();
+        assert!(store.claim_run(&run, "a", TTL).unwrap());
+        for state in ["pending", "running"] {
+            let t = Transition {
+                run_id: &run,
+                task: Some("t"),
+                attempt: 0,
+                state,
+                reason: None,
+                actor: "scheduler",
+                output: None,
+            };
+            store.record(&t, "a").unwrap();
+        }
+        let history = store.history(&run).unwrap();
+        let (first, edited, next) = (&history[0], &history[1], &history[2]);
+        let prev: String = store
+            .conn
+            .query_row(
+                "SELECT hash FROM transitions WHERE seq = ?1",
+                [first.seq],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let forged = chain::link(
+            &prev,
+            &chain::Link {
+                run_id: &run,
+                task: Some("t"),
+                attempt: 0,
+                state: "cancelled",
+                reason: None,
+                actor: "scheduler",
+                output: None,
+                at: edited.at,
+            },
+            &[],
+        );
+        store
+            .conn
+            .execute(
+                "UPDATE transitions SET state = 'cancelled', hash = ?2 WHERE seq = ?1",
+                params![edited.seq, forged],
+            )
+            .unwrap();
+        assert_eq!(
+            store.verify(&run).unwrap(),
+            Some(Break::Transition(next.seq))
+        );
     }
 
     #[test]

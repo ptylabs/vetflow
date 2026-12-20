@@ -1,5 +1,6 @@
 //! The engine behind the `vetflow` crate, which re-exports all of it.
 
+mod chain;
 pub mod channel;
 mod daemon;
 mod engine;
@@ -14,6 +15,7 @@ mod state;
 mod store;
 mod verify;
 
+pub use chain::Break;
 pub use daemon::Daemon;
 pub use engine::{Engine, RunReport};
 pub use flow::{Flow, RunIf, Task, TaskCtx, TaskError};

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 90ec8bea0254d3d23635e089a3fccc3ff457e4efba5c39ee46c50b02296436cd # shrinks to plans = [Plan { fails: 0, retries: 0, verifier: None, deps: [], sleep: 0 }, Plan { fails: 0, retries: 0, verifier: None, deps: [], sleep: 0 }], max_parallel = 1, stops = [0]
