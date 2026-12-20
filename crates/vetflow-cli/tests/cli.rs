@@ -426,6 +426,62 @@ async fn a_person_rejects_then_approves_a_waiting_task() {
     assert!(!ok && stderr.contains("already finished"), "{stderr}");
 }
 
+#[tokio::test]
+async fn without_the_key_or_after_a_shred_the_metadata_still_shows() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-shred-{}.db", ulid::Ulid::generate())),
+    );
+    let flow = Flow::new("secret").task(Task::new("t", |ctx| {
+        ctx.log("a log line");
+        async move { Ok(json!("the output")) }
+    }));
+    let engine = Engine::new(&store.0);
+    let run = engine
+        .run(&flow, json!({ "city": "Madrid" }))
+        .await
+        .unwrap()
+        .run_id;
+    let target = format!("{run}/t");
+
+    let key = format!("{}.key", store.0.display());
+    let saved = format!("{key}.saved");
+    std::fs::rename(&key, &saved).unwrap();
+    let (ok, stdout, stderr) = vetflow(&store.0, &["show", &run]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("t     done"), "{stdout}");
+    assert!(
+        stdout.contains("encrypted and cannot be read here"),
+        "{stdout}"
+    );
+    let show = json_of(&store.0, &["show", &run]);
+    assert_eq!(show["params"], Value::Null);
+    assert_eq!(show["content"]["state"], "no_key");
+    let (ok, stdout, _) = vetflow(&store.0, &["task", &target]);
+    assert!(ok && !stdout.contains("the output"), "{stdout}");
+    let (ok, stdout, _) = vetflow(&store.0, &["verify", &run]);
+    assert!(ok && stdout.contains("outputs not checked"), "{stdout}");
+    let (ok, _, stderr) = vetflow(&store.0, &["logs", &target]);
+    assert!(!ok && stderr.contains("vetflow key restore"), "{stderr}");
+    std::fs::rename(&saved, &key).unwrap();
+
+    let (ok, _, stderr) = vetflow(&store.0, &["shred", &run[..20]]);
+    assert!(!ok && stderr.contains("full run id"), "{stderr}");
+    let (ok, stdout, stderr) = vetflow(&store.0, &["shred", &run]);
+    assert!(ok && stdout.contains("shredded run"), "{stderr}");
+    let (ok, stdout, _) = vetflow(&store.0, &["shred", &run]);
+    assert!(ok && stdout.contains("shredded already"), "{stdout}");
+
+    let (ok, stdout, _) = vetflow(&store.0, &["show", &run]);
+    assert!(ok && stdout.contains("was shredded"), "{stdout}");
+    let task = json_of(&store.0, &["task", &target]);
+    assert_eq!(task["output"], Value::Null);
+    assert_eq!(task["content"]["state"], "shredded");
+    let (ok, _, stderr) = vetflow(&store.0, &["logs", &target]);
+    assert!(!ok && stderr.contains("shredded"), "{stderr}");
+    let (ok, _, _) = vetflow(&store.0, &["verify", &run]);
+    assert!(ok, "a shredded run still verifies");
+}
+
 #[cfg(target_os = "linux")]
 /// `vetflow` run with no `--store`, with `env` and nothing else that could
 /// point it to a store.

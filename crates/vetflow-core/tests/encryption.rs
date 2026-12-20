@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use common::TempStore;
 use serde_json::{Value, json};
 use vetflow_core::{
-    Control, Engine, Error, Flow, OnReject, RunState, Store, Task, TaskError, Verdict,
+    Content, Control, Engine, Error, Flow, OnReject, RunState, Store, Task, TaskError, Verdict,
 };
 
 const PARAM_MARK: &str = "param-mark-4f1c9e";
@@ -26,10 +26,11 @@ fn raw_store(store: &TempStore) -> Vec<u8> {
     bytes
 }
 
-fn contains(haystack: &[u8], needle: &str) -> bool {
+fn contains(haystack: &[u8], needle: impl AsRef<[u8]>) -> bool {
+    let needle = needle.as_ref();
     haystack
         .windows(needle.len())
-        .any(|window| window == needle.as_bytes())
+        .any(|window| window == needle)
 }
 
 /// The output hash a task's `done` transition points at.
@@ -76,7 +77,7 @@ async fn params_and_outputs_are_not_in_the_store_file_in_plain_text() {
     // With the key they read back as they were.
     let s = Store::open(&store.0).unwrap();
     assert_eq!(
-        s.run_info(&report.run_id).unwrap().params,
+        s.params(&report.run_id).unwrap(),
         json!({ "mark": PARAM_MARK })
     );
     let hash = output_of(&s, &report.run_id, "t");
@@ -194,7 +195,7 @@ async fn rotating_the_master_key_keeps_params_and_outputs_readable() {
     Store::open(&store.0).unwrap().rotate_key().unwrap();
     let s = Store::open(&store.0).unwrap();
     assert_eq!(
-        s.run_info(&report.run_id).unwrap().params,
+        s.params(&report.run_id).unwrap(),
         json!({ "mark": PARAM_MARK })
     );
     let hash = output_of(&s, &report.run_id, "t");
@@ -288,4 +289,114 @@ async fn logs_errors_feedback_and_reasons_are_not_in_the_store_file_in_plain_tex
     );
     assert!(feedback.contains(&Some(PERSON_MARK.into())), "{feedback:?}");
     assert_eq!(s.verify(&run).unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_shredded_run_keeps_its_metadata_and_loses_its_content_for_good() {
+    let store = TempStore::new();
+    let engine = Engine::new(&store.0);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let run = engine
+        .run(&counted(&runs), json!({ "mark": PARAM_MARK }))
+        .await
+        .unwrap()
+        .run_id;
+    let sealed_key: Vec<u8> = {
+        let conn = rusqlite::Connection::open(&store.0).unwrap();
+        conn.query_row("SELECT key FROM run_keys WHERE run_id = ?1", [&run], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert!(contains(&raw_store(&store), &sealed_key));
+
+    let mut s = Store::open(&store.0).unwrap();
+    assert!(s.shred(&run).unwrap());
+    assert!(
+        !s.shred(&run).unwrap(),
+        "a second shred finds nothing to do"
+    );
+    assert!(
+        !contains(&raw_store(&store), &sealed_key),
+        "the key is overwritten, not only unlinked"
+    );
+
+    assert_eq!(s.content(&run).unwrap(), Content::Shredded);
+    assert!(matches!(s.params(&run), Err(Error::RunKeyGone(_))));
+    let hash = output_of(&s, &run, "t");
+    assert!(matches!(s.get_blob(&run, &hash), Err(Error::RunKeyGone(_))));
+    let history = s.history(&run).unwrap();
+    assert_eq!(history.last().unwrap().state, "succeeded");
+    assert_eq!(s.verify(&run).unwrap(), None, "the history still verifies");
+    assert!(
+        matches!(
+            s.request(&run, Control::Retry, Some("t"), "ana", None),
+            Err(Error::RunKeyGone(_))
+        ),
+        "a shredded run cannot be reopened"
+    );
+
+    // Its cached output is gone with it, so the task runs again.
+    engine.run(&counted(&runs), json!({})).await.unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn only_a_finished_run_can_be_shredded() {
+    let store = TempStore::new();
+    let flow = Flow::new("f").task(Task::new("t", |_| async { Ok(Value::Null) }).approve("ops"));
+    let run = Engine::new(&store.0)
+        .run(&flow, json!({}))
+        .await
+        .unwrap()
+        .run_id;
+    let mut s = Store::open(&store.0).unwrap();
+    assert!(matches!(s.shred(&run), Err(Error::RunNotFinished(_))));
+    assert_eq!(s.content(&run).unwrap(), Content::Readable);
+    assert!(matches!(s.shred("nope"), Err(Error::RunNotFound(_))));
+}
+
+#[tokio::test]
+async fn without_the_master_key_the_metadata_still_reads_and_verifies() {
+    let store = TempStore::new();
+    let flow = Flow::new("f").task(
+        Task::new("t", |ctx| {
+            ctx.log(LOG_MARK);
+            async move {
+                if ctx.attempt == 1 {
+                    return Err(TaskError::msg(ERROR_MARK));
+                }
+                Ok(json!(OUTPUT_MARK))
+            }
+        })
+        .retries(1),
+    );
+    let run = Engine::new(&store.0)
+        .run(&flow, json!({}))
+        .await
+        .unwrap()
+        .run_id;
+    let key_file = format!("{}.key", store.0.display());
+    let saved = format!("{key_file}.saved");
+    std::fs::rename(&key_file, &saved).unwrap();
+
+    let mut s = Store::open(&store.0).unwrap();
+    assert!(matches!(s.content(&run).unwrap(), Content::NoKey(_)));
+    let history = s.history(&run).unwrap();
+    assert_eq!(history.last().unwrap().state, "succeeded");
+    assert!(history.iter().all(|e| e.reason.is_none()));
+    assert_eq!(s.verify(&run).unwrap(), None);
+    assert!(matches!(s.params(&run), Err(Error::Key(_))));
+    assert!(s.logs(&run, "t", None, 0).is_err());
+    // A pause carries no content, so it needs no key. A reason does.
+    s.request(&run, Control::Pause, None, "ana", None).unwrap();
+    assert!(
+        s.request(&run, Control::Reject, Some("t"), "ana", Some("no"))
+            .is_err()
+    );
+
+    std::fs::rename(&saved, &key_file).unwrap();
+    let s = Store::open(&store.0).unwrap();
+    assert_eq!(s.content(&run).unwrap(), Content::Readable);
+    assert!(s.history(&run).unwrap().iter().any(|e| e.reason.is_some()));
 }
