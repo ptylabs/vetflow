@@ -5,10 +5,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::TempStore;
 use serde_json::{Value, json};
-use vetflow_core::{Engine, Error, Flow, Store, Task};
+use vetflow_core::{
+    Control, Engine, Error, Flow, OnReject, RunState, Store, Task, TaskError, Verdict,
+};
 
 const PARAM_MARK: &str = "param-mark-4f1c9e";
 const OUTPUT_MARK: &str = "output-mark-8d27b0";
+const LOG_MARK: &str = "log-mark-51ac03";
+const ERROR_MARK: &str = "error-mark-c7e29d";
+const FEEDBACK_MARK: &str = "feedback-mark-0b6f4a";
+const PERSON_MARK: &str = "person-mark-93d1e8";
 
 /// Every byte SQLite keeps for the store, including what still sits in the
 /// write-ahead log.
@@ -196,4 +202,90 @@ async fn rotating_the_master_key_keeps_params_and_outputs_readable() {
         s.get_blob(&report.run_id, &hash).unwrap(),
         json!(OUTPUT_MARK)
     );
+}
+
+#[tokio::test]
+async fn logs_errors_feedback_and_reasons_are_not_in_the_store_file_in_plain_text() {
+    let store = TempStore::new();
+    let flow = Flow::new("f")
+        .task(
+            Task::new("logs", |ctx| {
+                ctx.log(LOG_MARK);
+                async move {
+                    if ctx.attempt == 1 {
+                        return Err(TaskError::msg(ERROR_MARK));
+                    }
+                    Ok(Value::Null)
+                }
+            })
+            .retries(1),
+        )
+        .task(
+            Task::new("checked", |ctx| async move { Ok(json!(ctx.attempt)) })
+                .verify("second", |ctx| async move {
+                    Ok(if *ctx.output == json!(1) {
+                        Verdict::Reject(FEEDBACK_MARK.into())
+                    } else {
+                        Verdict::Pass
+                    })
+                })
+                .on_reject(OnReject::Retry(1)),
+        )
+        .task(
+            Task::new("gated", |ctx| async move { Ok(json!(ctx.attempt)) })
+                .approve("ops")
+                .on_reject(OnReject::Retry(1)),
+        );
+    let engine = Engine::new(&store.0).poll_interval(std::time::Duration::from_millis(10));
+    let run = engine.run(&flow, json!({})).await.unwrap().run_id;
+    let decide = |action, reason| {
+        Store::open(&store.0)
+            .unwrap()
+            .request(&run, action, Some("gated"), "ana", reason)
+            .unwrap();
+    };
+    decide(Control::Reject, Some(PERSON_MARK));
+    let raw = raw_store(&store);
+    assert!(
+        !contains(&raw, PERSON_MARK),
+        "a pending rejection is sealed"
+    );
+    engine.resume(&flow, &run).await.unwrap();
+    decide(Control::Approve, None);
+    let report = engine.resume(&flow, &run).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+
+    let raw = raw_store(&store);
+    for mark in [LOG_MARK, ERROR_MARK, FEEDBACK_MARK, PERSON_MARK] {
+        assert!(!contains(&raw, mark), "{mark} is in the store file");
+    }
+
+    // With the key everything reads back.
+    let s = Store::open(&store.0).unwrap();
+    let reasons: Vec<String> = s
+        .history(&run)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| e.reason)
+        .collect();
+    for mark in [ERROR_MARK, FEEDBACK_MARK, PERSON_MARK] {
+        assert!(
+            reasons.iter().any(|r| r.contains(mark)),
+            "{mark} not in {reasons:?}"
+        );
+    }
+    let logs = s.logs(&run, "logs", None, 0).unwrap();
+    assert!(logs.iter().all(|l| l.line == LOG_MARK) && logs.len() == 2);
+    let feedback: Vec<Option<String>> = s
+        .verdicts(&run)
+        .unwrap()
+        .into_iter()
+        .map(|v| v.feedback)
+        .collect();
+    assert!(
+        feedback.contains(&Some(FEEDBACK_MARK.into())),
+        "{feedback:?}"
+    );
+    assert!(feedback.contains(&Some(PERSON_MARK.into())), "{feedback:?}");
+    assert_eq!(s.verify(&run).unwrap(), None);
 }
