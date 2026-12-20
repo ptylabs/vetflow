@@ -149,3 +149,9 @@ seals every data key again without touching the data. Backups of the old key
 stop working then, so make a new one. A rotation that is interrupted leaves
 the store readable, and the next time vetflow opens it the rotation
 finishes.
+
+Without the master key the metadata of every run still reads, and
+`vetflow shred` destroys the data key of one run so that its content is gone
+for good, as [the command line chapter](cli.md#destroying-the-content-of-a-run)
+explains. From Rust, `Store::content` says whether the content of a run can be
+read here, and `Store::shred` does what the command does.

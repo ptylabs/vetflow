@@ -25,6 +25,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Cache invalidated when the task code changes | By hand, with `.version()` | Yes, from a hash of the source |
 | Type checks | When an input is read, with `serde` | Inputs and outputs, from the type hints |
 | Checking that a history was not changed | `Store::verify` | `vetflow verify`, which comes with the package |
+| Destroying the content of a run | `Store::shred` | `vetflow shred`, which comes with the package |
 
 Choose Rust when the rest of your program is Rust, or when tasks are async and
 you want them to run concurrently without a global interpreter lock. Choose Python when your pipeline code
