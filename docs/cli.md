@@ -199,7 +199,7 @@ whose process died is continued by a daemon or by `vf.resume`, as
 
 The store keeps every run until it is told otherwise. `prune` deletes the
 finished runs created before an age, with their history, their control
-requests and the stored outputs that no other run and no cache entry uses.
+requests, their stored outputs and the cache entries that point at them.
 
 ```sh
 vetflow prune --older-than 30d --dry-run
@@ -210,8 +210,10 @@ vetflow prune --older-than 30d
 deleted 412 runs and 980 stored outputs
 ```
 
-Running, paused and waiting runs are never deleted, however old they are, and the
-cache stays whole, since it is what saves work in later runs. `--dry-run`
+Running, paused and waiting runs are never deleted, however old they are. A
+cache hit copies the output into the run that used it, so a cache entry that
+is still in use lives in a recent run and survives the prune, and only the
+entries nobody used since the cutoff go. `--dry-run`
 prints the same counts without deleting anything. The whole deletion is one
 transaction, so a prune that is interrupted deletes nothing.
 
