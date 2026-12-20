@@ -241,7 +241,7 @@ fn check_run(store: &Store, run_id: &str, journal: &str) {
         .unwrap();
     let expected: i64 = (1..=20).sum::<i64>() + (1..=20).map(|r: i64| r * r).sum::<i64>();
     assert_eq!(
-        store.get_blob(load.output.as_ref().unwrap()).unwrap(),
+        store.get_blob(run_id, load.output.as_ref().unwrap()).unwrap(),
         Value::from(expected)
     );
 }

@@ -147,7 +147,7 @@ async fn runs_lists_newest_first_and_filters_in_the_query() {
 }
 
 #[tokio::test]
-async fn prune_deletes_old_finished_runs_and_their_unused_outputs() {
+async fn prune_deletes_old_finished_runs_with_their_outputs_and_cache() {
     let store = TempStore::new();
     let engine = Engine::new(&store.0).poll_interval(std::time::Duration::from_millis(10));
     let output = |name: &str, value: Value| {
@@ -157,7 +157,8 @@ async fn prune_deletes_old_finished_runs_and_their_unused_outputs() {
         })
     };
     // Old runs. `shared` gives the same output as the new run below, and
-    // `cached` keeps its output in the cache.
+    // `cached` puts its output in the cache. Every run keeps its own copy of
+    // what it made.
     let only_old = engine
         .run(
             &Flow::new("old").task(output("t", json!("only old"))),
@@ -225,10 +226,10 @@ async fn prune_deletes_old_finished_runs_and_their_unused_outputs() {
     };
     let blobs_before = blob_count();
 
-    // Counted as if every finished run were old: all five of them, and the
-    // outputs of `old` and `shared`. The cached one stays.
+    // Counted as if every finished run were old: all five of them and the
+    // four outputs they made.
     let would = s.prune(i64::MAX, true).unwrap();
-    assert_eq!(would, Pruned { runs: 5, blobs: 2 });
+    assert_eq!(would, Pruned { runs: 5, blobs: 4 });
     assert_eq!(
         s.runs(10, RunFilter::default()).unwrap().len(),
         6,
@@ -236,10 +237,10 @@ async fn prune_deletes_old_finished_runs_and_their_unused_outputs() {
     );
     assert_eq!(blob_count(), blobs_before);
 
-    // Every finished run before the cutoff goes. `new` keeps the `shared`
-    // output alive, and the run still going is never touched.
+    // Every finished run before the cutoff goes with its outputs. `new` keeps
+    // its own copy of `shared`, and the run still going is never touched.
     let pruned = s.prune(cutoff, false).unwrap();
-    assert_eq!(pruned, Pruned { runs: 4, blobs: 1 });
+    assert_eq!(pruned, Pruned { runs: 4, blobs: 3 });
     assert!(matches!(
         s.run_info(&only_old.run_id),
         Err(Error::RunNotFound(_))
@@ -251,18 +252,18 @@ async fn prune_deletes_old_finished_runs_and_their_unused_outputs() {
         .map(|r| r.flow)
         .collect();
     assert_eq!(left, ["going", "new"]);
-    assert_eq!(blob_count(), blobs_before - 1);
+    assert_eq!(blob_count(), blobs_before - 3);
     assert_eq!(
         engine
             .run(
-                &Flow::new("cached").task(output("t", json!("cached")).cache(true)),
+                &Flow::new("cached").task(output("t", json!("fresh")).cache(true)),
                 json!({})
             )
             .await
             .unwrap()
             .outputs["t"],
-        json!("cached"),
-        "the cache still answers"
+        json!("fresh"),
+        "a pruned run takes its cache entries with it, so the task runs again"
     );
 
     // With no age limit at all, the run still going is the only one left.

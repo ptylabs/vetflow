@@ -47,9 +47,6 @@ impl Key {
         Ok(Self(bytes))
     }
 
-    // Without the keyring only the tests read keys back as bytes, until run
-    // keys encrypt content.
-    #[cfg_attr(not(any(test, feature = "keyring")), expect(dead_code))]
     pub(crate) fn from_slice(bytes: &[u8]) -> Result<Self, Error> {
         let bytes: [u8; KEY_LEN] = bytes
             .try_into()

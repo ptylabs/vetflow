@@ -73,4 +73,6 @@ pub enum Error {
     Key(String),
     #[error("content that cannot be decrypted, with this key or at all")]
     Decrypt,
+    #[error("the content of run {0} was shredded and cannot be read any more")]
+    RunKeyGone(String),
 }

@@ -6,17 +6,22 @@ CREATE TABLE runs (
     id          TEXT PRIMARY KEY,           -- ULID
     project     TEXT NOT NULL,
     flow        TEXT NOT NULL,
-    params      TEXT NOT NULL,              -- JSON
+    params      BLOB NOT NULL,              -- JSON, sealed with the run's key
     created_at  INTEGER NOT NULL,           -- unix ms
     -- The hash of the newest transition, or of this row's own columns before
     -- the first one. See the hash chain in chain.rs.
     head        TEXT NOT NULL
 );
 
--- Content-addressed values: hash is the BLAKE3 of data.
+-- The outputs of each run, sealed with its data key. hash is the BLAKE3 of
+-- the JSON keyed with the store's blob-id key, so it names a value without
+-- telling another store holding the same value. A run keeps its own copy,
+-- so forgetting one run's key never takes another run's output with it.
 CREATE TABLE blobs (
-    hash  TEXT PRIMARY KEY,
-    data  BLOB NOT NULL
+    run_id  TEXT NOT NULL REFERENCES runs(id),
+    hash    TEXT NOT NULL,
+    data    BLOB NOT NULL,
+    PRIMARY KEY (run_id, hash)
 );
 
 -- Append-only history. The current state of a task (or of the run, when
@@ -30,9 +35,10 @@ CREATE TABLE transitions (
     state    TEXT NOT NULL,
     reason   TEXT,
     actor    TEXT NOT NULL,                 -- scheduler | policy | user:<name>
-    output   TEXT REFERENCES blobs(hash),
+    output   TEXT,
     at       INTEGER NOT NULL,
-    hash     TEXT NOT NULL
+    hash     TEXT NOT NULL,
+    FOREIGN KEY (run_id, output) REFERENCES blobs(run_id, hash)
 );
 CREATE INDEX transitions_by_task ON transitions(run_id, task, seq);
 
@@ -86,10 +92,14 @@ CREATE TABLE run_keys (
     key     BLOB NOT NULL
 );
 
+-- The newest copy of each cached output, in the run that last made or used
+-- it. A hit copies it into the run that reuses it and points here.
 CREATE TABLE cache (
     key     TEXT PRIMARY KEY,
-    output  TEXT NOT NULL REFERENCES blobs(hash),
-    at      INTEGER NOT NULL
+    run_id  TEXT NOT NULL,
+    output  TEXT NOT NULL,
+    at      INTEGER NOT NULL,
+    FOREIGN KEY (run_id, output) REFERENCES blobs(run_id, hash)
 );
 
 -- Requests such as pause, cancel or approve, applied by the process running

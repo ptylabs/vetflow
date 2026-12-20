@@ -157,7 +157,7 @@ impl Engine {
                     let hash = snap.output.ok_or_else(|| {
                         Error::Corrupt(format!("done task {} has no output", snap.task))
                     })?;
-                    exec.outputs[i] = Some(exec.store.get_blob(&hash)?);
+                    exec.outputs[i] = Some(exec.store.get_blob(run_id, &hash)?);
                     exec.slots[i] = if snap.state == TaskState::Done && exec.flow.tasks[i].checked()
                     {
                         // Its verifiers had not decided yet, so only they run again.
@@ -174,7 +174,7 @@ impl Engine {
                     let output = snap.output.ok_or_else(|| {
                         Error::Corrupt(format!("waiting task {} has no output", snap.task))
                     })?;
-                    exec.outputs[i] = Some(exec.store.get_blob(&output)?);
+                    exec.outputs[i] = Some(exec.store.get_blob(run_id, &output)?);
                     let since = history
                         .iter()
                         .rev()
@@ -808,9 +808,9 @@ impl<'f> Exec<'f> {
         let inputs = self.inputs_of(i);
         let cache_key = self.cache_key(i, &inputs, &dep_failures);
         if let Some(key) = &cache_key
-            && let Some(hash) = self.store.cache_get(key)?
+            && let Some((value, hash)) = self.cached(key)?
         {
-            self.outputs[i] = Some(self.store.get_blob(&hash)?);
+            self.outputs[i] = Some(value);
             // Verifiers and approvals are part of the key, so a hit already
             // passed them.
             let state = if task.checked() {
@@ -1118,7 +1118,7 @@ impl<'f> Exec<'f> {
         tries: Tries,
         value: Value,
     ) -> Result<(), Error> {
-        let (hash, size) = self.store.put_blob(&value)?;
+        let (hash, size) = self.store.put_blob(&self.run_id, &value)?;
         // A large output still succeeds, but the note in the history and the
         // log says why the store is growing.
         let note = (size > LARGE_OUTPUT).then(|| large_output_note(size));
@@ -1147,11 +1147,28 @@ impl<'f> Exec<'f> {
         )
     }
 
+    /// The cached output for `key`, copied into this run under its own key,
+    /// with its id. The cache then points at this run's copy. A copy whose
+    /// run was shredded, or that no longer opens, is a miss.
+    fn cached(&self, key: &str) -> Result<Option<(Value, String)>, Error> {
+        let Some((source, hash)) = self.store.cache_get(key)? else {
+            return Ok(None);
+        };
+        let value = match self.store.get_blob(&source, &hash) {
+            Ok(value) => value,
+            Err(Error::Decrypt | Error::RunKeyGone(_)) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let (copy, _) = self.store.put_blob(&self.run_id, &value)?;
+        self.store.cache_put(key, &self.run_id, &copy)?;
+        Ok(Some((value, copy)))
+    }
+
     fn cache_output(&self, i: usize, hash: &str) -> Result<(), Error> {
         let inputs = self.inputs_of(i);
         let dep_failures = self.failures_of(i)?;
         if let Some(key) = self.cache_key(i, &inputs, &dep_failures) {
-            self.store.cache_put(&key, hash)?;
+            self.store.cache_put(&key, &self.run_id, hash)?;
         }
         Ok(())
     }
