@@ -2026,6 +2026,7 @@ dependencies = [
  "console",
  "indicatif",
  "jiff",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

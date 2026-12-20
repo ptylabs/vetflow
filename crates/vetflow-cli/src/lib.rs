@@ -9,6 +9,7 @@ mod serve;
 mod service;
 mod shim;
 mod supervise;
+mod verify;
 mod view;
 mod watch;
 
@@ -127,6 +128,17 @@ enum Command {
         /// What is wrong with the output.
         #[arg(long)]
         reason: String,
+    },
+    /// Check that the history of a run is as it was written, by walking its
+    /// hash chain again. It exits with an error and names the first
+    /// transition that does not match when someone changed the store.
+    Verify {
+        /// Run id or a unique prefix of it.
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        run: Option<String>,
+        /// Check every run in the store.
+        #[arg(long)]
+        all: bool,
     },
     /// Register a project, so that the supervisor starts it: the command that
     /// serves its flows, run in its folder. Registering again replaces it.
@@ -286,6 +298,8 @@ fn run(cli: &Cli) -> Result {
             runs(&store, filter, *limit, cli.json)
         }
         Command::Show { run } => show(&store, run, cli.json),
+        // Clap takes either a run or --all, so no run means every run.
+        Command::Verify { run, .. } => verify::verify(&store, run.as_deref(), cli.json),
         Command::Prune {
             older_than,
             dry_run,

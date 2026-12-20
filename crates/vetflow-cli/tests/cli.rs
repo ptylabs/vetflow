@@ -799,3 +799,60 @@ async fn logs_show_each_attempt_and_follow_a_running_task() {
         assert!(!ok && stderr.contains("it ran 2 attempts"), "{stderr}");
     }
 }
+
+#[tokio::test]
+async fn verify_passes_untouched_runs_and_names_an_edited_transition() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-verify-{}.db", std::process::id())),
+    );
+    let engine = Engine::new(&store.0);
+    let flow = Flow::new("f").task(Task::new("t", |_| async { Ok(json!(1)) }));
+    let first = engine.run(&flow, json!({})).await.unwrap().run_id;
+    let second = engine.run(&flow, json!({})).await.unwrap().run_id;
+
+    let (ok, stdout, stderr) = vetflow(&store.0, &["verify", &first[..20]]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains(&format!("{first}  intact")), "{stdout}");
+    let all = json_of(&store.0, &["verify", "--all"]);
+    assert_eq!(all.as_array().unwrap().len(), 2);
+    assert!(all.as_array().unwrap().iter().all(|r| r["intact"] == true));
+
+    let history = Store::open(&store.0).unwrap().history(&second).unwrap();
+    let edited = history.iter().find(|h| h.state == "done").unwrap().seq;
+    let conn = rusqlite::Connection::open(&store.0).unwrap();
+    conn.execute(
+        "UPDATE transitions SET state = 'failed' WHERE seq = ?1",
+        [edited],
+    )
+    .unwrap();
+    drop(conn);
+
+    let (ok, stdout, stderr) = vetflow(&store.0, &["verify", "--all", "--json"]);
+    assert!(!ok);
+    assert!(stderr.contains("1 run has a history"), "{stderr}");
+    let all: Value = serde_json::from_str(&stdout).unwrap();
+    let broken: Vec<&Value> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["intact"] == false)
+        .collect();
+    assert_eq!(broken.len(), 1);
+    assert_eq!(broken[0]["run"], second.as_str());
+    assert_eq!(
+        broken[0]["break"],
+        json!({ "at": "transition", "seq": edited })
+    );
+
+    let (ok, stdout, _) = vetflow(&store.0, &["verify", &second]);
+    assert!(!ok);
+    assert!(
+        stdout.contains(&format!("transition {edited} does not match")),
+        "{stdout}"
+    );
+    let (ok, stdout, _) = vetflow(&store.0, &["verify", &first]);
+    assert!(ok, "{stdout}");
+
+    let (ok, _, stderr) = vetflow(&store.0, &["verify"]);
+    assert!(!ok && stderr.contains("<RUN>"), "{stderr}");
+}
