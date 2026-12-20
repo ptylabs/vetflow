@@ -1,9 +1,9 @@
 //! Turns the history of a run into current and previous states and timings.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
-use vetflow_core::{HistoryEntry, RunState, TaskState};
+use vetflow_core::{HistoryEntry, RunState, TaskState, VerdictEntry};
 
 /// One task of a run, summarised from its transitions.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -108,6 +108,29 @@ pub fn run(history: &[HistoryEntry], now: i64) -> RunRow {
         .started_at
         .map(|start| row.finished_at.unwrap_or(now) - start);
     row
+}
+
+/// What the model calls of a task's verifiers used, over all its attempts.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TaskUsage {
+    /// Input and output together.
+    pub tokens: u64,
+    /// `None` when no verifier was given prices.
+    pub cost: Option<f64>,
+}
+
+/// The usage of each task whose verifiers recorded any.
+pub fn usage(verdicts: &[VerdictEntry]) -> BTreeMap<&str, TaskUsage> {
+    let mut by_task: BTreeMap<&str, TaskUsage> = BTreeMap::new();
+    for verdict in verdicts {
+        let Some(used) = verdict.usage else { continue };
+        let total = by_task.entry(&verdict.task).or_default();
+        total.tokens += u64::from(used.input_tokens) + u64::from(used.output_tokens);
+        if let Some(cost) = used.cost {
+            total.cost = Some(total.cost.unwrap_or(0.0) + cost);
+        }
+    }
+    by_task
 }
 
 /// Whether the attempt is over. A waiting one is, its output is only waiting

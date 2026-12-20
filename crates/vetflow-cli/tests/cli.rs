@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Flow, RunFilter, RunState, STORE_FORMAT, Store, Task,
-    TaskError, TaskState,
+    CancellationToken, Daemon, Engine, Flow, OnReject, RunFilter, RunState, STORE_FORMAT, Store,
+    Task, TaskError, TaskState, Usage, Verdict,
 };
 
 struct TempStore(PathBuf);
@@ -354,6 +354,62 @@ async fn retries_a_failed_task_and_the_daemon_finishes_the_run() {
 }
 
 #[tokio::test]
+async fn show_tells_what_was_rejected_and_what_the_verifiers_cost() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-usage-{}.db", std::process::id())),
+    );
+    let flow = Flow::new("summaries")
+        .task(Task::new("source", |_| async { Ok(json!("text")) }))
+        .task(
+            Task::new(
+                "summary",
+                |ctx| async move { Ok(json!(ctx.feedback.len())) },
+            )
+            .after(["source"])
+            .verify("judge", |check| async move {
+                check.record_usage(Usage {
+                    input_tokens: 100,
+                    output_tokens: 20,
+                    cost: Some(0.0015),
+                });
+                Ok(if *check.output == json!(0) {
+                    Verdict::Reject("the date is wrong".into())
+                } else {
+                    Verdict::Pass
+                })
+            })
+            .on_reject(OnReject::Repair(2)),
+        );
+    let run = Engine::new(&store.0)
+        .run(&flow, json!({}))
+        .await
+        .unwrap()
+        .run_id;
+
+    let (ok, stdout, stderr) = vetflow(&store.0, &["show", &run]);
+    assert!(ok, "{stderr}");
+    let row = |task: &str| {
+        let line = stdout.lines().find(|l| l.starts_with(task)).unwrap();
+        line.split_whitespace().rev().take(2).collect::<Vec<_>>()
+    };
+    // Both attempts count, the rejected one too.
+    assert_eq!(row("summary "), ["0.0030", "240"], "{stdout}");
+    assert_eq!(row("source "), ["-", "-"], "{stdout}");
+    assert!(
+        stdout.contains("the verifiers used 240 tokens and cost 0.0030"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("summary attempt 1 rejected by judge: the date is wrong"),
+        "{stdout}"
+    );
+
+    let show = json_of(&store.0, &["show", &run]);
+    assert_eq!(show["verdicts"].as_array().unwrap().len(), 2);
+    assert_eq!(show["verdicts"][0]["usage"]["input_tokens"], 100);
+}
+
+#[tokio::test]
 async fn a_person_rejects_then_approves_a_waiting_task() {
     let store = TempStore(
         std::env::temp_dir().join(format!("vetflow-cli-approve-{}.db", std::process::id())),
@@ -362,7 +418,7 @@ async fn a_person_rejects_then_approves_a_waiting_task() {
         .task(
             Task::new("draft", |ctx| async move { Ok(json!(ctx.feedback)) })
                 .approve("editors")
-                .on_reject(vetflow_core::OnReject::Repair(1)),
+                .on_reject(OnReject::Repair(1)),
         )
         .task(Task::new("other", |_| async { Ok(Value::Null) }));
     let engine = Engine::new(&store.0).poll_interval(Duration::from_millis(10));
