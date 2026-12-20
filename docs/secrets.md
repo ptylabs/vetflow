@@ -72,7 +72,10 @@ SecretRef::env("WEATHER_KEY").version("2026-12")
 ## What it does not protect against
 
 Secrets keep keys out of the store, the history and the command line output.
-They do not isolate the task. A task body runs in the same process as the
+What does reach the store, such as outputs, logs and error messages, is
+encrypted with a key of the run, as [the store chapter](store.md#the-master-key)
+explains, so a value that slips past the redaction is not in plain text either.
+Secrets do not isolate the task. A task body runs in the same process as the
 flow, so it can read every secret of every task, and anything the process can
 reach. The value can still leak through what the task does with it, such as
 sending it to the wrong host. [Security](security.md) describes the threat
