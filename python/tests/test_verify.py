@@ -1,10 +1,10 @@
-import sqlite3
 import time
-from contextlib import closing
 from pathlib import Path
 
+import history
 import pydantic
 import pytest
+from history import failure_reason
 
 import vetflow as vf
 
@@ -15,23 +15,10 @@ def store(tmp_path: Path) -> Path:
 
 
 def verdicts(store: Path, run_id: str) -> list[tuple[str, int, str, int, str | None]]:
-    with closing(sqlite3.connect(store)) as conn:
-        return conn.execute(
-            "SELECT task, attempt, verifier, passed, feedback FROM verdicts"
-            " WHERE run_id = ? ORDER BY seq",
-            (run_id,),
-        ).fetchall()
-
-
-def failure_reason(store: Path, run_id: str, task: str) -> str:
-    with closing(sqlite3.connect(store)) as conn:
-        (reason,) = conn.execute(
-            "SELECT reason FROM transitions"
-            " WHERE run_id = ? AND task = ? AND state = 'failed'"
-            " ORDER BY seq DESC LIMIT 1",
-            (run_id, task),
-        ).fetchone()
-    return reason
+    return [
+        (v["task"], v["attempt"], v["verifier"], int(v["passed"]), v["feedback"])
+        for v in history.verdicts(store, run_id)
+    ]
 
 
 class Summary(pydantic.BaseModel):

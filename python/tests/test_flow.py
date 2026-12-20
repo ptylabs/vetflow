@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from history import failure_reason
 
 import vetflow as vf
 
@@ -72,17 +73,6 @@ def test_type_hints_turn_json_back_into_objects(store: Path) -> None:
         {"name": "bo", "score": 3.0},
     ]
     assert report.outputs["best"] == "ana"
-
-
-def failure_reason(store: Path, run_id: str, task: str) -> str:
-    with closing(sqlite3.connect(store)) as conn:
-        (reason,) = conn.execute(
-            "SELECT reason FROM transitions"
-            " WHERE run_id = ? AND task = ? AND state = 'failed'"
-            " ORDER BY seq DESC LIMIT 1",
-            (run_id, task),
-        ).fetchone()
-    return reason
 
 
 @vf.task
