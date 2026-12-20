@@ -613,8 +613,10 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
                 ]
             })
             .collect();
-        println!("
-verdicts");
+        println!(
+            "
+verdicts"
+        );
         print!(
             "{}",
             output::table(&["AT", "ATTEMPT", "VERIFIER", "VERDICT", "FEEDBACK"], &rows)
