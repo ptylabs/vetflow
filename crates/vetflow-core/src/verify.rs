@@ -48,7 +48,7 @@ impl VerifyCtx {
 }
 
 /// Tokens and cost of the model calls behind a verdict.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize)]
 pub struct Usage {
     pub input_tokens: u32,
     pub output_tokens: u32,
@@ -102,7 +102,7 @@ pub(crate) struct Verifier {
 }
 
 /// One verdict as the store keeps it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct VerdictEntry {
     pub seq: i64,
     pub task: String,

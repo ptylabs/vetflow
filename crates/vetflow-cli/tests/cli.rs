@@ -396,6 +396,32 @@ async fn a_person_rejects_then_approves_a_waiting_task() {
     let last = engine.resume(&flow, &run).await.unwrap();
     assert_eq!(last.state, RunState::Succeeded);
 
+    // The task shows who decided each attempt and why.
+    let task = json_of(&store.0, &["task", &target]);
+    let verdicts: Vec<(u64, &str, bool, Option<&str>)> = task["verdicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            (
+                v["attempt"].as_u64().unwrap(),
+                v["verifier"].as_str().unwrap(),
+                v["passed"].as_bool().unwrap(),
+                v["feedback"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        verdicts,
+        [
+            (1, "user:tester", false, Some("too long")),
+            (2, "user:tester", true, None)
+        ]
+    );
+    let (ok, stdout, _) = vetflow(&store.0, &["task", &target]);
+    assert!(ok && stdout.contains("verdicts"), "{stdout}");
+    assert!(stdout.contains("rejected  too long"), "{stdout}");
+
     let (ok, _, stderr) = vetflow(&store.0, &["approve", &target]);
     assert!(!ok && stderr.contains("already finished"), "{stderr}");
 }
