@@ -1,6 +1,7 @@
 """``vf.approve`` and ``vf.escalate``: outputs that wait for a person, who
 decides with ``vetflow approve`` or ``vetflow reject``."""
 
+import json
 import os
 import subprocess
 import sys
@@ -79,3 +80,42 @@ def test_approve_is_declared_once_and_names_someone() -> None:
 
     with pytest.raises(TypeError, match="one vf.approve at most"):
         vf.Task(body, verify=[vf.approve(by="a"), vf.approve(by="b")])
+
+
+def vetflow_cli(store: str, *args: str) -> str:
+    return subprocess.run(
+        [sys.executable, "-m", "vetflow", "--store", store, *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, "USER": "tester"},
+    ).stdout
+
+
+@vf.task
+def pause_own_run(where: str) -> None:
+    newest = json.loads(vetflow_cli(where, "runs", "--json", "--limit", "1"))
+    vetflow_cli(where, "pause", newest[0]["id"])
+
+
+@vf.task
+def after_the_pause(pause_own_run: None) -> str:
+    return "went on"
+
+
+def test_a_paused_run_gives_the_process_back_until_it_is_resumed(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "runs.db"
+    flow = vf.Flow("paused", [pause_own_run, after_the_pause])
+
+    paused = vf.run(flow, store=store, where=str(store))
+    assert paused.state == "paused"
+    assert paused.tasks == {"pause_own_run": "done", "after_the_pause": "pending"}
+    with pytest.raises(vf.RunFailed, match="paused until someone runs `vetflow"):
+        paused.raise_for_failure()
+
+    vetflow_cli(str(store), "resume", paused.run_id)
+    done = vf.resume(flow, paused.run_id, store=store)
+    assert done.ok
+    assert done.outputs["after_the_pause"] == "went on"

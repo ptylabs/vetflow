@@ -1,5 +1,6 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -18,16 +19,55 @@ impl Drop for TempStore {
     }
 }
 
+/// How long one `vetflow` command may take before the test fails, so that a
+/// command that never returns, such as a `watch` that misses the end of a
+/// run, fails the test instead of hanging it.
+const COMMAND_LIMIT: Duration = Duration::from_secs(60);
+
 fn vetflow(store: &Path, args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_vetflow"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vetflow"));
+    command
         .arg("--store")
         .arg(store)
         .args(args)
-        .env("USER", "tester")
-        .output()
+        .env("USER", "tester");
+    finish_within(command, COMMAND_LIMIT)
+}
+
+/// Runs `command` and returns whether it succeeded with its stdout and
+/// stderr, or kills it and panics once `limit` has passed.
+fn finish_within(mut command: Command, limit: Duration) -> (bool, String, String) {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("run vetflow");
-    let text = |b: Vec<u8>| String::from_utf8(b).expect("utf-8 output");
-    (out.status.success(), text(out.stdout), text(out.stderr))
+    // Read both pipes while it runs, or a full pipe would block it.
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let out = std::thread::spawn(move || {
+        let mut text = String::new();
+        stdout.read_to_string(&mut text).expect("utf-8 output");
+        text
+    });
+    let err = std::thread::spawn(move || {
+        let mut text = String::new();
+        stderr.read_to_string(&mut text).expect("utf-8 output");
+        text
+    });
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("{command:?} did not finish within {limit:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    (status.success(), out.join().unwrap(), err.join().unwrap())
 }
 
 fn json_of(store: &Path, args: &[&str]) -> Value {
@@ -372,9 +412,7 @@ fn vetflow_default(env: &[(&str, &Path)], args: &[&str]) -> (bool, String, Strin
     for (name, value) in env {
         command.env(name, value);
     }
-    let out = command.output().expect("run vetflow");
-    let text = |b: Vec<u8>| String::from_utf8(b).expect("utf-8 output");
-    (out.status.success(), text(out.stdout), text(out.stderr))
+    finish_within(command, COMMAND_LIMIT)
 }
 
 #[cfg(target_os = "linux")]

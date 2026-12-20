@@ -34,7 +34,8 @@ pub struct Engine {
     lease: Duration,
 }
 
-/// Result of a run. Only `running` or `paused` when a shutdown left it for later.
+/// Result of a run. `paused` and `waiting` runs are left for a person to
+/// resume or decide on, and `running` ones were stopped by a shutdown.
 #[derive(Debug)]
 pub struct RunReport {
     pub run_id: String,
@@ -427,28 +428,32 @@ impl<'f> Exec<'f> {
                 }
             } else if !self.paused {
                 self.launch_ready()?;
-                if self.running.is_empty() && self.only_waiting() {
-                    return self.wait_for_people();
-                }
                 if self.waiting && !self.running.is_empty() {
                     self.waiting = false;
                     self.record_run(RunState::Running, Some("resumed"), SCHEDULER)?;
                 }
             }
-            let pending = self
-                .slots
-                .iter()
-                .any(|s| matches!(s, Slot::Pending { .. } | Slot::Unchecked { .. }));
-            if self.running.is_empty() && !pending {
-                break;
-            }
-            if stopping && self.running.is_empty() {
-                let state = if self.paused {
-                    RunState::Paused
-                } else {
-                    RunState::Running
-                };
-                return Ok(self.report(state));
+            if self.running.is_empty() {
+                let unfinished = self.slots.iter().any(|s| {
+                    matches!(
+                        s,
+                        Slot::Pending { .. } | Slot::Unchecked { .. } | Slot::Waiting { .. }
+                    )
+                });
+                if !unfinished {
+                    break;
+                }
+                // Nothing runs, so the run is left to whoever moves it on
+                // next and the process is free.
+                if self.paused {
+                    return Ok(self.report(RunState::Paused));
+                }
+                if self.only_waiting() {
+                    return self.wait_for_people();
+                }
+                if stopping {
+                    return Ok(self.report(RunState::Running));
+                }
             }
             let wait = self.next_wake().min(self.lease.ttl / 3);
             let joined = tokio::select! {

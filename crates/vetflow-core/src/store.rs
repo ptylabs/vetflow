@@ -331,15 +331,15 @@ impl Store {
     }
 
     /// Unfinished runs of a project nobody executes, oldest first, with their
-    /// flow. A run that waits for a person shows up again once a request for
-    /// it arrives, such as a decision.
+    /// flow. A paused run, or one that waits for a person, shows up again once
+    /// a request for it arrives, such as a resume or a decision.
     pub(crate) fn free_runs(&self, project: &str) -> Result<Vec<(String, String)>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT a.run_id, r.flow FROM active_runs a JOIN runs r ON r.id = a.run_id
              WHERE a.lease_until <= ?1 AND r.project = ?2
                AND NOT (
                  (SELECT t.state FROM transitions t WHERE t.run_id = a.run_id AND t.task IS NULL
-                  ORDER BY t.seq DESC LIMIT 1) = 'waiting'
+                  ORDER BY t.seq DESC LIMIT 1) IN ('paused', 'waiting')
                  AND NOT EXISTS (SELECT 1 FROM controls c
                                  WHERE c.run_id = a.run_id AND c.applied_at IS NULL))
              ORDER BY a.run_id",
@@ -1494,6 +1494,30 @@ mod tests {
             store.verify(&run).unwrap(),
             Some(Break::Transition(next.seq))
         );
+    }
+
+    #[test]
+    fn a_paused_run_is_free_again_once_a_request_arrives() {
+        let (mut store, run) = store_with_run();
+        let free = |store: &Store| store.free_runs("p").unwrap().len();
+        let paused = Transition {
+            run_id: &run,
+            task: None,
+            attempt: 0,
+            state: "paused",
+            reason: None,
+            actor: "user:ops",
+            output: None,
+        };
+        assert!(store.claim_run(&run, "a", TTL).unwrap());
+        store.record(&paused, "a").unwrap();
+        store.release_run(&run, "a").unwrap();
+        assert_eq!(free(&store), 0);
+
+        store
+            .request(&run, crate::Control::Resume, None, "ops", None)
+            .unwrap();
+        assert_eq!(free(&store), 1);
     }
 
     #[test]

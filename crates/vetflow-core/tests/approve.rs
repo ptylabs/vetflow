@@ -10,8 +10,8 @@ use std::time::Duration;
 use common::TempStore;
 use serde_json::json;
 use vetflow_core::{
-    CancellationToken, Control, Daemon, Engine, Flow, OnReject, RunState, Store, Task, TaskState,
-    Verdict,
+    CancellationToken, Control, Daemon, Engine, Flow, OnReject, RunFilter, RunState, Schedule,
+    Store, Task, TaskState, Verdict,
 };
 
 fn engine(store: &TempStore) -> Engine {
@@ -255,4 +255,96 @@ async fn a_daemon_leaves_a_waiting_run_alone_until_a_decision_arrives() {
     assert_eq!(s.run_state(&run).unwrap(), Some(RunState::Succeeded));
     shutdown.cancel();
     daemon.await.unwrap().unwrap();
+}
+
+/// A task that sleeps for `ms` milliseconds, so the run has something going
+/// on while another task waits.
+fn slow(ms: u64) -> Task {
+    Task::new("slow", move |_| async move {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        Ok(json!(ms))
+    })
+}
+
+#[tokio::test]
+async fn a_paused_run_whose_task_waits_stays_open_and_paused() {
+    let store = TempStore::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let flow = Flow::new("f")
+        .task(draft(&seen).approve("ops"))
+        .task(publish())
+        .task(slow(300));
+    let path = store.0.clone();
+    let operator = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut s = Store::open(&path).unwrap();
+        let run = s.runs(1, RunFilter::default()).unwrap().remove(0).id;
+        s.request(&run, Control::Pause, None, "ops", None).unwrap();
+    });
+    let running = engine(&store);
+    let paused = tokio::time::timeout(Duration::from_secs(5), running.run(&flow, json!({})))
+        .await
+        .expect("a paused run frees the process")
+        .unwrap();
+    operator.await.unwrap();
+    assert_eq!(paused.state, RunState::Paused);
+    assert_eq!(paused.tasks["draft"], TaskState::Waiting);
+    assert_eq!(paused.tasks["slow"], TaskState::Done);
+
+    // A decision still applies while paused, but `publish` only starts
+    // once someone resumes the run.
+    decide(&store, &paused.run_id, Control::Approve, "alice", None);
+    let still = engine(&store).resume(&flow, &paused.run_id).await.unwrap();
+    assert_eq!(still.state, RunState::Paused);
+    assert_eq!(still.tasks["draft"], TaskState::Verified);
+    assert_eq!(still.tasks["publish"], TaskState::Pending);
+    Store::open(&store.0)
+        .unwrap()
+        .request(&paused.run_id, Control::Resume, None, "ops", None)
+        .unwrap();
+    let done = engine(&store).resume(&flow, &paused.run_id).await.unwrap();
+    assert_eq!(done.state, RunState::Succeeded);
+    assert_eq!(done.outputs["publish"], json!(1));
+}
+
+#[tokio::test]
+async fn a_shutdown_while_a_task_waits_leaves_the_run_waiting() {
+    let store = TempStore::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let flow = Flow::new("f")
+        .task(draft(&seen).approve("ops"))
+        .task(slow(300));
+    let every_second = Schedule::cron("* * * * * *", "UTC").unwrap();
+    let shutdown = CancellationToken::new();
+    let daemon = tokio::spawn(
+        Daemon::new(engine(&store))
+            .tick(Duration::from_millis(10))
+            .grace(Duration::from_secs(5))
+            .flow(flow, [every_second])
+            .run(shutdown.clone()),
+    );
+    let s = Store::open(&store.0).unwrap();
+    let mut run = None;
+    for _ in 0..300 {
+        run = s.runs(1, RunFilter::default()).unwrap().pop().map(|r| r.id);
+        if let Some(id) = &run {
+            let states = s.task_states(id).unwrap();
+            let waits = states
+                .iter()
+                .any(|t| t.task == "draft" && t.state == TaskState::Waiting);
+            if waits {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let run = run.expect("the daemon started a run");
+    // `slow` is still running, and finishes within the grace period.
+    shutdown.cancel();
+    daemon.await.unwrap().unwrap();
+
+    assert_eq!(s.run_state(&run).unwrap(), Some(RunState::Waiting));
+    let states = s.task_states(&run).unwrap();
+    let draft = states.iter().find(|t| t.task == "draft").unwrap();
+    assert_eq!(draft.state, TaskState::Waiting);
 }

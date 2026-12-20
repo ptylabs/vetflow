@@ -124,16 +124,20 @@ git config core.hooksPath .githooks
 ```
 
 The `spec` group checks the TLA+ models in `spec/` with TLC. They describe
-how processes share a run through the store, with its lease, crashes and
-retries, and TLC tries every order those steps can happen in. A change to
-that protocol, such as a new write from the engine or a new way to take a
-run, should change the model in the same pull request. Each model also has a
-`Broken` configuration that turns one safeguard off and must fail, so the
-model keeps proving it can catch the bug that safeguard prevents.
+how processes share a run through the store, with its lease, crashes,
+retries and the decisions people send on waiting tasks, and TLC tries every
+order those steps can happen in. A change to that protocol, such as a new
+write from the engine or a new way to take a run, should change the model in
+the same pull request. Every configuration of a model must pass, except its
+`Broken` one, which turns one safeguard off and must fail, so the model keeps
+proving it can catch the bug that safeguard prevents. A part that would make
+the main configuration too slow gets its own, as `RunPeople.cfg` does for
+people.
 
 `crates/vetflow-core/tests/properties.rs` checks the same invariants on the
-real engine. It runs random flows, drops them at random moments and resumes
-them, then reads the history back. A failing case prints the flow it found,
+real engine. It runs random flows, some of which wait for a person who turns
+down the first outputs, drops them at random moments and resumes them, then
+reads the history back. A failing case prints the flow it found,
 and proptest writes its seed to a `.proptest-regressions` file next to the
 test. Commit that file with the fix so the case keeps running. Set
 `PROPTEST_CASES` to try more flows than the default.
