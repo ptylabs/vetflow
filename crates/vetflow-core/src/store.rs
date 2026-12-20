@@ -737,8 +737,8 @@ impl Store {
     }
 
     /// Walks the hash chain of a run again and returns where it breaks, or
-    /// `None` when its record, transitions and verdicts are as they were
-    /// written. What this proves is in `docs/security.md`.
+    /// `None` when its record, transitions, verdicts and outputs are as they
+    /// were written. What this proves is in `docs/security.md`.
     pub fn verify(&self, run_id: &str) -> Result<Option<Break>, Error> {
         // One read transaction, so a run still being written is checked as
         // of a single moment.
@@ -824,6 +824,16 @@ impl Store {
             };
             if chain::link(&prev, &link, &own) != stored {
                 return Ok(Some(Break::Transition(seq)));
+            }
+            if let Some(output) = &output {
+                let data: Option<Vec<u8>> = tx
+                    .query_row("SELECT data FROM blobs WHERE hash = ?1", [output], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                if data.is_none_or(|data| blake3::hash(&data).to_hex().as_str() != output) {
+                    return Ok(Some(Break::Output(seq)));
+                }
             }
             prev = stored;
         }

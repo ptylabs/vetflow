@@ -22,6 +22,9 @@ pub enum Break {
     /// The first transition whose hash does not match. It was changed, or
     /// one before it, or the run's own record when it is the first one.
     Transition(i64),
+    /// The output this transition names is missing or no longer matches
+    /// its hash.
+    Output(i64),
     /// A verdict that belongs to no transition of the run.
     Verdict(i64),
     /// Every transition matches, but the run's head names another one, so
@@ -35,6 +38,10 @@ impl fmt::Display for Break {
             Self::Transition(seq) => {
                 write!(f, "transition {seq} does not match the history before it")
             }
+            Self::Output(seq) => write!(
+                f,
+                "the output of transition {seq} is missing or does not match its hash"
+            ),
             Self::Verdict(seq) => write!(f, "verdict {seq} belongs to no transition of the run"),
             Self::Head => write!(f, "the newest transitions of the run are missing"),
         }

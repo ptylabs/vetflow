@@ -1,5 +1,6 @@
 //! The hash chain over a run's history: an untouched store verifies, and
-//! changing, removing or reordering any recorded row names where it broke.
+//! changing, removing or reordering any recorded row, or an output, names
+//! where it broke.
 
 mod common;
 
@@ -220,6 +221,25 @@ async fn changing_or_removing_a_verdict_breaks_the_chain_at_its_transition() {
     conn.execute("DELETE FROM verdicts WHERE seq = ?1", [rejected])
         .unwrap();
     assert_eq!(verify(&store, &run), Some(Break::Transition(rejection)));
+}
+
+#[tokio::test]
+async fn a_changed_or_missing_output_is_named_by_its_transition() {
+    let store = TempStore::new();
+    let run = recorded_run(&store).await;
+    let history = Store::open(&store.0).unwrap().history(&run).unwrap();
+    let done = history.iter().find(|h| h.output.is_some()).unwrap();
+    let output = done.output.clone().unwrap();
+    let conn = tamper(&store);
+    conn.execute(
+        "UPDATE blobs SET data = CAST('7' AS BLOB) WHERE hash = ?1",
+        [&output],
+    )
+    .unwrap();
+    assert_eq!(verify(&store, &run), Some(Break::Output(done.seq)));
+    conn.execute("DELETE FROM blobs WHERE hash = ?1", [&output])
+        .unwrap();
+    assert_eq!(verify(&store, &run), Some(Break::Output(done.seq)));
 }
 
 #[tokio::test]
