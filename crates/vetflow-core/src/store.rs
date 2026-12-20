@@ -714,8 +714,8 @@ impl Store {
     }
 
     /// Deletes finished runs created before `before`, in Unix milliseconds, with
-    /// their history, logs, requests and the outputs nothing else uses. The cache
-    /// stays. With `dry_run` it only counts.
+    /// their history, logs, requests, keys, outputs and the cache entries that
+    /// point at their outputs. With `dry_run` it only counts.
     pub fn prune(&mut self, before: i64, dry_run: bool) -> Result<Pruned, Error> {
         let tx = self.conn.transaction()?;
         // Emptied first in case an earlier call left rows behind.
