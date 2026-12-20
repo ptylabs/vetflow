@@ -1,6 +1,7 @@
 //! The `vetflow` command, kept in a library so the Python package runs it too.
 
 mod control;
+mod key;
 mod logs;
 mod manifest;
 mod output;
@@ -140,6 +141,12 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Where the master key that encrypts the store is kept. Its
+    /// subcommands back it up, restore it and replace it.
+    Key {
+        #[command(subcommand)]
+        action: Option<KeyAction>,
+    },
     /// Register a project, so that the supervisor starts it: the command that
     /// serves its flows, run in its folder. Registering again replaces it.
     Register {
@@ -206,6 +213,19 @@ enum ServiceAction {
         #[arg(long)]
         dry_run: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum KeyAction {
+    /// Write the master key to a new file readable only by you. Without it,
+    /// a lost key means the content of the store is lost.
+    Backup { file: PathBuf },
+    /// Put back a master key from a backup, after checking it opens this
+    /// store.
+    Restore { file: PathBuf },
+    /// Replace the master key with a new one. The data is not touched, and
+    /// earlier backups stop working.
+    Rotate,
 }
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -299,6 +319,12 @@ fn run(cli: &Cli) -> Result {
         }
         Command::Show { run } => show(&store, run, cli.json),
         // Clap takes either a run or --all, so no run means every run.
+        Command::Key { action } => match action {
+            None => key::status(&store, cli.json),
+            Some(KeyAction::Backup { file }) => key::backup(&store, file, cli.json),
+            Some(KeyAction::Restore { file }) => key::restore(&mut store, file, cli.json),
+            Some(KeyAction::Rotate) => key::rotate(&mut store, cli.json),
+        },
         Command::Verify { run, .. } => verify::verify(&store, run.as_deref(), cli.json),
         Command::Prune {
             older_than,

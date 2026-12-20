@@ -1,3 +1,8 @@
 [registry]
 # New crate versions are picked only once they have been public this long.
 global-min-publish-age = "7 days"
+
+[env]
+# Tests keep master keys in files next to their stores, never in the OS
+# keyring of the machine running them.
+VETFLOW_KEYRING = "off"

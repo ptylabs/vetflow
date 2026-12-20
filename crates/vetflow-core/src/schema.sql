@@ -70,6 +70,22 @@ CREATE TABLE logs (
 );
 CREATE INDEX logs_by_task ON logs(run_id, task, seq);
 
+-- The store's id and its blob-id key, sealed by the master key, which is
+-- kept outside the store (keys.rs). One row, written when the store first
+-- needs a key.
+CREATE TABLE store_keys (
+    id        INTEGER PRIMARY KEY CHECK (id = 1),
+    store_id  TEXT NOT NULL,
+    id_key    BLOB NOT NULL
+);
+
+-- The data key of each run, sealed by the master key. Deleting a row makes
+-- that run's content unreadable for good.
+CREATE TABLE run_keys (
+    run_id  TEXT PRIMARY KEY REFERENCES runs(id),
+    key     BLOB NOT NULL
+);
+
 CREATE TABLE cache (
     key     TEXT PRIMARY KEY,
     output  TEXT NOT NULL REFERENCES blobs(hash),

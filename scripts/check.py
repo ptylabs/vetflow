@@ -7,6 +7,7 @@ exits with its code. CI runs one group per job, and the pre-push hook in
 .githooks runs them all, so a push that would fail CI never leaves the machine.
 """
 
+import os
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,10 @@ ROOT = Path(__file__).resolve().parent.parent
 RUST_COVERAGE = 85
 PYTHON_COVERAGE = 95
 
+# Master keys of the stores the tests make go in files next to them, never in
+# the OS keyring of the machine running the checks.
+TEST_ENV = {**os.environ, "VETFLOW_KEYRING": "off"}
+
 CHECKS = {
     "rust": [
         ["cargo", "fmt", "--all", "--check"],
@@ -31,6 +36,20 @@ CHECKS = {
             "--locked",
             "--features",
             "vetflow-core/schema",
+            "--",
+            "-D",
+            "warnings",
+        ],
+        # The engine also builds without the OS keyring, keeping its master key
+        # in a file.
+        [
+            "cargo",
+            "clippy",
+            "-p",
+            "vetflow-core",
+            "--all-targets",
+            "--locked",
+            "--no-default-features",
             "--",
             "-D",
             "warnings",
@@ -86,7 +105,7 @@ def run(command: list[str]) -> None:
     if shutil.which(command[0]) is None:
         sys.exit(f"check.py: {command[0]} is not installed, see CONTRIBUTING.md")
     print(f"$ {' '.join(command)}", flush=True)
-    result = subprocess.run(command, cwd=ROOT)
+    result = subprocess.run(command, cwd=ROOT, env=TEST_ENV)
     if result.returncode != 0:
         sys.exit(result.returncode)
 

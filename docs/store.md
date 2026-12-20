@@ -102,7 +102,45 @@ A copy of the file taken while runs are writing may be inconsistent. The
 sqlite3 ~/.local/share/vetflow/store-v3.db ".backup 'vetflow-backup.db'"
 ```
 
-Anyone who can read the file can read every run and its outputs, since
-encryption at rest is still to come. On Linux and macOS the default folder is
+Anyone who can read the file can read every run and its outputs, since the
+content is not encrypted yet. On Linux and macOS the default folder is
 created readable only by its owner. Secrets never reach the store, as
 [Secrets](secrets.md) explains.
+
+## The master key
+
+The first run in a store makes a master key, which is kept outside the
+store, and every run gets its own data key, sealed with it and kept with the
+run. Encrypting outputs, parameters and logs with those keys is being added
+in [#129](https://github.com/ptylabs/vetflow/issues/129), and the keys exist
+already so that stores made from now on are ready for it.
+
+The master key goes in the operating system's keyring, the Keychain on
+macOS, the Credential Manager on Windows and the Secret Service on Linux.
+Where there is no keyring, as in Docker images, CI runners and most servers,
+or where the keyring refuses it, the key goes in a file next to the store,
+named like it with `.key` at the end and readable only by its owner, and
+vetflow logs a warning that says so. A file next to the store always wins
+over the keyring, so a store copied together with its key keeps working.
+Setting `VETFLOW_KEYRING=off` skips the keyring altogether. A Rust program
+can also leave the keyring out of the build by turning off the default
+`keyring` feature of the `vetflow` crate, which saves the crates the Linux
+keyring needs.
+
+`vetflow key` says where the key of a store is.
+
+```sh
+vetflow key backup ~/vetflow-master.key
+vetflow key restore ~/vetflow-master.key
+vetflow key rotate
+```
+
+Once the content is encrypted, losing the master key means losing it, so
+keep a backup somewhere other than the store, such as a password manager.
+`backup` writes the key to a new file readable only by you and never prints
+it. `restore` puts it back where the store looks for it, after checking that
+it is the key of that store. `rotate` replaces the key with a new one and
+seals every data key again without touching the data. Backups of the old key
+stop working then, so make a new one. A rotation that is interrupted leaves
+the store readable, and the next time vetflow opens it the rotation
+finishes.
