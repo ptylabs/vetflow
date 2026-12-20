@@ -113,6 +113,21 @@ enum Command {
         /// `<run>/<task>`; the run may be a unique prefix.
         target: String,
     },
+    /// Accept the output of a waiting task, which makes it verified, and let
+    /// the run go on.
+    Approve {
+        /// `<run>/<task>`; the run may be a unique prefix.
+        target: String,
+    },
+    /// Turn down the output of a waiting task. The reject policy of the task
+    /// decides what happens, and under repair the reason is its feedback.
+    Reject {
+        /// `<run>/<task>`; the run may be a unique prefix.
+        target: String,
+        /// What is wrong with the output.
+        #[arg(long)]
+        reason: String,
+    },
     /// Register a project, so that the supervisor starts it: the command that
     /// serves its flows, run in its folder. Registering again replaces it.
     Register {
@@ -288,10 +303,10 @@ fn run(cli: &Cli) -> Result {
             } else {
                 Control::Pause
             };
-            control::request(&mut store, run, None, action, cli.json)
+            control::request(&mut store, run, None, action, None, cli.json)
         }
         Command::Resume { run } => {
-            control::request(&mut store, run, None, Control::Resume, cli.json)
+            control::request(&mut store, run, None, Control::Resume, None, cli.json)
         }
         Command::Cancel { target, downstream } => {
             let (run, task) = match target.split_once('/') {
@@ -304,13 +319,34 @@ fn run(cli: &Cli) -> Result {
             } else {
                 Control::Cancel
             };
-            control::request(&mut store, run, task, action, cli.json)
+            control::request(&mut store, run, task, action, None, cli.json)
         }
         Command::Retry { target } => {
-            let (run, task) = target
-                .split_once('/')
-                .ok_or("expected <run>/<task>, for example 01JF3K8Q/summarize")?;
-            control::request(&mut store, run, Some(task), Control::Retry, cli.json)
+            let (run, task) = run_and_task(target)?;
+            control::request(&mut store, run, Some(task), Control::Retry, None, cli.json)
+        }
+        Command::Approve { target } => {
+            let (run, task) = run_and_task(target)?;
+            control::request(
+                &mut store,
+                run,
+                Some(task),
+                Control::Approve,
+                None,
+                cli.json,
+            )
+        }
+        Command::Reject { target, reason } => {
+            let (run, task) = run_and_task(target)?;
+            let reason = Some(reason.as_str());
+            control::request(
+                &mut store,
+                run,
+                Some(task),
+                Control::Reject,
+                reason,
+                cli.json,
+            )
         }
         Command::Register { .. }
         | Command::Supervise
@@ -530,9 +566,16 @@ fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
+/// Splits `<run>/<task>`.
+fn run_and_task(target: &str) -> std::result::Result<(&str, &str), &'static str> {
+    target
+        .split_once('/')
+        .ok_or("expected <run>/<task>, for example 01JF3K8Q/summarize")
+}
+
 fn parse_state(text: &str) -> std::result::Result<RunState, String> {
     text.parse().map_err(|_| {
-        format!("unknown state `{text}`, expected running, paused, succeeded, failed or cancelled")
+        format!("unknown state `{text}`, expected running, paused, waiting, succeeded, failed or cancelled")
     })
 }
 

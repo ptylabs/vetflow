@@ -25,7 +25,7 @@ RUN                         PROJECT  FLOW  STATE      STARTED
 
 `runs` lists the newest twenty runs, newest first, and filters by project and
 by flow. `--state` keeps the runs in one state, `running`, `paused`,
-`succeeded`, `failed` or `cancelled`, and `--since` the runs created in the
+`waiting`, `succeeded`, `failed` or `cancelled`, and `--since` the runs created in the
 last `45s`, `30m`, `6h`, `2d` or `1w`. The filters combine, and `--limit`
 counts only the runs that pass them, so `--state failed --limit 1` is the
 latest failure however many runs came after it. A run id is a ULID, which sorts by time. Every command that takes a
@@ -153,7 +153,8 @@ that finished.
 When the output is not a terminal, for example in a pipe or a CI log, it
 prints one line per change of state instead, and with `--json` one history
 entry per line. It exits with an error when the run fails or is cancelled, so
-a script can wait for a run with it.
+a script can wait for a run with it. A run that waits for a person also ends
+the watch, with an error, since it may wait for days.
 
 ## Steering a run
 
@@ -173,12 +174,19 @@ vetflow retry 01M9WETP/clean
 | `cancel <run>/<task> --downstream` | The task and every task that depends on it become `cancelled`. |
 | `cancel <run>` | Every unfinished task becomes `cancelled`. |
 | `retry <run>/<task>` | A `failed` or `cancelled` task, and its `skipped` dependants, return to `pending` in the same run, with all their retries again. Attempts continue from the last number. A finished run reopens as `running`, and a daemon or `vf.resume` continues it. |
+| `approve <run>/<task>` | A `waiting` task becomes `verified`, and the tasks after it can run. |
+| `reject <run>/<task> --reason "..."` | A `waiting` task's output is turned down, and its reject policy decides what follows. Under repair the task runs again with the reason as feedback. |
 
 A cancelled task stops at its next `await` in Rust. A Python function, or
 blocking work in Rust, cannot be interrupted halfway, so the task becomes
 `cancelled` at once while the function keeps running in the background until
 it returns, and its result is thrown away. Every action is recorded in the
 history with the user who requested it.
+
+`approve` and `reject` decide on a task that waits for a person, as
+[Checking outputs](verification.md#people-in-the-loop) explains. A run that
+has nothing left to do but wait is not held by any process, so the daemon
+continues it once the decision arrives, or `vf.resume` does.
 
 `resume` on the command line continues a paused run. A run whose process died
 is continued by a daemon or by `vf.resume`, as
@@ -199,7 +207,7 @@ vetflow prune --older-than 30d
 deleted 412 runs and 980 stored outputs
 ```
 
-Running and paused runs are never deleted, however old they are, and the
+Running, paused and waiting runs are never deleted, however old they are, and the
 cache stays whole, since it is what saves work in later runs. `--dry-run`
 prints the same counts without deleting anything. The whole deletion is one
 transaction, so a prune that is interrupted deletes nothing.
@@ -248,6 +256,8 @@ vetflow resume <run>
 vetflow cancel <run>                        # the whole run
 vetflow cancel <run>/<task> [--downstream]  # one task, or the task and its branch
 vetflow retry <run>/<task>                  # re-run it and what depends on it
+vetflow approve <run>/<task>                # accept the output of a waiting task
+vetflow reject <run>/<task> --reason "..."  # turn it down, the reason is the feedback
 vetflow prune --older-than 30d [--dry-run]  # delete old finished runs
 
 vetflow register [--name N] -- <command>    # let the supervisor start this project

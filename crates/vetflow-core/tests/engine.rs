@@ -180,8 +180,14 @@ async fn cancel_downstream_stops_a_running_task_and_its_branch() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         let mut s = Store::open(&path).unwrap();
         let run = latest_run(&s);
-        s.request(&run, Control::CancelDownstream, Some("long"), "tester")
-            .unwrap();
+        s.request(
+            &run,
+            Control::CancelDownstream,
+            Some("long"),
+            "tester",
+            None,
+        )
+        .unwrap();
     });
     let report = e.run(&flow, json!({})).await.unwrap();
     canceller.await.unwrap();
@@ -205,14 +211,16 @@ async fn pause_holds_new_tasks_until_resume() {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let mut s = Store::open(&path).unwrap();
         let run = latest_run(&s);
-        s.request(&run, Control::Pause, None, "tester").unwrap();
+        s.request(&run, Control::Pause, None, "tester", None)
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
         // `first` finished during the pause; `second` must not have started.
         // Resume before asserting, so a failed check cannot leave the run
         // paused forever.
         let states = s.task_states(&run).unwrap();
         let run_state = s.run_state(&run).unwrap();
-        s.request(&run, Control::Resume, None, "tester").unwrap();
+        s.request(&run, Control::Resume, None, "tester", None)
+            .unwrap();
         let second = states.iter().find(|t| t.task == "second").unwrap();
         assert_eq!(second.state, TaskState::Pending, "{states:?}");
         assert_eq!(run_state, Some(RunState::Paused));
@@ -379,7 +387,7 @@ async fn retry_reopens_a_failed_run_and_runs_what_was_skipped() {
     assert_eq!(first.tasks["after"], TaskState::Skipped);
 
     let mut s = Store::open(&store.0).unwrap();
-    s.request(&first.run_id, Control::Retry, Some("flaky"), "tester")
+    s.request(&first.run_id, Control::Retry, Some("flaky"), "tester", None)
         .unwrap();
     assert_eq!(s.run_state(&first.run_id).unwrap(), Some(RunState::Running));
 
@@ -432,7 +440,7 @@ async fn retry_applies_while_the_run_is_still_going() {
                 break run.id;
             }
         };
-        s.request(&run, Control::Retry, Some("flaky"), "tester")
+        s.request(&run, Control::Retry, Some("flaky"), "tester", None)
             .unwrap();
         requested.notify_one();
     });
@@ -452,7 +460,7 @@ async fn retry_leaves_a_task_that_did_not_fail_alone() {
     let e = engine(&store);
     let first = e.run(&flow, json!({})).await.unwrap();
     let mut s = Store::open(&store.0).unwrap();
-    s.request(&first.run_id, Control::Retry, Some("ok"), "tester")
+    s.request(&first.run_id, Control::Retry, Some("ok"), "tester", None)
         .unwrap();
     let report = e.resume(&flow, &first.run_id).await.unwrap();
     assert_eq!(report.state, RunState::Succeeded);
@@ -636,7 +644,7 @@ async fn all_done_runs_after_a_cancelled_dependency() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         let mut s = Store::open(&path).unwrap();
         let run = latest_run(&s);
-        s.request(&run, Control::Cancel, Some("long"), "tester")
+        s.request(&run, Control::Cancel, Some("long"), "tester", None)
             .unwrap();
     });
     let report = engine(&store).run(&flow, json!({})).await.unwrap();
@@ -662,7 +670,7 @@ async fn retry_runs_the_tasks_with_a_rule_again() {
     assert_eq!(first.tasks["alert"], TaskState::Done);
 
     let mut s = Store::open(&store.0).unwrap();
-    s.request(&first.run_id, Control::Retry, Some("load"), "tester")
+    s.request(&first.run_id, Control::Retry, Some("load"), "tester", None)
         .unwrap();
     let report = e.resume(&flow, &first.run_id).await.unwrap();
     assert_eq!(report.state, RunState::Succeeded);

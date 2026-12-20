@@ -6,12 +6,14 @@ use vetflow_core::{Control, RunState, Store, TaskState};
 use crate::Result;
 
 /// Validates the target and queues `action`. Only a retry may target a
-/// finished run, and only a failed or cancelled task can be retried.
+/// finished run, only a failed or cancelled task can be retried, and only a
+/// waiting one approved or rejected.
 pub fn request(
     store: &mut Store,
     run: &str,
     task: Option<&str>,
     action: Control,
+    reason: Option<&str>,
     json: bool,
 ) -> Result {
     let run_id = store.resolve_run(run)?;
@@ -38,10 +40,23 @@ pub fn request(
             )
             .into());
         }
+        let decision = matches!(action, Control::Approve | Control::Reject);
+        if decision && current.state != TaskState::Waiting {
+            return Err(format!(
+                "{run_id}/{name} is {}, only waiting tasks can be approved or rejected",
+                current.state
+            )
+            .into());
+        }
     }
-    store.request(&run_id, action, task, &actor())?;
+    store.request(&run_id, action, task, &actor(), reason)?;
     if json {
-        let out = serde_json::json!({ "run": run_id, "task": task, "requested": action.as_str() });
+        let out = serde_json::json!({
+            "run": run_id,
+            "task": task,
+            "requested": action.as_str(),
+            "reason": reason,
+        });
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
         let target = task.map_or(run_id.clone(), |t| format!("{run_id}/{t}"));

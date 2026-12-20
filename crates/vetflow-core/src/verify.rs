@@ -81,6 +81,9 @@ pub enum OnReject {
     Repair(u32),
     /// Fail the whole run at once.
     Abort,
+    /// Leave the output to a person, who approves it as `verified` or
+    /// rejects it, which fails the task.
+    Escalate,
 }
 
 impl Default for OnReject {

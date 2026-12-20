@@ -148,6 +148,8 @@ pub struct Task {
     pub(crate) run_if: RunIf,
     pub(crate) verifiers: Vec<Verifier>,
     pub(crate) on_reject: OnReject,
+    /// Who has to approve its outputs, if anyone.
+    pub(crate) approval: Option<String>,
     pub(crate) body: TaskFn,
 }
 
@@ -169,6 +171,7 @@ impl Task {
             run_if: RunIf::AllSucceeded,
             verifiers: Vec::new(),
             on_reject: OnReject::default(),
+            approval: None,
             body: Arc::new(move |ctx| Box::pin(body(ctx))),
         }
     }
@@ -236,6 +239,21 @@ impl Task {
             check: Arc::new(move |ctx| Box::pin(check(ctx))),
         });
         self
+    }
+
+    /// Makes a person approve each output once its verifiers pass. The task
+    /// waits as `waiting` until someone runs `vetflow approve` or `vetflow
+    /// reject`, and `by` names who is expected to, such as a team. A
+    /// rejection by the person goes through the reject policy like any other.
+    pub fn approve(mut self, by: impl Into<String>) -> Self {
+        self.approval = Some(by.into());
+        self
+    }
+
+    /// Whether its outputs are checked, by verifiers or by a person, before
+    /// they count.
+    pub(crate) fn checked(&self) -> bool {
+        !self.verifiers.is_empty() || self.approval.is_some()
     }
 
     /// What a rejection does, failing the task by default.

@@ -197,7 +197,8 @@ and does nothing when the run succeeded. Printing a report gives one line
 with the run id, its state and how many tasks ended in each state.
 
 A run paused from the command line keeps `vf.run` waiting until it is
-resumed or cancelled. The run parameters are stored with the run, so they
+resumed or cancelled. A run whose tasks wait for a person does not, `vf.run`
+returns it as `waiting` and `vf.resume` continues it after the decision. The run parameters are stored with the run, so they
 must convert to JSON.
 `vf.resume(flow, run_id)` continues a run that stopped halfway, with the
 parameters it started with, and Ctrl-C while `vf.run` waits leaves the run
@@ -212,11 +213,14 @@ detail.
 | `running` | An attempt is executing |
 | `done` | Finished, and its output is stored. A task with verifiers is `done` while they check it |
 | `verified` | Done, and every verifier passed |
+| `waiting` | Done, and waiting for a person to approve or reject the output |
 | `failed` | Its last attempt failed or was rejected, and it has no attempts left |
 | `skipped` | A task it needs did not finish |
 | `cancelled` | Stopped by a user |
 
-A run is `running`, `paused`, `succeeded`, `failed` or `cancelled`. Every
+A run is `running`, `paused`, `waiting`, `succeeded`, `failed` or
+`cancelled`. A `waiting` run can only go on once a person decides on a waiting
+task, and no process holds it in the meantime. Every
 change of state is stored with its time, its reason and who caused it, so the
 previous state and the full history of any task are always available.
 [Watching and steering runs](cli.md) shows how to read them.

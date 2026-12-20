@@ -40,7 +40,7 @@ pub struct RunReport {
     pub run_id: String,
     pub state: RunState,
     pub tasks: BTreeMap<String, TaskState>,
-    /// Outputs of the `done` tasks.
+    /// Outputs of the tasks that have one, `waiting` ones included.
     pub outputs: BTreeMap<String, Value>,
 }
 
@@ -105,6 +105,8 @@ impl Engine {
 
     /// Continues a run interrupted by a crash or shutdown. Finished tasks keep
     /// their outputs, and tasks that were running start a new attempt.
+    /// A run that waits for a person comes back as `waiting` at once, until
+    /// a decision arrives.
     pub async fn resume(&self, flow: &Flow, run_id: &str) -> Result<RunReport, Error> {
         self.resume_until(flow, run_id, Shutdown::never()).await
     }
@@ -135,7 +137,8 @@ impl Engine {
         // Read only once the run is ours, so nobody can still be changing it.
         let run_state = exec.store.run_state(run_id)?;
         let snapshot = exec.store.task_states(run_id)?;
-        let tries = tries_by_task(&exec.store.history(run_id)?);
+        let history = exec.store.history(run_id)?;
+        let tries = tries_by_task(&history);
         if snapshot.is_empty() {
             exec.begin()?;
             return exec.drive(shutdown).await;
@@ -154,8 +157,7 @@ impl Engine {
                         Error::Corrupt(format!("done task {} has no output", snap.task))
                     })?;
                     exec.outputs[i] = Some(exec.store.get_blob(&hash)?);
-                    exec.slots[i] = if snap.state == TaskState::Done
-                        && !exec.flow.tasks[i].verifiers.is_empty()
+                    exec.slots[i] = if snap.state == TaskState::Done && exec.flow.tasks[i].checked()
                     {
                         // Its verifiers had not decided yet, so only they run again.
                         Slot::Unchecked {
@@ -165,6 +167,23 @@ impl Engine {
                         }
                     } else {
                         Slot::Finished(snap.state)
+                    };
+                }
+                TaskState::Waiting => {
+                    let output = snap.output.ok_or_else(|| {
+                        Error::Corrupt(format!("waiting task {} has no output", snap.task))
+                    })?;
+                    exec.outputs[i] = Some(exec.store.get_blob(&output)?);
+                    let since = history
+                        .iter()
+                        .rev()
+                        .find(|entry| entry.task.as_deref() == Some(snap.task.as_str()))
+                        .map_or_else(now_ms, |entry| entry.at);
+                    exec.slots[i] = Slot::Waiting {
+                        attempt: snap.attempt,
+                        tries,
+                        output,
+                        since,
                     };
                 }
                 TaskState::Failed | TaskState::Skipped | TaskState::Cancelled => {
@@ -193,6 +212,9 @@ impl Engine {
         }
         if run_state == Some(RunState::Paused) {
             exec.paused = true;
+        } else if run_state == Some(RunState::Waiting) {
+            // Recorded as running again only once something moves.
+            exec.waiting = true;
         } else {
             exec.record_run(RunState::Running, Some("resumed"), SCHEDULER)?;
         }
@@ -236,6 +258,14 @@ enum Slot {
         attempt: u32,
         tries: Tries,
         output: String,
+    },
+    /// Done, with the stored `output` waiting for a person since `since`, in
+    /// unix ms.
+    Waiting {
+        attempt: u32,
+        tries: Tries,
+        output: String,
+        since: i64,
     },
     Running {
         attempt: u32,
@@ -294,6 +324,8 @@ struct Exec<'f> {
     slots: Vec<Slot>,
     outputs: Vec<Option<Value>>,
     paused: bool,
+    /// Whether the run's last recorded state is `waiting`.
+    waiting: bool,
     run_cancelled: bool,
     running: JoinSet<Outcome>,
     ids: HashMap<Id, usize>,
@@ -343,6 +375,7 @@ impl<'f> Exec<'f> {
                 .collect(),
             outputs: vec![None; n],
             paused: false,
+            waiting: false,
             run_cancelled: false,
             running: JoinSet::new(),
             ids: HashMap::new(),
@@ -394,6 +427,13 @@ impl<'f> Exec<'f> {
                 }
             } else if !self.paused {
                 self.launch_ready()?;
+                if self.running.is_empty() && self.only_waiting() {
+                    return self.wait_for_people();
+                }
+                if self.waiting && !self.running.is_empty() {
+                    self.waiting = false;
+                    self.record_run(RunState::Running, Some("resumed"), SCHEDULER)?;
+                }
             }
             let pending = self
                 .slots
@@ -428,6 +468,7 @@ impl<'f> Exec<'f> {
             action,
             task,
             actor,
+            reason,
         } in self.store.take_controls(&self.run_id, &self.lease.owner)?
         {
             let actor = format!("user:{actor}");
@@ -471,8 +512,17 @@ impl<'f> Exec<'f> {
                     let Some(i) = target else { continue };
                     self.retry_task(i, &actor)?;
                 }
-                // Limit: a retry needs a task. The CLI always writes one.
-                (Control::Retry, false) => {}
+                (Control::Approve, true) => {
+                    let Some(i) = target else { continue };
+                    self.decide(i, &actor, Verdict::Pass)?;
+                }
+                (Control::Reject, true) => {
+                    let Some(i) = target else { continue };
+                    let reason = reason.unwrap_or_else(|| "no reason given".into());
+                    self.decide(i, &actor, Verdict::Reject(reason))?;
+                }
+                // Limit: these need a task. The CLI always writes one.
+                (Control::Retry | Control::Approve | Control::Reject, false) => {}
             }
         }
         Ok(())
@@ -503,8 +553,9 @@ impl<'f> Exec<'f> {
                 self.slots[i] = Slot::Finished(TaskState::Cancelled);
                 self.record_task(i, attempt, TaskState::Cancelled, Some(reason), actor, None)?;
             }
-            Slot::Unchecked { attempt, .. } => {
+            Slot::Unchecked { attempt, .. } | Slot::Waiting { attempt, .. } => {
                 let attempt = *attempt;
+                self.outputs[i] = None;
                 self.slots[i] = Slot::Finished(TaskState::Cancelled);
                 self.record_task(i, attempt, TaskState::Cancelled, Some(reason), actor, None)?;
             }
@@ -653,7 +704,7 @@ impl<'f> Exec<'f> {
                     not_before,
                 } => self.launch_body(i, next_attempt, tries, not_before)?,
                 Slot::Unchecked { attempt, tries, .. } => self.launch_verifiers(i, attempt, tries),
-                Slot::Running { .. } | Slot::Finished(_) => {}
+                Slot::Waiting { .. } | Slot::Running { .. } | Slot::Finished(_) => {}
             }
         }
         Ok(())
@@ -707,6 +758,9 @@ impl<'f> Exec<'f> {
             let names: Vec<&str> = task.verifiers.iter().map(|v| v.name.as_str()).collect();
             parts.push(json!(names));
         }
+        if let Some(by) = &task.approval {
+            parts.push(json!({ "approved_by": by }));
+        }
         Some(
             blake3::hash(Value::Array(parts).to_string().as_bytes())
                 .to_hex()
@@ -752,11 +806,12 @@ impl<'f> Exec<'f> {
             && let Some(hash) = self.store.cache_get(key)?
         {
             self.outputs[i] = Some(self.store.get_blob(&hash)?);
-            // Verifiers are part of the key, so a hit already passed them.
-            let state = if task.verifiers.is_empty() {
-                TaskState::Done
-            } else {
+            // Verifiers and approvals are part of the key, so a hit already
+            // passed them.
+            let state = if task.checked() {
                 TaskState::Verified
+            } else {
+                TaskState::Done
             };
             self.slots[i] = Slot::Finished(state);
             self.record_task(
@@ -1067,15 +1122,15 @@ impl<'f> Exec<'f> {
             tracing::warn!(run = %self.run_id, task = %task, bytes = size, "{note}");
         }
         self.outputs[i] = Some(value);
-        if self.flow.tasks[i].verifiers.is_empty() {
-            self.cache_output(i, &hash)?;
-            self.slots[i] = Slot::Finished(TaskState::Done);
-        } else {
+        if self.flow.tasks[i].checked() {
             self.slots[i] = Slot::Unchecked {
                 attempt,
                 tries,
                 output: hash.clone(),
             };
+        } else {
+            self.cache_output(i, &hash)?;
+            self.slots[i] = Slot::Finished(TaskState::Done);
         }
         self.record_task(
             i,
@@ -1096,8 +1151,9 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// Makes the task `verified` when every verdict passed, and otherwise
-    /// applies its reject policy to the rejection, the last verdict.
+    /// Makes the task `verified` when every verdict passed, or `waiting` when
+    /// a person still has to approve it, and otherwise applies its reject
+    /// policy to the rejection, the last verdict.
     fn apply_verdicts(
         &mut self,
         i: usize,
@@ -1111,24 +1167,116 @@ impl<'f> Exec<'f> {
             Verdict::Reject(feedback) => Some(format!("rejected by `{}`: {feedback}", v.verifier)),
             Verdict::Pass => None,
         });
-        let Some(reason) = rejection else {
-            self.cache_output(i, hash)?;
-            self.slots[i] = Slot::Finished(TaskState::Verified);
-            return self.record_verdicts(
-                &verdicts,
-                i,
-                attempt,
-                TaskState::Verified,
-                None,
-                SCHEDULER,
-                Some(hash),
-            );
+        match rejection {
+            None => match &task.approval {
+                None => self.verify_output(i, attempt, hash, &verdicts, SCHEDULER),
+                Some(by) => {
+                    let reason = format!("waiting for approval by {by}");
+                    self.wait_for_person(i, attempt, tries, hash, &verdicts, &reason)
+                }
+            },
+            Some(reason) if task.on_reject == OnReject::Escalate => {
+                tracing::warn!(run = %self.run_id, task = %task.name, attempt, "{reason}");
+                self.wait_for_person(i, attempt, tries, hash, &verdicts, &reason)
+            }
+            Some(reason) => self.reject_output(i, attempt, tries, &verdicts, &reason, VERIFIER),
+        }
+    }
+
+    /// Applies a person's decision on waiting task `i`. A rejection goes
+    /// through the reject policy, except that escalating it again would ask
+    /// the same person, so under `Escalate` it fails the task.
+    fn decide(&mut self, i: usize, actor: &str, verdict: Verdict) -> Result<(), Error> {
+        let Slot::Waiting {
+            attempt,
+            tries,
+            ref output,
+            since,
+        } = self.slots[i]
+        else {
+            return Ok(());
         };
+        let hash = output.clone();
+        let decision = NewVerdict {
+            verifier: actor.into(),
+            verdict: verdict.clone(),
+            took_ms: now_ms().saturating_sub(since).max(0),
+            usage: None,
+        };
+        match verdict {
+            Verdict::Pass => self.verify_output(i, attempt, &hash, &[decision], actor),
+            Verdict::Reject(feedback) => {
+                let reason = format!("rejected by {actor}: {feedback}");
+                self.reject_output(i, attempt, tries, &[decision], &reason, actor)
+            }
+        }
+    }
+
+    fn verify_output(
+        &mut self,
+        i: usize,
+        attempt: u32,
+        hash: &str,
+        verdicts: &[NewVerdict],
+        actor: &str,
+    ) -> Result<(), Error> {
+        self.cache_output(i, hash)?;
+        self.slots[i] = Slot::Finished(TaskState::Verified);
+        self.record_verdicts(
+            verdicts,
+            i,
+            attempt,
+            TaskState::Verified,
+            None,
+            actor,
+            Some(hash),
+        )
+    }
+
+    fn wait_for_person(
+        &mut self,
+        i: usize,
+        attempt: u32,
+        tries: Tries,
+        hash: &str,
+        verdicts: &[NewVerdict],
+        reason: &str,
+    ) -> Result<(), Error> {
+        self.slots[i] = Slot::Waiting {
+            attempt,
+            tries,
+            output: hash.into(),
+            since: now_ms(),
+        };
+        self.record_verdicts(
+            verdicts,
+            i,
+            attempt,
+            TaskState::Waiting,
+            Some(reason),
+            SCHEDULER,
+            Some(hash),
+        )
+    }
+
+    /// Runs the task again while its reject policy allows it, and fails it
+    /// after that. `actor` records who rejected the output, which is how a
+    /// resume counts the rejections.
+    fn reject_output(
+        &mut self,
+        i: usize,
+        attempt: u32,
+        tries: Tries,
+        verdicts: &[NewVerdict],
+        reason: &str,
+        actor: &str,
+    ) -> Result<(), Error> {
+        let task = &self.flow.tasks[i];
         tracing::warn!(run = %self.run_id, task = %task.name, attempt, "{reason}");
         self.outputs[i] = None;
         let allowed = match task.on_reject {
             OnReject::Retry(n) | OnReject::Repair(n) => n,
-            OnReject::Abort => 0,
+            OnReject::Abort | OnReject::Escalate => 0,
         };
         if tries.rejections < allowed {
             self.slots[i] = Slot::Pending {
@@ -1140,21 +1288,22 @@ impl<'f> Exec<'f> {
                 not_before: None,
             };
             return self.record_verdicts(
-                &verdicts,
+                verdicts,
                 i,
                 attempt,
                 TaskState::Pending,
-                Some(&reason),
-                VERIFIER,
+                Some(reason),
+                actor,
                 None,
             );
         }
+        self.slots[i] = Slot::Finished(TaskState::Failed);
         self.record_verdicts(
-            &verdicts,
+            verdicts,
             i,
             attempt,
             TaskState::Failed,
-            Some(&reason),
+            Some(reason),
             SCHEDULER,
             None,
         )?;
@@ -1165,6 +1314,37 @@ impl<'f> Exec<'f> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the run can only go on after a person decides: some task
+    /// waits, and every other unfinished one waits for it.
+    fn only_waiting(&self) -> bool {
+        // Topological order, so a task's dependencies are settled before it.
+        let mut stuck = vec![false; self.slots.len()];
+        for &i in &self.plan.order {
+            stuck[i] = match self.slots[i] {
+                Slot::Waiting { .. } => true,
+                Slot::Pending { .. } => self.plan.deps[i].iter().any(|&d| stuck[d]),
+                _ => false,
+            };
+        }
+        let any_waiting = self.slots.iter().any(|s| matches!(s, Slot::Waiting { .. }));
+        let rest_idle = self
+            .slots
+            .iter()
+            .zip(&stuck)
+            .all(|(slot, &stuck)| stuck || matches!(slot, Slot::Finished(_)));
+        any_waiting && rest_idle
+    }
+
+    /// Leaves the run to whoever has to decide, free for the process that
+    /// applies the decision.
+    fn wait_for_people(&mut self) -> Result<RunReport, Error> {
+        if !self.waiting {
+            self.waiting = true;
+            self.record_run(RunState::Waiting, None, SCHEDULER)?;
+        }
+        Ok(self.report(RunState::Waiting))
     }
 
     fn save_logs(&mut self) -> Result<(), Error> {
@@ -1195,6 +1375,7 @@ impl<'f> Exec<'f> {
             .iter()
             .map(|s| match s {
                 Slot::Finished(state) => *state,
+                Slot::Waiting { .. } => TaskState::Waiting,
                 Slot::Unchecked { .. }
                 | Slot::Running {
                     checking: Some(_), ..
@@ -1318,7 +1499,8 @@ fn resolve_secrets(task: &Task) -> Result<BTreeMap<String, Arc<Secret>>, String>
 }
 
 /// Retries used per task. A failed attempt that leads to a retry is a `pending`
-/// transition by the retry policy, a rejected one by the reject policy, and a
+/// transition by the retry policy, a rejected one is one by the reject policy
+/// or one right after `waiting`, made by the person who rejected it, and a
 /// reopened task starts with its full budget.
 fn tries_by_task(history: &[HistoryEntry]) -> HashMap<String, Tries> {
     let mut tries: HashMap<String, Tries> = HashMap::new();
@@ -1337,7 +1519,7 @@ fn tries_by_task(history: &[HistoryEntry]) -> HashMap<String, Tries> {
             .any(|state| previous == Some(state.as_str()));
         if entry.actor == POLICY {
             count.failures += 1;
-        } else if entry.actor == VERIFIER {
+        } else if entry.actor == VERIFIER || previous == Some(TaskState::Waiting.as_str()) {
             count.rejections += 1;
         } else if reopened {
             *count = Tries::default();

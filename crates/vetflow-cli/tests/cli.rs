@@ -313,6 +313,53 @@ async fn retries_a_failed_task_and_the_daemon_finishes_the_run() {
     assert_eq!((flaky.state.as_str(), flaky.attempt), ("done", 2));
 }
 
+#[tokio::test]
+async fn a_person_rejects_then_approves_a_waiting_task() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-approve-{}.db", std::process::id())),
+    );
+    let flow = Flow::new("review")
+        .task(
+            Task::new("draft", |ctx| async move { Ok(json!(ctx.feedback)) })
+                .approve("editors")
+                .on_reject(vetflow_core::OnReject::Repair(1)),
+        )
+        .task(Task::new("other", |_| async { Ok(Value::Null) }));
+    let engine = Engine::new(&store.0).poll_interval(Duration::from_millis(10));
+    let run = engine.run(&flow, json!({})).await.unwrap().run_id;
+    let target = format!("{}/draft", &run[..20]);
+
+    // Watching stops at the wait instead of following the run for days.
+    let (ok, stdout, stderr) = vetflow(&store.0, &["watch", &run]);
+    assert!(!ok && stderr.contains("waiting"), "{stderr}");
+    assert!(stdout.contains("draft  waiting"), "{stdout}");
+
+    let (ok, _, stderr) = vetflow(&store.0, &["approve", &format!("{run}/nope")]);
+    assert!(!ok && stderr.contains("has no task `nope`"), "{stderr}");
+    let (ok, _, stderr) = vetflow(&store.0, &["approve", &format!("{run}/other")]);
+    assert!(!ok && stderr.contains("only waiting tasks"), "{stderr}");
+    let (ok, _, stderr) = vetflow(&store.0, &["reject", &target]);
+    assert!(
+        !ok && stderr.contains("--reason"),
+        "a rejection needs a reason: {stderr}"
+    );
+
+    let rejected = json_of(&store.0, &["reject", &target, "--reason", "too long"]);
+    assert_eq!(rejected["requested"], "reject");
+    assert_eq!(rejected["reason"], "too long");
+    let second = engine.resume(&flow, &run).await.unwrap();
+    assert_eq!(second.state, RunState::Waiting);
+    assert_eq!(second.outputs["draft"], json!(["user:tester: too long"]));
+
+    let (ok, stdout, stderr) = vetflow(&store.0, &["approve", &target]);
+    assert!(ok && stdout.contains("requested approve"), "{stderr}");
+    let last = engine.resume(&flow, &run).await.unwrap();
+    assert_eq!(last.state, RunState::Succeeded);
+
+    let (ok, _, stderr) = vetflow(&store.0, &["approve", &target]);
+    assert!(!ok && stderr.contains("already finished"), "{stderr}");
+}
+
 #[cfg(target_os = "linux")]
 /// `vetflow` run with no `--store`, with `env` and nothing else that could
 /// point it to a store.

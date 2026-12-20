@@ -43,7 +43,8 @@ written with whatever HTTP client the program already uses.
 - `vf.retry(n)` runs the task again unchanged.
 - `vf.repair(n)` runs it again with the verifier's feedback as an extra input,
   so an agent can correct its own output.
-- `vf.escalate()` pauses the run until a person decides.
+- `vf.escalate()` leaves the output to a person, and the run waits until
+  they decide.
 - `vf.abort()` fails the run.
 
 ## New states
@@ -53,9 +54,3 @@ verifier passed, and `waiting` means the task is paused for a person, at an
 approval gate or after `escalate`. A dependency can then ask for the verified
 output with `depends_on=vf.verified(a)`, and the command line gains
 `vetflow approve <run>/<task>` and `vetflow reject <run>/<task> --reason "..."`.
-
-Until then, a task can do this by hand, with a writer and a reviewer inside
-the same task and the objections fed back to the writer, as
-[Language model steps](../etl/llm.md) shows. It works, but the
-cost of the rejected drafts and the objections themselves are invisible to
-vetflow, which is the gap this design closes.
