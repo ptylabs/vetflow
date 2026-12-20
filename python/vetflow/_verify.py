@@ -49,7 +49,7 @@ class _Check:
 
 class Verifier:
     """Looks at a task's output and says whether it counts. Made with
-    ``vf.check``, ``vf.schema`` or ``vf.judge``.
+    ``vf.check``, ``vf.schema``, ``vf.judge`` or ``vf.approve``.
     """
 
     __module__ = "vetflow"
@@ -62,6 +62,7 @@ class Verifier:
         *,
         schema: bool = False,
         sees: Iterable[str] = (),
+        approval: str | None = None,
     ) -> None:
         self.name = name
         # Returns the feedback of a rejection, or None when the output passes.
@@ -73,6 +74,9 @@ class Verifier:
         self.schema = schema
         # The tasks whose outputs it reads, which the task has to run after.
         self.sees = list(sees)
+        # Who has to approve the output, for ``vf.approve``, which the engine
+        # handles itself instead of calling ``fn``.
+        self.approval = approval
 
     def __repr__(self) -> str:
         return f"<vetflow verifier {self.name}>"
@@ -143,6 +147,23 @@ def schema(hint: Any = None) -> Verifier:
     return Verifier("schema", verdict, key, schema=True)
 
 
+def approve(by: str) -> Verifier:
+    """A verifier that leaves each output to a person once the other
+    verifiers pass. The task waits as ``waiting``, the run stops when nothing
+    else can go on, and ``vetflow approve <run>/<task>`` or ``vetflow reject
+    <run>/<task> --reason ...`` decides. ``by`` names who is expected to, such
+    as a team. A rejection goes through ``on_reject`` like any other, so under
+    ``vf.repair`` the task runs again with the person's reason.
+    """
+    if not isinstance(by, str) or not by:
+        raise ValueError(f"by must name who approves, not {by!r}")
+    return Verifier("approve", _person_decides, by, approval=by)
+
+
+def _person_decides(check: _Check) -> str | None:  # pragma: no cover
+    raise RuntimeError("a person decides with vetflow approve or vetflow reject")
+
+
 def _mismatches(err: pydantic.ValidationError) -> str:
     """Every mismatch of a validation error, one per line."""
     lines = []
@@ -154,13 +175,13 @@ def _mismatches(err: pydantic.ValidationError) -> str:
 
 @dataclass(frozen=True)
 class OnReject:
-    """What a rejection does. Made with ``vf.retry``, ``vf.repair`` or
-    ``vf.abort``.
+    """What a rejection does. Made with ``vf.retry``, ``vf.repair``,
+    ``vf.abort`` or ``vf.escalate``.
     """
 
     __module__ = "vetflow"
 
-    policy: Literal["retry", "repair", "abort"]
+    policy: Literal["retry", "repair", "abort", "escalate"]
     times: int = 0
 
 
@@ -180,6 +201,13 @@ def repair(times: int) -> OnReject:
 def abort() -> OnReject:
     """Fail the whole run at the first rejection."""
     return OnReject("abort")
+
+
+def escalate() -> OnReject:
+    """Leave a rejected output to a person, who approves it with ``vetflow
+    approve`` or rejects it with ``vetflow reject``, which fails the task.
+    """
+    return OnReject("escalate")
 
 
 def _times(times: int) -> int:

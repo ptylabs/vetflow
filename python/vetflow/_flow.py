@@ -83,19 +83,25 @@ class Task:
         self.retries = retries
         self.retry_delay = retry_delay
         self.timeout = timeout
-        self.verifiers = list(verify)
-        for verifier in self.verifiers:
+        verify = list(verify)
+        for verifier in verify:
             if not isinstance(verifier, Verifier):
                 raise TypeError(
                     f"{self.name}: verify takes verifiers such as vf.check(...),"
                     f" not {verifier!r}"
                 )
+        # A person approves after the others pass, wherever vf.approve is listed.
+        self.verifiers = [v for v in verify if v.approval is None]
+        approvals = [v.approval for v in verify if v.approval is not None]
+        if len(approvals) > 1:
+            raise TypeError(f"{self.name}: verify takes one vf.approve at most")
+        self.approval = approvals[0] if approvals else None
         if any(v.schema for v in self.verifiers[1:]):
             raise TypeError(f"{self.name}: vf.schema() has to come first in verify")
         if on_reject is not None and not isinstance(on_reject, OnReject):
             raise TypeError(
-                f"{self.name}: on_reject takes vf.retry(n), vf.repair(n) or"
-                f" vf.abort(), not {on_reject!r}"
+                f"{self.name}: on_reject takes vf.retry(n), vf.repair(n),"
+                f" vf.abort() or vf.escalate(), not {on_reject!r}"
             )
         self.on_reject = on_reject or OnReject("retry", 0)
         self.version = version or _version(fn, self.verifiers)
@@ -157,10 +163,12 @@ def task(
 
     ``verify`` lists verifiers, such as ``vf.check``, that look at each
     output in order before it counts. Once they all pass the task is
-    ``verified``. ``on_reject`` says what a rejection does,
-    ``vf.retry(n)``, ``vf.repair(n)`` or ``vf.abort()``, and without it the
-    first rejection fails the task. Under ``vf.repair`` a parameter annotated
-    with ``vf.Feedback`` receives why the earlier outputs were rejected.
+    ``verified``. ``vf.approve`` among them makes a person approve the
+    output after the others pass. ``on_reject`` says what a rejection does,
+    ``vf.retry(n)``, ``vf.repair(n)``, ``vf.abort()`` or ``vf.escalate()``,
+    and without it the first rejection fails the task. Under ``vf.repair`` a
+    parameter annotated with ``vf.Feedback`` receives why the earlier outputs
+    were rejected.
     """
 
     def wrap(fn: Callable[..., Any]) -> Task:
@@ -220,6 +228,7 @@ _Verdict = tuple[str | None, tuple[int, int, float | None] | None]
 _TASK_STATES = [
     "done",
     "verified",
+    "waiting",
     "failed",
     "skipped",
     "cancelled",
@@ -236,9 +245,15 @@ class RunFailed(Exception):
     def __init__(self, report: Report) -> None:
         self.report = report
         failed = [name for name, state in report.tasks.items() if state == "failed"]
+        waiting = [name for name, state in report.tasks.items() if state == "waiting"]
         message = f"run {report.run_id} {report.state}"
         if failed:
             message += f" at {', '.join(failed)}"
+        if waiting:
+            message += (
+                f" for a person to decide on {', '.join(waiting)} with"
+                " `vetflow approve` or `vetflow reject`"
+            )
         message += f", see `vetflow show {report.run_id}`"
         super().__init__(message)
 
@@ -346,6 +361,8 @@ def run(
 ) -> Report:
     """Runs the flow until it ends and returns how it went.
 
+    A run whose tasks wait for a person stops as ``waiting`` instead of
+    holding the process, and ``vf.resume`` continues it once they decided.
     Keyword arguments other than ``store`` are the run parameters and must be
     convertible to JSON. Without ``store`` the run goes to the default store.
     """
@@ -453,6 +470,7 @@ class _Spec:
         self.secrets = list(task.secrets.items())
         self.verifiers = [verifier.name for verifier in task.verifiers]
         self.on_reject = (task.on_reject.policy, task.on_reject.times)
+        self.approval = task.approval
         hints = typing.get_type_hints(task.fn)
         # The parameters, if any, that receive the failed dependencies and the
         # feedback of earlier rejections.

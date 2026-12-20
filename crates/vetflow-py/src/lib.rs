@@ -46,6 +46,7 @@ struct TaskSpec {
     run_if: String,
     verifiers: Vec<String>,
     on_reject: (String, u32),
+    approval: Option<String>,
     call: Py<PyAny>,
     verify: Py<PyAny>,
 }
@@ -312,12 +313,16 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
         "retry" => OnReject::Retry(times),
         "repair" => OnReject::Repair(times),
         "abort" => OnReject::Abort,
+        "escalate" => OnReject::Escalate,
         other => {
             return Err(PyValueError::new_err(format!(
                 "unknown on_reject {other:?}"
             )));
         }
     };
+    if let Some(by) = spec.approval {
+        task = task.approve(by);
+    }
     Ok(task.on_reject(on_reject))
 }
 
