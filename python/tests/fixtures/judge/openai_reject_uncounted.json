@@ -1,0 +1,31 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{\"reason\": \"The output contains only a \\\"body\\\" field; there is no title (no title key/heading, and the body itself states there is no title).\", \"pass\": false}",
+        "reasoning_content": "The user asks: \"Does it have a title?\" The output is a JSON object with a \"body\" key containing \"no title here\". There's no title field. So answer: false — the output lacks a title field/key.\n\nI need to answer with pass true/false and a short reason."
+      }
+    }
+  ],
+  "created": 1797719589,
+  "model": "qwen4-35b",
+  "system_fingerprint": "b13385-451ada150",
+  "object": "chat.completion",
+  "id": "chatcmpl-recorded-qwen-reject",
+  "timings": {
+    "cache_n": 83,
+    "prompt_n": 39,
+    "prompt_ms": 1049.692,
+    "prompt_per_token_ms": 26.915179487179486,
+    "prompt_per_second": 37.15375557782664,
+    "predicted_n": 105,
+    "predicted_ms": 2514.327,
+    "predicted_per_token_ms": 24.176221153846157,
+    "predicted_per_second": 41.36295716507837,
+    "draft_n": 90,
+    "draft_n_accepted": 59
+  }
+}

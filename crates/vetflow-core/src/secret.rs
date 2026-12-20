@@ -64,7 +64,7 @@ impl SecretRef {
     }
 
     /// Reads the value. Errors name the source but never contain the value.
-    pub(crate) fn resolve(&self) -> Result<Secret, String> {
+    pub fn resolve(&self) -> Result<Secret, String> {
         let raw = match &self.source {
             Source::Env(name) => std::env::var(name)
                 .map_err(|_| format!("environment variable {name} is not set"))?,

@@ -1,9 +1,9 @@
 # Verification
 
 > Partly built. Verifiers and the `retry`, `repair` and `abort` policies work
-> from Rust and Python, and so do `vf.check` and `vf.schema`, as
-> [Failures and retries](../failures.md) shows. Schemas from Rust, judges,
-> approvals and `escalate` are still planned, tracked in milestone 2 of the
+> from Rust and Python, and so do `vf.check`, `vf.schema`, `vf.judge` and
+> `Task::schema`, as [Failures and retries](../failures.md) shows. Approvals
+> and `escalate` are still planned, tracked in milestone 2 of the
 > [roadmap](../architecture.md#roadmap).
 
 Without verifiers, a task that returns without raising ends as `done`.

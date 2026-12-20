@@ -1,0 +1,10 @@
+{
+  "id": "msg_01JudgeText",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-4-5",
+  "content": [{"type": "text", "text": "It looks right to me."}],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {"input_tokens": 400, "output_tokens": 7}
+}

@@ -20,6 +20,7 @@ from vetflow._flow import (
     serve,
     task,
 )
+from vetflow._judge import JudgeModel, anthropic, judge, openai
 from vetflow._verify import (
     Feedback,
     OnReject,
@@ -35,6 +36,7 @@ __all__ = [
     "Failures",
     "Feedback",
     "Flow",
+    "JudgeModel",
     "OnReject",
     "Report",
     "RunFailed",
@@ -43,8 +45,11 @@ __all__ = [
     "Verifier",
     "__version__",
     "abort",
+    "anthropic",
     "check",
+    "judge",
     "log",
+    "openai",
     "repair",
     "resume",
     "retry",

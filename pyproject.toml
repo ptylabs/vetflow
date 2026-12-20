@@ -27,8 +27,15 @@ Documentation = "https://ptylabs.github.io/vetflow/"
 Repository = "https://github.com/ptylabs/vetflow"
 Issues = "https://github.com/ptylabs/vetflow/issues"
 
+[project.optional-dependencies]
+# The model providers of vf.judge, each through its own official SDK.
+anthropic = ["anthropic>=0.40,<1"]
+openai = ["openai>=1.40,<3"]
+
 [dependency-groups]
 dev = [
+    "anthropic>=0.40,<1",
+    "openai>=1.40,<3",
     "pytest>=8",
     "pytest-cov>=6",
     "ruff>=0.8",

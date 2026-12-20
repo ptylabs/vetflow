@@ -259,6 +259,36 @@ def extract(page: str, feedback: vf.Feedback) -> Invoice:
     return ask_model(page, objections=feedback)
 ```
 
+`vf.judge` asks a language model a yes or no question about the output. A no
+is a rejection, and the model's reason is its feedback. The model sees the
+output and the outputs of the tasks named in `sees`, which the task has to run
+after, and nothing else. Each verdict stores the tokens the call used, and its
+cost when the model was given `price`, the cost of a million input tokens and
+of a million output tokens.
+
+```python
+claude = vf.anthropic("claude-haiku-4-5", price=(1.0, 5.0))
+
+
+@vf.task(
+    verify=[vf.judge("Does it use only figures from the source?", claude, sees=["source"])],
+    on_reject=vf.repair(2),
+)
+def summary(source: dict, feedback: vf.Feedback) -> str:
+    return write_summary(source, objections=feedback)
+```
+
+`vf.anthropic(model)` reads its key from `ANTHROPIC_API_KEY` and
+`vf.openai(model)` from `OPENAI_API_KEY`, and `api_key=` takes any secret
+source, such as `vf.secret.file("~/.keys/anthropic")`. With `base_url`,
+`vf.openai` talks to any server compatible with the OpenAI API, such as a
+local Ollama at `http://localhost:11434/v1`, and needs no key. The server has
+to support structured output with a JSON schema. A judge is stored as `judge`
+unless `name=` says otherwise, and two judges on one task need different
+names. Changing the question, the model or `sees` changes the task's cache
+key. An answer that is not a verdict, or a provider that fails, is an error
+of the attempt, so `retries` covers it.
+
 ## Writing tasks that retry well
 
 A retried task runs again from its first line, so it must be safe to repeat.

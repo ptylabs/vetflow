@@ -37,7 +37,9 @@ def main() -> None:
         run(["uv", "venv", "--seed", "--python", OLDEST_PYTHON, venv])
         bin_dir = venv / ("Scripts" if os.name == "nt" else "bin")
         python = bin_dir / "python"
-        run([python, "-m", "pip", "install", "--quiet", wheel, "pytest"])
+        # With both extras, so the judge tests run and the extras are checked.
+        with_extras = f"{wheel}[anthropic,openai]"
+        run([python, "-m", "pip", "install", "--quiet", with_extras, "pytest"])
 
         work = tmp / "work"
         shutil.copytree(ROOT / "python" / "tests", work / "python" / "tests")
