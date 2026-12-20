@@ -1297,7 +1297,9 @@ impl Store {
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         ensure_owner(&tx, run_id, owner)?;
-        let rows: Vec<(String, Option<String>, String, Option<Vec<u8>>)> = {
+        // action, task, actor and the sealed reason of each request.
+        type Row = (String, Option<String>, String, Option<Vec<u8>>);
+        let rows: Vec<Row> = {
             let mut stmt = tx.prepare(
                 "SELECT action, task, actor, reason FROM controls
                  WHERE run_id = ?1 AND applied_at IS NULL ORDER BY id",
