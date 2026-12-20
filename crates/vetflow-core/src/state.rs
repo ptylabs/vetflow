@@ -1,4 +1,4 @@
-//! Task and run states. `docs/scheduler.md` lists the same ones.
+//! Task and run states. `docs/tasks.md` lists the same ones.
 
 use std::fmt;
 use std::str::FromStr;

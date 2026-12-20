@@ -575,7 +575,7 @@ fn run_and_task(target: &str) -> std::result::Result<(&str, &str), &'static str>
 
 fn parse_state(text: &str) -> std::result::Result<RunState, String> {
     text.parse().map_err(|_| {
-        format!("unknown state `{text}`, expected running, paused, succeeded, failed or cancelled")
+        format!("unknown state `{text}`, expected running, paused, waiting, succeeded, failed or cancelled")
     })
 }
 

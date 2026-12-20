@@ -156,6 +156,7 @@ The task's policy decides.
 | `vf.retry(n)` | `OnReject::Retry(n)` | Runs the task again unchanged, up to `n` more times. |
 | `vf.repair(n)` | `OnReject::Repair(n)` | Runs it again, up to `n` more times, with the reason for every earlier rejection, so a model can correct its own draft. |
 | `vf.abort()` | `OnReject::Abort` | Fails the whole run at once and cancels everything else. |
+| `vf.escalate()` | `OnReject::Escalate` | Leaves the output to a person, as the next section explains. |
 
 Under repair, the reasons reach the task in a parameter annotated with
 `vf.Feedback` in Python, and in `ctx.feedback` in Rust, oldest first, as
@@ -166,6 +167,51 @@ count against separate limits, so `retries` still covers errors. An error
 inside a verifier, such as a provider that does not answer or a judge whose
 answer is not a verdict, counts as an error of the attempt, and the body runs
 again on the retry.
+
+## People in the loop
+
+Some outputs need a person to look at them before they count. `vf.approve`
+in `verify` makes the task wait for one once the other verifiers pass, and
+`by` names who is expected to decide, as it is shown to them.
+
+```python
+@vf.task(verify=[vf.schema(), vf.approve(by="editors")], on_reject=vf.repair(2))
+def announcement(facts: dict, feedback: vf.Feedback) -> Post:
+    return write_post(facts, objections=feedback)
+```
+
+In Rust the same task uses `.approve("editors")`. With `vf.escalate()` as the
+policy instead, a rejection by the verifiers goes to a person rather than
+failing the task, with the verifier's feedback in the history so they know
+why it was flagged.
+
+Either way the task becomes `waiting`. The tasks that do not depend on it go
+on, and when nothing else can, the run stops as `waiting` and no process holds
+it, so a decision can take days. `vf.run` returns the run as `waiting`.
+
+```sh
+vetflow show 01M9WETP                                   # what waits, and why
+vetflow task 01M9WETP/announcement                      # the output to look at
+vetflow approve 01M9WETP/announcement
+vetflow reject 01M9WETP/announcement --reason "the date is wrong"
+```
+
+An approval makes the task `verified`, and the run goes on. A rejection works
+like a rejection by a verifier, so under `vf.repair` the task runs again with
+`user:<name>: <reason>` among its feedback, and once its repairs run out it
+fails. Under `vf.escalate` a rejection fails the task, since escalating it
+would only ask the same person again.
+
+A daemon continues the run as soon as a decision arrives, and leaves a waiting
+run alone until then. Without a daemon, `vf.resume(flow, run_id)` continues it
+after the decision, or returns it as `waiting` again if nobody decided yet.
+
+Each decision is stored as a verdict under `user:<name>`, with the reason of
+a rejection and how long the output waited, and in the history with the time
+it was made. The name is the user who ran the command, which is not proof of
+who they are. Signed approvals come with identities later. An approved output
+is cached like any verified one, and who approves it is part of the cache key,
+so the same inputs later reuse it without asking again.
 
 ## Judges
 
