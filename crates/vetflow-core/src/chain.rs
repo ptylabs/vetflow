@@ -64,7 +64,8 @@ pub(crate) struct Link<'a> {
     pub task: Option<&'a str>,
     pub attempt: u32,
     pub state: &'a str,
-    pub reason: Option<&'a str>,
+    /// The reason as stored, sealed.
+    pub reason: Option<&'a [u8]>,
     pub actor: &'a str,
     pub output: Option<&'a str>,
     pub at: i64,
@@ -76,7 +77,8 @@ pub(crate) struct VerdictRecord<'a> {
     pub attempt: u32,
     pub verifier: &'a str,
     pub passed: bool,
-    pub feedback: Option<&'a str>,
+    /// The feedback as stored, sealed.
+    pub feedback: Option<&'a [u8]>,
     pub took_ms: i64,
     pub at: i64,
     pub input_tokens: Option<u32>,
@@ -91,7 +93,7 @@ impl VerdictRecord<'_> {
             self.attempt,
             self.verifier,
             self.passed,
-            self.feedback,
+            self.feedback.map(digest),
             self.took_ms,
             self.at,
             self.input_tokens,
@@ -108,7 +110,7 @@ pub(crate) fn start(run: &RunRecord<'_>) -> String {
         run.id,
         run.project,
         run.flow,
-        blake3::hash(run.params).to_hex().as_str(),
+        digest(run.params),
         run.created_at
     ]))
 }
@@ -117,8 +119,23 @@ pub(crate) fn start(run: &RunRecord<'_>) -> String {
 /// verdicts in the order they were written.
 pub(crate) fn link(prev: &str, t: &Link<'_>, verdicts: &[Value]) -> String {
     hash(&json!([
-        prev, t.run_id, t.task, t.attempt, t.state, t.reason, t.actor, t.output, t.at, verdicts
+        prev,
+        t.run_id,
+        t.task,
+        t.attempt,
+        t.state,
+        t.reason.map(digest),
+        t.actor,
+        t.output,
+        t.at,
+        verdicts
     ]))
+}
+
+/// Sealed bytes go into a hash by their own hash, so the chain covers exactly
+/// what is stored and can be checked without the key.
+fn digest(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
 }
 
 fn hash(value: &Value) -> String {
@@ -156,7 +173,7 @@ mod tests {
     #[test]
     fn a_missing_value_is_not_an_empty_one() {
         let mut empty = transition("done");
-        empty.reason = Some("");
+        empty.reason = Some(b"");
         assert_ne!(link("a", &transition("done"), &[]), link("a", &empty, &[]));
     }
 }
