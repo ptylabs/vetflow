@@ -74,7 +74,10 @@ async fn params_and_outputs_are_not_in_the_store_file_in_plain_text() {
         json!({ "mark": PARAM_MARK })
     );
     let hash = output_of(&s, &report.run_id, "t");
-    assert_eq!(s.get_blob(&report.run_id, &hash).unwrap(), json!(OUTPUT_MARK));
+    assert_eq!(
+        s.get_blob(&report.run_id, &hash).unwrap(),
+        json!(OUTPUT_MARK)
+    );
 }
 
 #[tokio::test]
@@ -84,7 +87,11 @@ async fn a_cache_hit_keeps_its_own_copy_under_the_new_runs_key() {
     let runs = Arc::new(AtomicUsize::new(0));
     let first = engine.run(&counted(&runs), json!({})).await.unwrap();
     let second = engine.run(&counted(&runs), json!({})).await.unwrap();
-    assert_eq!(runs.load(Ordering::SeqCst), 1, "the second run is a cache hit");
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        1,
+        "the second run is a cache hit"
+    );
     assert_eq!(second.outputs["t"], json!(OUTPUT_MARK));
 
     let conn = rusqlite::Connection::open(&store.0).unwrap();
@@ -97,11 +104,17 @@ async fn a_cache_hit_keeps_its_own_copy_under_the_new_runs_key() {
         .unwrap();
     let owners: Vec<&str> = copies.iter().map(|(run, _)| run.as_str()).collect();
     assert_eq!(owners, [first.run_id.as_str(), second.run_id.as_str()]);
-    assert_ne!(copies[0].1, copies[1].1, "each copy is sealed with its run's key");
+    assert_ne!(
+        copies[0].1, copies[1].1,
+        "each copy is sealed with its run's key"
+    );
     let cached_in: String = conn
         .query_row("SELECT run_id FROM cache", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(cached_in, second.run_id, "the cache points at the newest copy");
+    assert_eq!(
+        cached_in, second.run_id,
+        "the cache points at the newest copy"
+    );
 
     // The first run can go without taking the cache with it.
     conn.execute("DELETE FROM run_keys WHERE run_id = ?1", [&first.run_id])
@@ -179,5 +192,8 @@ async fn rotating_the_master_key_keeps_params_and_outputs_readable() {
         json!({ "mark": PARAM_MARK })
     );
     let hash = output_of(&s, &report.run_id, "t");
-    assert_eq!(s.get_blob(&report.run_id, &hash).unwrap(), json!(OUTPUT_MARK));
+    assert_eq!(
+        s.get_blob(&report.run_id, &hash).unwrap(),
+        json!(OUTPUT_MARK)
+    );
 }

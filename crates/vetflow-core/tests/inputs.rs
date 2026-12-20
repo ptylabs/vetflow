@@ -48,7 +48,12 @@ async fn task_names_in_any_script_or_with_sql_in_them_are_kept_as_written() {
             .into_iter()
             .find(|e| e.task.as_deref() == Some(name) && e.state == "done")
             .unwrap();
-        assert_eq!(store.get_blob(&report.run_id, &done.output.unwrap()).unwrap(), json!(name));
+        assert_eq!(
+            store
+                .get_blob(&report.run_id, &done.output.unwrap())
+                .unwrap(),
+            json!(name)
+        );
     }
 }
 
@@ -92,7 +97,9 @@ async fn floats_come_back_from_the_store_bit_for_bit() {
         .into_iter()
         .find(|e| e.state == "done")
         .unwrap();
-    let stored = store.get_blob(&report.run_id, &done.output.unwrap()).unwrap();
+    let stored = store
+        .get_blob(&report.run_id, &done.output.unwrap())
+        .unwrap();
     let read: Vec<f64> = serde_json::from_value(stored).unwrap();
     for (wrote, read) in floats.iter().zip(&read) {
         assert_eq!(
@@ -169,7 +176,9 @@ async fn a_large_output_is_stored_whole_and_noted() {
         done.reason.is_some(),
         "the history says why the store grows"
     );
-    let output = store.get_blob(&report.run_id, &done.output.unwrap()).unwrap();
+    let output = store
+        .get_blob(&report.run_id, &done.output.unwrap())
+        .unwrap();
     assert_eq!(output.as_str().map(str::len), Some(20_000_000));
 }
 
