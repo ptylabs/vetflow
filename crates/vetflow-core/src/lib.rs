@@ -29,7 +29,7 @@ pub use schema::STORE_FORMAT;
 pub use secret::{Secret, SecretRef};
 pub use state::{RunState, TaskState};
 pub use store::{
-    Control, HistoryEntry, ProjectProcess, Pruned, RegisteredProject, RunFilter, RunInfo,
+    Content, Control, HistoryEntry, ProjectProcess, Pruned, RegisteredProject, RunFilter, RunInfo,
     RunSummary, Store, TaskSnapshot,
 };
 pub use tokio_util::sync::CancellationToken;
@@ -75,4 +75,6 @@ pub enum Error {
     Decrypt,
     #[error("the content of run {0} was shredded and cannot be read any more")]
     RunKeyGone(String),
+    #[error("run {0} has not finished, and only a finished run can be shredded")]
+    RunNotFinished(String),
 }

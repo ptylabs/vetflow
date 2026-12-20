@@ -44,6 +44,10 @@ struct TextOpener<'a> {
     store: &'a Store,
     run_id: &'a str,
     key: Option<Key>,
+    /// Gives `None` for every text when the key is missing or shredded,
+    /// instead of failing, for readers whose metadata is worth having alone.
+    metadata_only: bool,
+    locked: bool,
 }
 
 impl<'a> TextOpener<'a> {
@@ -52,6 +56,15 @@ impl<'a> TextOpener<'a> {
             store,
             run_id,
             key: None,
+            metadata_only: false,
+            locked: false,
+        }
+    }
+
+    fn or_metadata_only(store: &'a Store, run_id: &'a str) -> Self {
+        Self {
+            metadata_only: true,
+            ..Self::new(store, run_id)
         }
     }
 
@@ -59,9 +72,19 @@ impl<'a> TextOpener<'a> {
         let Some(sealed) = sealed else {
             return Ok(None);
         };
+        if self.locked {
+            return Ok(None);
+        }
         let key = match self.key.take() {
             Some(key) => key,
-            None => self.store.run_key(self.run_id)?,
+            None => match self.store.run_key(self.run_id) {
+                Ok(key) => key,
+                Err(Error::Key(_) | Error::RunKeyGone(_)) if self.metadata_only => {
+                    self.locked = true;
+                    return Ok(None);
+                }
+                Err(err) => return Err(err),
+            },
         };
         let plain = key.open(sealed, context);
         self.key = Some(key);
@@ -148,7 +171,18 @@ pub struct TaskSnapshot {
 pub struct RunInfo {
     pub project: String,
     pub flow: String,
-    pub params: Value,
+}
+
+/// Whether the content of a run (params, outputs, logs, reasons, feedback)
+/// can be read here. Its metadata always can.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "state", content = "why", rename_all = "snake_case")]
+pub enum Content {
+    Readable,
+    /// The master key is not here, or it is not the one of this store.
+    NoKey(String),
+    /// [`Store::shred`] destroyed the run's key.
+    Shredded,
 }
 
 /// A project the supervisor starts by running `command` in its folder.
@@ -639,21 +673,84 @@ impl Store {
     }
 
     pub fn run_info(&self, run_id: &str) -> Result<RunInfo, Error> {
-        let row: Option<(String, String, Vec<u8>)> = self
+        let row: Option<(String, String)> = self
             .conn
             .query_row(
-                "SELECT project, flow, params FROM runs WHERE id = ?1",
+                "SELECT project, flow FROM runs WHERE id = ?1",
                 [run_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let (project, flow, params) = row.ok_or_else(|| Error::RunNotFound(run_id.into()))?;
-        let params = self.run_key(run_id)?.open(&params, PARAMS_CONTEXT)?;
-        Ok(RunInfo {
-            project,
-            flow,
-            params: serde_json::from_slice(&params)?,
-        })
+        let (project, flow) = row.ok_or_else(|| Error::RunNotFound(run_id.into()))?;
+        Ok(RunInfo { project, flow })
+    }
+
+    /// The params a run was started with, opened with its key.
+    pub fn params(&self, run_id: &str) -> Result<Value, Error> {
+        let sealed: Option<Vec<u8>> = self
+            .conn
+            .query_row("SELECT params FROM runs WHERE id = ?1", [run_id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let sealed = sealed.ok_or_else(|| Error::RunNotFound(run_id.into()))?;
+        let params = self.run_key(run_id)?.open(&sealed, PARAMS_CONTEXT)?;
+        Ok(serde_json::from_slice(&params)?)
+    }
+
+    /// Whether the content of a run can be read here, and why not.
+    pub fn content(&self, run_id: &str) -> Result<Content, Error> {
+        self.run_info(run_id)?;
+        match self.run_key(run_id) {
+            Ok(_) => Ok(Content::Readable),
+            Err(Error::RunKeyGone(_)) => Ok(Content::Shredded),
+            Err(Error::Key(why)) => Ok(Content::NoKey(why)),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Destroys the key of a finished run, so its content can never be read
+    /// again, here or in any copy of the store made from now on, while its
+    /// metadata and its history stay and still verify. A cache entry that
+    /// points at its outputs becomes a miss. False when it was shredded
+    /// already.
+    ///
+    /// SQLite overwrites the deleted key and the write-ahead log is emptied
+    /// at once, so the key does not stay in the file.
+    /// Limit: a copy of the store made before, together with the master key,
+    /// still opens it, and when another connection is reading at that moment
+    /// the old page stays in the write-ahead log until a later checkpoint.
+    pub fn shred(&mut self, run_id: &str) -> Result<bool, Error> {
+        self.run_info(run_id)?;
+        self.conn.pragma_update(None, "secure_delete", true)?;
+        let deleted = self.delete_finished_key(run_id);
+        self.conn.pragma_update(None, "secure_delete", false)?;
+        let deleted = deleted?;
+        // Busy readers only leave the old page for a later checkpoint, so
+        // the result is not an error.
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(deleted)
+    }
+
+    /// Deletes the key of `run_id` if the run has finished, in one write
+    /// transaction so a retry cannot reopen it in between.
+    fn delete_finished_key(&mut self, run_id: &str) -> Result<bool, Error> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let finished = run_state(&tx, run_id)?.is_some_and(RunState::is_terminal);
+        let active: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM active_runs WHERE run_id = ?1)",
+            [run_id],
+            |r| r.get(0),
+        )?;
+        if !finished || active {
+            return Err(Error::RunNotFinished(run_id.into()));
+        }
+        let deleted = tx.execute("DELETE FROM run_keys WHERE run_id = ?1", [run_id])?;
+        tx.commit()?;
+        Ok(deleted > 0)
     }
 
     /// Full id of the only run whose id starts with `prefix`, ignoring case.
@@ -884,14 +981,15 @@ impl Store {
         )?)
     }
 
-    /// Every transition of a run, in the order it happened.
+    /// Every transition of a run, in the order it happened. Without the
+    /// run's key the reasons are `None`, as [`Store::content`] tells.
     pub fn history(&self, run_id: &str) -> Result<Vec<HistoryEntry>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT seq, task, attempt, state, reason, actor, output, at
              FROM transitions WHERE run_id = ?1 ORDER BY seq",
         )?;
         let mut rows = stmt.query([run_id])?;
-        let mut opener = TextOpener::new(self, run_id);
+        let mut opener = TextOpener::or_metadata_only(self, run_id);
         let mut history = Vec::new();
         while let Some(r) = rows.next()? {
             let sealed: Option<Vec<u8>> = r.get(4)?;
@@ -990,7 +1088,8 @@ impl Store {
         Ok(())
     }
 
-    /// Every verdict of a run, oldest first.
+    /// Every verdict of a run, oldest first. Without the run's key the
+    /// feedback is `None`, as [`Store::content`] tells.
     pub fn verdicts(&self, run_id: &str) -> Result<Vec<VerdictEntry>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT seq, task, attempt, verifier, passed, feedback, took_ms, at,
@@ -998,7 +1097,7 @@ impl Store {
              FROM verdicts WHERE run_id = ?1 ORDER BY seq",
         )?;
         let mut rows = stmt.query([run_id])?;
-        let mut opener = TextOpener::new(self, run_id);
+        let mut opener = TextOpener::or_metadata_only(self, run_id);
         let mut verdicts = Vec::new();
         while let Some(r) = rows.next()? {
             let sealed: Option<Vec<u8>> = r.get(5)?;
@@ -1048,6 +1147,14 @@ impl Store {
             params: &params,
             created_at,
         });
+        // The chain covers what is stored, sealed, so it needs no key. Only
+        // the outputs are opened, and without the run's key they are not
+        // checked, as `Store::content` tells.
+        let key = match self.run_key(run_id) {
+            Ok(key) => Some(key),
+            Err(Error::Key(_) | Error::RunKeyGone(_)) => None,
+            Err(err) => return Err(err),
+        };
 
         // The verdicts of each transition, in the order they were written.
         let mut verdicts: BTreeMap<i64, Vec<(i64, Value)>> = BTreeMap::new();
@@ -1114,8 +1221,8 @@ impl Store {
             if chain::link(&prev, &link, &own) != stored {
                 return Ok(Some(Break::Transition(seq)));
             }
-            if let Some(output) = &output
-                && !self.output_matches(&tx, run_id, output)?
+            if let (Some(output), Some(key)) = (&output, &key)
+                && !self.output_matches(&tx, key, run_id, output)?
             {
                 return Ok(Some(Break::Output(seq)));
             }
@@ -1133,7 +1240,13 @@ impl Store {
 
     /// Whether output `hash` of `run_id` is there, opens with the run's key
     /// and still has that id.
-    fn output_matches(&self, conn: &Connection, run_id: &str, hash: &str) -> Result<bool, Error> {
+    fn output_matches(
+        &self,
+        conn: &Connection,
+        key: &Key,
+        run_id: &str,
+        hash: &str,
+    ) -> Result<bool, Error> {
         let sealed: Option<Vec<u8>> = conn
             .query_row(
                 "SELECT data FROM blobs WHERE run_id = ?1 AND hash = ?2",
@@ -1144,7 +1257,7 @@ impl Store {
         let Some(sealed) = sealed else {
             return Ok(false);
         };
-        let data = match self.run_key(run_id)?.open(&sealed, &output_context(hash)) {
+        let data = match key.open(&sealed, &output_context(hash)) {
             Ok(data) => data,
             Err(Error::Decrypt) => return Ok(false),
             Err(err) => return Err(err),
@@ -1247,8 +1360,19 @@ impl Store {
         reason: Option<&str>,
     ) -> Result<(), Error> {
         self.run_info(run_id)?;
-        let key = self.run_key(run_id)?;
-        let reason = seal_text(&key, reason, CONTROL_CONTEXT)?;
+        // Only a reason and a retry, which reopens the run, need the run's
+        // key, so a pause or a cancel also works where the key is not.
+        let reason = match reason {
+            Some(text) => Some(
+                self.run_key(run_id)?
+                    .seal(text.as_bytes(), CONTROL_CONTEXT)?,
+            ),
+            None => None,
+        };
+        let retry_key = match action {
+            Control::Retry => Some(self.run_key(run_id)?),
+            _ => None,
+        };
         // Immediate, so two retries of the same finished run cannot both
         // see it finished and reopen it twice.
         let tx = self
@@ -1259,12 +1383,14 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![run_id, action.as_str(), task, actor, reason, now_ms()],
         )?;
-        if action == Control::Retry && run_state(&tx, run_id)?.is_some_and(RunState::is_terminal) {
+        if let Some(key) = &retry_key
+            && run_state(&tx, run_id)?.is_some_and(RunState::is_terminal)
+        {
             tx.execute("INSERT INTO active_runs (run_id) VALUES (?1)", [run_id])?;
             let actor = format!("user:{actor}");
             append(
                 &tx,
-                &key,
+                key,
                 &Transition {
                     run_id,
                     task: None,

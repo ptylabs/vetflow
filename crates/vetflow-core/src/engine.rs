@@ -134,7 +134,8 @@ impl Engine {
         if let Some(state) = store.run_state(run_id)?.filter(|s| s.is_terminal()) {
             return Err(Error::RunFinished(run_id.into(), state));
         }
-        let mut exec = self.claim(store, flow, plan, run_id, info.params)?;
+        let params = store.params(run_id)?;
+        let mut exec = self.claim(store, flow, plan, run_id, params)?;
         // Read only once the run is ours, so nobody can still be changing it.
         let run_state = exec.store.run_state(run_id)?;
         let snapshot = exec.store.task_states(run_id)?;
