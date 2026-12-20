@@ -455,7 +455,8 @@ proptest! {
     }
 
     /// A run dropped at random moments and resumed each time still keeps
-    /// every invariant, and the last resume closes it.
+    /// every invariant and an unbroken hash chain, and the last resume
+    /// closes it.
     #[test]
     fn an_interrupted_run_keeps_the_invariants(
         plans in plans(),
@@ -465,8 +466,9 @@ proptest! {
         let store = TempStore::new();
         let flow = flow(&plans, max_parallel);
         let run_id = runtime().block_on(run_with_stops(&store, &flow, &plans, &stops));
-        let history = Store::open(&store.0).unwrap().history(&run_id).unwrap();
-        check_history(&plans, &history);
+        let store = Store::open(&store.0).unwrap();
+        check_history(&plans, &store.history(&run_id).unwrap());
+        prop_assert_eq!(store.verify(&run_id).unwrap(), None);
     }
 }
 

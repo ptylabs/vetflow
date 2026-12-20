@@ -215,6 +215,29 @@ cache stays whole, since it is what saves work in later runs. `--dry-run`
 prints the same counts without deleting anything. The whole deletion is one
 transaction, so a prune that is interrupted deletes nothing.
 
+## Checking that a history was not changed
+
+Every transition of a run carries a hash of everything recorded before it,
+so a history that was edited afterwards no longer adds up. `verify` walks
+that chain again for one run, or for all of them with `--all`.
+
+```sh
+vetflow verify --all
+```
+
+```text
+RUN                         HISTORY  PROBLEM
+01MA2Q5M2DJ4VQ1E8ZK0R5W3TN  intact
+01MA2Q4X8P6C3B0J1NWJ7Y5D2H  broken   transition 112 does not match the history before it
+```
+
+It exits with an error when any run is broken, so it fits a scheduled check.
+The first transition that does not match is the one that was changed, or one
+before it whose hash someone recomputed. It also says when a verdict belongs
+to no transition, when an output is missing or no longer matches its hash, and
+when the newest transitions of a run are missing. What this does and does not
+prove is in [Security](security.md#4-integrity-and-audit).
+
 ## In scripts
 
 With `--json` every command prints JSON instead of a table, a list of runs for
@@ -262,6 +285,7 @@ vetflow retry <run>/<task>                  # re-run it and what depends on it
 vetflow approve <run>/<task>                # accept the output of a waiting task
 vetflow reject <run>/<task> --reason "..."  # turn it down, the reason is the feedback
 vetflow prune --older-than 30d [--dry-run]  # delete old finished runs
+vetflow verify <run> | --all                # check that histories were not changed
 
 vetflow register [--name N] -- <command>    # let the supervisor start this project
 vetflow unregister <project>

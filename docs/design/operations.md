@@ -24,17 +24,15 @@ respecting `max_parallel`
 
 ```sh
 vetflow timeline <run>                      # Gantt of the run in the terminal
-vetflow approve <run>/<task>
-vetflow reject <run>/<task> --reason "..."
 vetflow replay <run> [--from <task>]        # re-execute with the recorded journal
 vetflow stats <flow> [--since 30d]          # evaluation over many runs
-vetflow audit verify <run>                  # check the hash-chained history
 vetflow identity init                       # create the user key in the OS keyring
 vetflow peer add <name> <public key>        # trust another daemon
 vetflow peer list | remove <name>
 ```
 
-Task logs, filters in `vetflow runs` and `prune` already work, see
+Task logs, filters in `vetflow runs`, `prune`, `approve`, `reject` and
+`verify` already work, see
 [Watching and steering runs](../cli.md).
 
 ## Evaluation

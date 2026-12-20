@@ -209,9 +209,10 @@ fn wait(child: &mut Child) -> std::process::ExitStatus {
 }
 
 /// Every task of the run is done exactly once, none started again after it
-/// was done, and the final output is right.
+/// was done, the final output is right and the hash chain holds.
 fn check_run(store: &Store, run_id: &str, journal: &str) {
     assert_eq!(store.run_state(run_id).unwrap(), Some(RunState::Succeeded));
+    assert_eq!(store.verify(run_id).unwrap(), None, "the hash chain broke");
     let history = store.history(run_id).unwrap();
     let mut done_at: HashMap<String, i64> = HashMap::new();
     for entry in history.iter().filter(|e| e.state == "done") {
