@@ -14,6 +14,8 @@ pub enum TaskState {
     Done,
     /// Done, and every verifier passed.
     Verified,
+    /// Done, and waiting for a person to approve or reject the output.
+    Waiting,
     /// Error, timeout, panic or rejection with no attempts left.
     Failed,
     /// A task it needs did not finish successfully.
@@ -26,6 +28,9 @@ pub enum TaskState {
 pub enum RunState {
     Running,
     Paused,
+    /// Nothing can go on until a person decides on a waiting task, and no
+    /// process holds the run until then.
+    Waiting,
     Succeeded,
     Failed,
     Cancelled,
@@ -79,6 +84,7 @@ named!(TaskState {
     Running => "running",
     Done => "done",
     Verified => "verified",
+    Waiting => "waiting",
     Failed => "failed",
     Skipped => "skipped",
     Cancelled => "cancelled",
@@ -87,6 +93,7 @@ named!(TaskState {
 named!(RunState {
     Running => "running",
     Paused => "paused",
+    Waiting => "waiting",
     Succeeded => "succeeded",
     Failed => "failed",
     Cancelled => "cancelled",

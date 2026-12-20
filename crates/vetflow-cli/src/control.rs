@@ -39,7 +39,7 @@ pub fn request(
             .into());
         }
     }
-    store.request(&run_id, action, task, &actor())?;
+    store.request(&run_id, action, task, &actor(), None)?;
     if json {
         let out = serde_json::json!({ "run": run_id, "task": task, "requested": action.as_str() });
         println!("{}", serde_json::to_string_pretty(&out)?);

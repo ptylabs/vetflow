@@ -144,6 +144,8 @@ fn expected(plans: &[Plan]) -> Vec<Expected> {
         let allowed = match on_reject {
             OnReject::Retry(n) | OnReject::Repair(n) => n,
             OnReject::Abort => 0,
+            // Nobody decides in these runs, so the plans never escalate.
+            OnReject::Escalate => unreachable!("plans never escalate"),
         };
         out.push(if rejects > allowed {
             Expected {

@@ -110,11 +110,14 @@ pub fn run(history: &[HistoryEntry], now: i64) -> RunRow {
     row
 }
 
+/// Whether the attempt is over. A waiting one is, its output is only waiting
+/// for a person.
 fn is_terminal(state: TaskState) -> bool {
     matches!(
         state,
         TaskState::Done
             | TaskState::Verified
+            | TaskState::Waiting
             | TaskState::Failed
             | TaskState::Skipped
             | TaskState::Cancelled

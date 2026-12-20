@@ -69,13 +69,15 @@ CREATE TABLE cache (
     at      INTEGER NOT NULL
 );
 
--- Pause, resume and cancel requests, applied by the process running the run.
+-- Requests such as pause, cancel or approve, applied by the process running
+-- the run.
 CREATE TABLE controls (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id        TEXT NOT NULL REFERENCES runs(id),
     action        TEXT NOT NULL,
     task          TEXT,
     actor         TEXT NOT NULL,
+    reason        TEXT,                     -- why a person rejected an output
     requested_at  INTEGER NOT NULL,
     applied_at    INTEGER
 );

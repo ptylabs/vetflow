@@ -42,9 +42,12 @@ pub fn watch(store: &Store, run: Option<&str>, json: bool) -> Result {
     }
 }
 
-/// The run state once it is final, `None` while the run goes on.
+/// The run state once it is final or waits for a person, `None` while the
+/// run goes on.
 fn finished(store: &Store, run_id: &str) -> Result<Option<RunState>> {
-    Ok(store.run_state(run_id)?.filter(|s| s.is_terminal()))
+    Ok(store
+        .run_state(run_id)?
+        .filter(|s| s.is_terminal() || *s == RunState::Waiting))
 }
 
 fn live(store: &Store, run_id: &str, info: &RunInfo) -> Result<RunState> {
@@ -113,6 +116,7 @@ fn draw(bar: &ProgressBar, task: &TaskRow, width: usize) {
             bar.set_style(still(INDENT, style("✔").green().to_string()));
         }
         Some(TaskState::Failed) => bar.set_style(still(INDENT, style("✖").red().to_string())),
+        Some(TaskState::Waiting) => bar.set_style(still(INDENT, style("?").cyan().to_string())),
         Some(TaskState::Skipped | TaskState::Cancelled) => {
             bar.set_style(still(INDENT, style("-").yellow().to_string()));
         }
@@ -143,6 +147,7 @@ fn symbol(state: RunState) -> String {
     match state {
         RunState::Succeeded => style("✔").green().to_string(),
         RunState::Failed => style("✖").red().to_string(),
+        RunState::Waiting => style("?").cyan().to_string(),
         _ => style("-").yellow().to_string(),
     }
 }

@@ -31,6 +31,10 @@ pub enum Control {
     CancelDownstream,
     /// Run a failed or cancelled task again, with the tasks skipped because of it.
     Retry,
+    /// Accept the output of a waiting task, which makes it `verified`.
+    Approve,
+    /// Turn down the output of a waiting task. The reason is the feedback.
+    Reject,
 }
 
 impl Control {
@@ -42,6 +46,8 @@ impl Control {
             Self::Cancel => "cancel",
             Self::CancelDownstream => "cancel_downstream",
             Self::Retry => "retry",
+            Self::Approve => "approve",
+            Self::Reject => "reject",
         }
     }
 }
@@ -56,6 +62,8 @@ impl FromStr for Control {
             "cancel" => Self::Cancel,
             "cancel_downstream" => Self::CancelDownstream,
             "retry" => Self::Retry,
+            "approve" => Self::Approve,
+            "reject" => Self::Reject,
             other => return Err(format!("unknown control: {other}")),
         })
     }
@@ -66,6 +74,7 @@ pub(crate) struct ControlRequest {
     pub action: Control,
     pub task: Option<String>,
     pub actor: String,
+    pub reason: Option<String>,
 }
 
 /// Last known state of a task in a run.
@@ -319,11 +328,18 @@ impl Store {
         Ok(Fired::Started(id))
     }
 
-    /// Unfinished runs of a project nobody executes, oldest first, with their flow.
+    /// Unfinished runs of a project nobody executes, oldest first, with their
+    /// flow. A run that waits for a person shows up again once a request for
+    /// it arrives, such as a decision.
     pub(crate) fn free_runs(&self, project: &str) -> Result<Vec<(String, String)>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT a.run_id, r.flow FROM active_runs a JOIN runs r ON r.id = a.run_id
              WHERE a.lease_until <= ?1 AND r.project = ?2
+               AND NOT (
+                 (SELECT t.state FROM transitions t WHERE t.run_id = a.run_id AND t.task IS NULL
+                  ORDER BY t.seq DESC LIMIT 1) = 'waiting'
+                 AND NOT EXISTS (SELECT 1 FROM controls c
+                                 WHERE c.run_id = a.run_id AND c.applied_at IS NULL))
              ORDER BY a.run_id",
         )?;
         let rows = stmt.query_map(params![now_ms(), project], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -832,13 +848,15 @@ impl Store {
     }
 
     /// Queues a control request. A retry of a finished run also reopens it, so a
-    /// daemon or [`crate::Engine::resume`] applies it.
+    /// daemon or [`crate::Engine::resume`] applies it. `reason` is only read
+    /// for a rejection.
     pub fn request(
         &mut self,
         run_id: &str,
         action: Control,
         task: Option<&str>,
         actor: &str,
+        reason: Option<&str>,
     ) -> Result<(), Error> {
         self.run_info(run_id)?;
         // Immediate, so two retries of the same finished run cannot both
@@ -847,8 +865,9 @@ impl Store {
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute(
-            "INSERT INTO controls (run_id, action, task, actor, requested_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![run_id, action.as_str(), task, actor, now_ms()],
+            "INSERT INTO controls (run_id, action, task, actor, reason, requested_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![run_id, action.as_str(), task, actor, reason, now_ms()],
         )?;
         if action == Control::Retry && run_state(&tx, run_id)?.is_some_and(RunState::is_terminal) {
             tx.execute("INSERT INTO active_runs (run_id) VALUES (?1)", [run_id])?;
@@ -888,18 +907,19 @@ impl Store {
         ensure_owner(&tx, run_id, owner)?;
         let requests = {
             let mut stmt = tx.prepare(
-                "SELECT action, task, actor FROM controls
+                "SELECT action, task, actor, reason FROM controls
                  WHERE run_id = ?1 AND applied_at IS NULL ORDER BY id",
             )?;
             let rows = stmt.query_map([run_id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?))
+                Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?;
             rows.map(|row| {
-                let (action, task, actor) = row?;
+                let (action, task, actor, reason) = row?;
                 Ok(ControlRequest {
                     action: parse(&action)?,
                     task,
                     actor,
+                    reason,
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?
@@ -1252,6 +1272,31 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_waits_for_a_person_is_free_again_once_a_request_arrives() {
+        let (mut store, run) = store_with_run();
+        let free = |store: &Store| store.free_runs("p").unwrap().len();
+        assert_eq!(free(&store), 1);
+        let waiting = Transition {
+            run_id: &run,
+            task: None,
+            attempt: 0,
+            state: "waiting",
+            reason: None,
+            actor: "scheduler",
+            output: None,
+        };
+        assert!(store.claim_run(&run, "a", TTL).unwrap());
+        store.record(&waiting, "a").unwrap();
+        store.release_run(&run, "a").unwrap();
+        assert_eq!(free(&store), 0);
+
+        store
+            .request(&run, crate::Control::Approve, Some("t"), "ops", None)
+            .unwrap();
+        assert_eq!(free(&store), 1);
+    }
+
+    #[test]
     fn a_process_that_lost_the_run_can_no_longer_write_to_it() {
         let (mut store, run) = store_with_run();
         let started = Transition {
@@ -1272,7 +1317,7 @@ mod tests {
         assert!(store.claim_run(&run, "a", Duration::ZERO).unwrap());
         store.record(&started, "a").unwrap();
         store
-            .request(&run, crate::Control::Cancel, None, "ops")
+            .request(&run, crate::Control::Cancel, None, "ops", None)
             .unwrap();
         // The lease of `a` ran out while it stalled, and `b` took the run.
         assert!(store.claim_run(&run, "b", TTL).unwrap());
