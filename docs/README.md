@@ -38,9 +38,10 @@ Everything outside the last part works in the current release.
 vetflow is at an early stage, in version 0.2. The engine, the cache, resume,
 retries, pause, cancel, task logs, schedules, the daemon, secrets, the
 supervisor, the Python API, the CLI, process tasks from Rust and flows of
-commands in TOML manifests work today. Verifiers, budgets for agents,
-conditional dependencies and encryption at rest are designed but not built
-yet. The API and the store format can change between versions until 1.0.
+commands in TOML manifests work today. The main branch also has verifiers,
+approval by people, a hash-chained history and encryption at rest, which come
+with the next release. Budgets for agents and conditional dependencies are
+designed but not built yet. The API and the store format can change between versions until 1.0.
 
 The code, the issues and the roadmap are on
 [GitHub](https://github.com/ptylabs/vetflow).

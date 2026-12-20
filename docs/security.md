@@ -72,30 +72,63 @@ channel, after the handshake, and the OS keyring provider comes later.
 
 ### 3. Encryption at rest
 
-Envelope encryption:
+The content of every run is encrypted, with no setting to turn it off. The
+first run in a store makes a master key, kept outside the store, in the OS
+keyring or, where there is none or it refuses, in a file next to the store
+readable only by its owner. Every run gets its own random data key, sealed
+with the master key and stored with the run. Everything is sealed with
+XChaCha20-Poly1305, with a random nonce and with what the value is for as
+associated data, so a sealed value moved to another run, another output or
+another column does not open.
 
-- a **master key** in the OS keyring or a KMS, never in the store;
-- a **data key per run**, wrapped by the master key, encrypting outputs, the
-  journal and logs with an AEAD cipher (XChaCha20-Poly1305);
-- **master key rotation** re-wraps data keys without re-encrypting the data;
-- **crypto-shredding**: deleting a run's data key makes its data unreadable,
-  which implements retention and erasure requests.
+The data key of a run seals its params, its outputs, the lines its tasks log,
+the reasons in its history (task errors, retries, the reasons people give),
+the feedback of its verdicts and the reason of a pending rejection. The id of
+an output is its BLAKE3 hash keyed with a secret of the store, so it tells
+nothing about the content and two stores cannot tell that they hold the same
+data. Each run keeps its own copy of its outputs, a cache hit included, so no
+run depends on the key of another.
 
-Metadata (names, ids, states, timings, cost) stays readable so the CLI can
-inspect runs without the key; showing content requires it.
+Names of projects, flows, tasks and verifiers, ids, states, attempts, who
+acted, times, tokens and cost stay readable. They are what scheduling needs,
+and they let `vetflow runs`, `show`, `task`, `watch` and `verify` work on a
+machine without the key, saying that the content cannot be read there.
+
+- **Rotation.** `vetflow key rotate` makes a new master key and seals every
+  data key with it again without touching the data. A rotation that stops
+  halfway finishes the next time the store is opened.
+- **Backup.** Losing the master key loses the content of every run.
+  `vetflow key backup` writes it to a file readable only by its owner, and
+  `vetflow key restore` puts it back after checking that it belongs to the
+  store.
+- **Crypto-shredding.** `vetflow shred <run>` deletes the data key of a
+  finished run, so its content can never be read again while its metadata
+  and history stay and still verify. This is how retention and erasure
+  requests are met. SQLite overwrites the deleted key and the write-ahead
+  log is emptied at once. A cache entry that pointed at the run becomes a
+  miss.
+
+What it does not protect against. When the key sits in the file next to the
+store, anyone who copies the whole folder has both, so on a machine without a
+keyring the protection is only as good as the permissions of that folder. A
+copy of the store made before a shred still holds the shredded run's key,
+sealed with the master key. A process that holds the master key, which every
+process that runs flows does, reads everything. A KMS as the home of the
+master key is designed but not built.
 
 ### 4. Integrity and audit
 
-- Outputs are content-addressed, so a modified output no longer matches its
-  hash.
+- Outputs are addressed by a keyed hash of their content, so a modified
+  output no longer matches its id. Checking that takes the run's key.
 - The history of each run is a hash chain. A run starts it with the BLAKE3
   hash of its own record, its project, flow, parameters and creation time.
   Every transition then stores the hash of the one before it together with
   its own columns and the verdicts written with it, people's decisions
   included, and the run keeps the newest hash as its head.
   `vetflow verify <run>` or `vetflow verify --all` walks the chain again,
-  reads every output back against its hash, and names the first transition,
-  verdict or output that no longer matches.
+  reads every output back against its id, and names the first transition,
+  verdict or output that no longer matches. The chain covers the sealed
+  bytes, so it checks without the key, and only the outputs are left out.
 - Approvals and manual actions are signed (Ed25519) with the actor's key, so
   "who approved this" can be proven, not just read.
 
@@ -220,7 +253,7 @@ Control plane on top of it:
 ## Building blocks
 
 Only audited, widely used libraries: `secrecy` and `zeroize` for secrets,
-RustCrypto `chacha20poly1305` and `hkdf` for encryption, `ed25519-dalek` for
+RustCrypto `chacha20poly1305` for encryption, `blake3` for hashes, `ed25519-dalek` for
 signatures, `snow` for the Noise handshake, `keyring` for the OS keyring,
 `rustls` for TLS. No custom
 cryptography.
