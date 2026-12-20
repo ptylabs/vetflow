@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::chain::{self, Break};
+use crate::keys::{self, Key, KeyLocation};
 use crate::logs::{LogEntry, LogLine};
 use crate::verify::{NewVerdict, Usage, Verdict, VerdictEntry};
 use crate::{Error, Overlap, RunState, TaskState, schema};
@@ -176,19 +177,209 @@ pub(crate) struct Transition<'a> {
 
 pub struct Store {
     conn: Connection,
+    /// The store file, `None` for a store in memory.
+    path: Option<PathBuf>,
+    /// The master key once read or created, see `keys.rs`.
+    master: std::cell::OnceCell<Key>,
 }
 
 impl Store {
     /// Opens or creates a store. A store of another format is refused with
-    /// [`Error::StoreFormat`] and left untouched.
+    /// [`Error::StoreFormat`] and left untouched. The master key is only
+    /// looked for once something needs it, so reading what is not encrypted
+    /// works without it.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let path = path.as_ref();
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         // Checked first, so a refused store is not even switched to WAL.
         schema::prepare(&mut conn)?;
         enable_wal(&conn)?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        Ok(Self { conn })
+        let in_memory = path.as_os_str().is_empty() || path == Path::new(":memory:");
+        Ok(Self {
+            conn,
+            path: (!in_memory).then(|| path.to_path_buf()),
+            master: std::cell::OnceCell::new(),
+        })
+    }
+
+    /// The store's id and its sealed blob-id key, once a master key exists.
+    fn store_key_row(&self) -> Result<Option<(String, Vec<u8>)>, Error> {
+        Ok(self
+            .conn
+            .query_row("SELECT store_id, id_key FROM store_keys", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?)
+    }
+
+    /// The master key, read from where it is kept, or created with the
+    /// store's id and blob-id key the first time a store needs one.
+    fn master(&self) -> Result<&Key, Error> {
+        if let Some(master) = self.master.get() {
+            return Ok(master);
+        }
+        let master = match self.store_key_row()? {
+            Some((store_id, id_key)) => self.find_master(&store_id, &id_key)?,
+            None => self.create_master()?,
+        };
+        Ok(self.master.get_or_init(|| master))
+    }
+
+    fn create_master(&self) -> Result<Key, Error> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        // Another process may have created it while this one waited.
+        if let Some((store_id, id_key)) = self.store_key_row()? {
+            drop(tx);
+            return self.find_master(&store_id, &id_key);
+        }
+        let store_id = ulid::Ulid::generate().to_string();
+        let master = Key::random()?;
+        let id_key = master.seal(Key::random()?.as_bytes(), keys::STORE_CONTEXT)?;
+        let location = keys::location(self.path.as_deref(), &store_id);
+        keys::write(&location, &store_id, &master)?;
+        tx.execute(
+            "INSERT INTO store_keys (id, store_id, id_key) VALUES (1, ?1, ?2)",
+            params![store_id, id_key],
+        )?;
+        tx.commit()?;
+        if let keys::KeyLocation::File(path) = &location {
+            tracing::warn!(
+                "there is no OS keyring to use, so the master key of this store is in {}. \
+                 Back it up with `vetflow key backup`, since without it the content \
+                 of the store cannot be read",
+                path.display()
+            );
+        }
+        Ok(master)
+    }
+
+    /// Reads the master key and checks it opens the store's blob-id key. A
+    /// key left waiting by a rotation that stopped halfway takes over when it
+    /// is the one that opens it.
+    fn find_master(&self, store_id: &str, id_key: &[u8]) -> Result<Key, Error> {
+        let location = keys::location(self.path.as_deref(), store_id);
+        let opens = |key: &Key| key.open(id_key, keys::STORE_CONTEXT).is_ok();
+        let current = keys::read(&location, store_id)?;
+        if let Some(key) = current.as_ref().filter(|k| opens(k)) {
+            return Ok(key.clone());
+        }
+        if let Some(next) = keys::read_next(&location, store_id)?.filter(opens) {
+            keys::write(&location, store_id, &next)?;
+            keys::remove_next(&location)?;
+            return Ok(next);
+        }
+        Err(Error::Key(match current {
+            Some(_) => format!(
+                "the master key in {location} is not the one of this store, \
+                 restore the right one with `vetflow key restore`"
+            ),
+            None => format!(
+                "the master key of this store is not in {location}, \
+                 restore it with `vetflow key restore`"
+            ),
+        }))
+    }
+
+    /// Where the master key of this store is kept, `None` before it has one.
+    pub fn key_location(&self) -> Result<Option<KeyLocation>, Error> {
+        Ok(self
+            .store_key_row()?
+            .map(|(store_id, _)| keys::location(self.path.as_deref(), &store_id)))
+    }
+
+    /// The data key of a run, opened with the master key.
+    // Only the tests read run keys until content is encrypted with them.
+    #[cfg(test)]
+    pub(crate) fn run_key(&self, run_id: &str) -> Result<Key, Error> {
+        let sealed: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT key FROM run_keys WHERE run_id = ?1",
+                [run_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let sealed = sealed.ok_or_else(|| Error::Key(format!("run {run_id} has no data key")))?;
+        let bytes = self.master()?.open(&sealed, &keys::run_context(run_id))?;
+        Key::from_slice(&bytes)
+    }
+
+    /// Writes the master key to `file`, readable only by its owner. An
+    /// existing file is never overwritten.
+    pub fn backup_key(&self, file: &Path) -> Result<(), Error> {
+        let master = self.master()?;
+        let (store_id, _) = self
+            .store_key_row()?
+            .ok_or_else(|| Error::Key("the store has no master key yet".into()))?;
+        keys::write_file(file, &store_id, master, false)
+    }
+
+    /// Takes the master key back from a backup made by [`Store::backup_key`]
+    /// and keeps it where this store looks for it.
+    pub fn restore_key(&mut self, file: &Path) -> Result<KeyLocation, Error> {
+        let (store_id, id_key) = self
+            .store_key_row()?
+            .ok_or_else(|| Error::Key("the store has no master key to restore".into()))?;
+        let key = keys::read_file(file, &store_id)?
+            .ok_or_else(|| Error::Key(format!("{} does not exist", file.display())))?;
+        if key.open(&id_key, keys::STORE_CONTEXT).is_err() {
+            return Err(Error::Key(format!(
+                "the key in {} does not open this store",
+                file.display()
+            )));
+        }
+        let location = keys::location(self.path.as_deref(), &store_id);
+        keys::write(&location, &store_id, &key)?;
+        self.master = std::cell::OnceCell::from(key);
+        Ok(location)
+    }
+
+    /// Replaces the master key with a new one and seals every key in the
+    /// store with it again, without touching the data they encrypt. The new
+    /// key is kept aside first, so a crash at any point leaves a key that
+    /// opens the store.
+    pub fn rotate_key(&mut self) -> Result<KeyLocation, Error> {
+        let old = self.master()?.clone();
+        let (store_id, _) = self
+            .store_key_row()?
+            .ok_or_else(|| Error::Key("the store has no master key yet".into()))?;
+        let location = keys::location(self.path.as_deref(), &store_id);
+        let new = Key::random()?;
+        keys::write_next(&location, &store_id, &new)?;
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let id_key: Vec<u8> = tx.query_row("SELECT id_key FROM store_keys", [], |r| r.get(0))?;
+        let plain = old.open(&id_key, keys::STORE_CONTEXT)?;
+        tx.execute(
+            "UPDATE store_keys SET id_key = ?1",
+            [new.seal(&plain, keys::STORE_CONTEXT)?],
+        )?;
+        let runs: Vec<(String, Vec<u8>)> = {
+            let mut stmt = tx.prepare("SELECT run_id, key FROM run_keys")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        for (run_id, sealed) in runs {
+            let context = keys::run_context(&run_id);
+            let plain = old.open(&sealed, &context)?;
+            tx.execute(
+                "UPDATE run_keys SET key = ?2 WHERE run_id = ?1",
+                params![run_id, new.seal(&plain, &context)?],
+            )?;
+        }
+        tx.commit()?;
+
+        keys::write(&location, &store_id, &new)?;
+        keys::remove_next(&location)?;
+        self.master = std::cell::OnceCell::from(new);
+        Ok(location)
     }
 
     /// Creates a run that nobody executes yet. `cause` says what started it.
@@ -199,8 +390,9 @@ impl Store {
         params: &Value,
         cause: Option<&str>,
     ) -> Result<String, Error> {
+        let master = self.master()?.clone();
         let tx = self.conn.transaction()?;
-        let id = insert_run(&tx, project, flow, params, cause)?;
+        let id = insert_run(&tx, &master, project, flow, params, cause)?;
         tx.commit()?;
         Ok(id)
     }
@@ -299,6 +491,7 @@ impl Store {
             params,
             overlap,
         } = *occurrence;
+        let master = self.master()?.clone();
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -325,7 +518,7 @@ impl Store {
             tx.commit()?;
             return Ok(Fired::Skipped);
         }
-        let id = insert_run(&tx, project, flow, params, Some(name))?;
+        let id = insert_run(&tx, &master, project, flow, params, Some(name))?;
         tx.commit()?;
         Ok(Fired::Started(id))
     }
@@ -466,7 +659,8 @@ impl Store {
              DELETE FROM transitions WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM controls WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM logs WHERE run_id IN (SELECT id FROM pruned_runs);
-             DELETE FROM verdicts WHERE run_id IN (SELECT id FROM pruned_runs);",
+             DELETE FROM verdicts WHERE run_id IN (SELECT id FROM pruned_runs);
+             DELETE FROM run_keys WHERE run_id IN (SELECT id FROM pruned_runs);",
         )?;
         let runs = tx.execute(
             "DELETE FROM runs WHERE id IN (SELECT id FROM pruned_runs)",
@@ -1042,6 +1236,7 @@ fn has_unfinished_run(conn: &Connection, project: &str, flow: &str) -> Result<bo
 
 fn insert_run(
     conn: &Connection,
+    master: &Key,
     project: &str,
     flow: &str,
     params: &Value,
@@ -1066,6 +1261,11 @@ fn insert_run(
         params![id, project, flow, params, created_at, head],
     )?;
     conn.execute("INSERT INTO active_runs (run_id) VALUES (?1)", [&id])?;
+    let run_key = master.seal(Key::random()?.as_bytes(), &keys::run_context(&id))?;
+    conn.execute(
+        "INSERT INTO run_keys (run_id, key) VALUES (?1, ?2)",
+        params![id, run_key],
+    )?;
     append(
         conn,
         &Transition {
@@ -1518,6 +1718,186 @@ mod tests {
             .request(&run, crate::Control::Resume, None, "ops", None)
             .unwrap();
         assert_eq!(free(&store), 1);
+    }
+
+    /// A store in a folder of its own, so its key file lands next to it.
+    fn store_in(dir: &tempfile::TempDir) -> Store {
+        Store::open(dir.path().join("store.db")).unwrap()
+    }
+
+    fn key_file(dir: &tempfile::TempDir) -> PathBuf {
+        dir.path().join("store.db.key")
+    }
+
+    #[test]
+    fn the_master_key_is_made_when_the_first_run_needs_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store_in(&dir);
+        assert_eq!(store.key_location().unwrap(), None);
+        assert!(!key_file(&dir).exists());
+
+        let run = store.create_run("p", "f", &Value::Null, None).unwrap();
+        assert_eq!(
+            store.key_location().unwrap(),
+            Some(KeyLocation::File(key_file(&dir)))
+        );
+        let first = store.run_key(&run).unwrap();
+        let other = store.create_run("p", "f", &Value::Null, None).unwrap();
+        assert_ne!(
+            first.as_bytes(),
+            store.run_key(&other).unwrap().as_bytes(),
+            "each run has its own key"
+        );
+
+        // Another process finds the same key next to the store.
+        let reopened = store_in(&dir);
+        assert_eq!(reopened.run_key(&run).unwrap().as_bytes(), first.as_bytes());
+    }
+
+    #[test]
+    fn a_missing_or_foreign_master_key_is_a_clear_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store_in(&dir);
+        let run = store.create_run("p", "f", &Value::Null, None).unwrap();
+        let saved = std::fs::read(key_file(&dir)).unwrap();
+
+        std::fs::remove_file(key_file(&dir)).unwrap();
+        let err = store_in(&dir).run_key(&run).unwrap_err().to_string();
+        assert!(
+            err.contains("is not in") && err.contains("vetflow key restore"),
+            "{err}"
+        );
+
+        // A key file for this store's id with another key in it.
+        let text = String::from_utf8(saved).unwrap();
+        let header: Vec<&str> = text.lines().take(2).collect();
+        std::fs::write(
+            key_file(&dir),
+            format!("{}\n{}\n{}\n", header[0], header[1], "ab".repeat(32)),
+        )
+        .unwrap();
+        let err = store_in(&dir).run_key(&run).unwrap_err().to_string();
+        assert!(err.contains("not the one of this store"), "{err}");
+    }
+
+    #[test]
+    fn rotating_the_master_key_keeps_every_run_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store_in(&dir);
+        let runs: Vec<String> = (0..3)
+            .map(|_| store.create_run("p", "f", &Value::Null, None).unwrap())
+            .collect();
+        let before: Vec<[u8; 32]> = runs
+            .iter()
+            .map(|r| *store.run_key(r).unwrap().as_bytes())
+            .collect();
+        let old_file = std::fs::read(key_file(&dir)).unwrap();
+
+        store.rotate_key().unwrap();
+        assert_ne!(std::fs::read(key_file(&dir)).unwrap(), old_file);
+        let reopened = store_in(&dir);
+        for (run, key) in runs.iter().zip(&before) {
+            assert_eq!(reopened.run_key(run).unwrap().as_bytes(), key);
+        }
+        assert!(!dir.path().join("store.db.key.next").exists());
+    }
+
+    #[test]
+    fn a_rotation_that_stopped_after_the_store_changed_finishes_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store_in(&dir);
+        let run = store.create_run("p", "f", &Value::Null, None).unwrap();
+        let key = *store.run_key(&run).unwrap().as_bytes();
+        let old_file = std::fs::read(key_file(&dir)).unwrap();
+        store.rotate_key().unwrap();
+        // As if the process died after sealing the keys again but before
+        // the new master key replaced the old one.
+        std::fs::rename(key_file(&dir), dir.path().join("store.db.key.next")).unwrap();
+        std::fs::write(key_file(&dir), old_file).unwrap();
+
+        let reopened = store_in(&dir);
+        assert_eq!(reopened.run_key(&run).unwrap().as_bytes(), &key);
+        assert!(!dir.path().join("store.db.key.next").exists());
+        assert_eq!(store_in(&dir).run_key(&run).unwrap().as_bytes(), &key);
+    }
+
+    #[test]
+    fn a_rotation_that_fails_halfway_leaves_the_old_key_working() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store_in(&dir);
+        let run = store.create_run("p", "f", &Value::Null, None).unwrap();
+        let key = *store.run_key(&run).unwrap().as_bytes();
+        let broken = store.create_run("p", "f", &Value::Null, None).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE run_keys SET key = x'00' WHERE run_id = ?1",
+                [&broken],
+            )
+            .unwrap();
+        assert!(store.rotate_key().is_err());
+        assert_eq!(store_in(&dir).run_key(&run).unwrap().as_bytes(), &key);
+    }
+
+    #[test]
+    fn a_backup_brings_a_lost_master_key_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store_in(&dir);
+        let run = store.create_run("p", "f", &Value::Null, None).unwrap();
+        let key = *store.run_key(&run).unwrap().as_bytes();
+        let backup = dir.path().join("backup.key");
+        store.backup_key(&backup).unwrap();
+        assert!(store.backup_key(&backup).is_err(), "never overwrites");
+
+        std::fs::remove_file(key_file(&dir)).unwrap();
+        let mut lost = store_in(&dir);
+        assert!(lost.run_key(&run).is_err());
+        assert_eq!(
+            lost.restore_key(&backup).unwrap(),
+            KeyLocation::File(key_file(&dir))
+        );
+        assert_eq!(lost.run_key(&run).unwrap().as_bytes(), &key);
+
+        // A file that names this store but holds another key is refused.
+        let text = std::fs::read_to_string(&backup).unwrap();
+        let header: Vec<&str> = text.lines().take(2).collect();
+        let forged = dir.path().join("forged.key");
+        std::fs::write(
+            &forged,
+            format!("{}\n{}\n{}\n", header[0], header[1], "cd".repeat(32)),
+        )
+        .unwrap();
+        let err = lost.restore_key(&forged).unwrap_err().to_string();
+        assert!(err.contains("does not open this store"), "{err}");
+
+        // The backup of another store is refused.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mut other = store_in(&elsewhere);
+        other.create_run("p", "f", &Value::Null, None).unwrap();
+        assert!(other.restore_key(&backup).is_err());
+    }
+
+    #[test]
+    fn pruning_a_run_deletes_its_key() {
+        let mut store = Store::open(":memory:").unwrap();
+        let run = store.create_run("p", "f", &Value::Null, None).unwrap();
+        assert!(store.claim_run(&run, "a", TTL).unwrap());
+        let last = Transition {
+            run_id: &run,
+            task: None,
+            attempt: 0,
+            state: "succeeded",
+            reason: None,
+            actor: "scheduler",
+            output: None,
+        };
+        assert!(store.finish_run(&last, "a").unwrap());
+        store.prune(i64::MAX, false).unwrap();
+        let keys: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM run_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(keys, 0);
     }
 
     #[test]

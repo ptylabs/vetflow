@@ -29,13 +29,19 @@ path = "../../examples/daemon.rs"
 # Task::schema, which checks outputs against a JSON Schema. Off by default,
 # since the validator brings about forty crates of its own.
 schema = ["dep:jsonschema"]
+# The OS keyring for the master key that encrypts the store. Without it the
+# key is always kept in a file next to the store.
+keyring = ["dep:keyring"]
+default = ["keyring"]
 
 [dependencies]
 jsonschema = { workspace = true, optional = true }
 blake3.workspace = true
+chacha20poly1305.workspace = true
 croner.workspace = true
 getrandom.workspace = true
 jiff.workspace = true
+keyring = { workspace = true, optional = true }
 rusqlite.workspace = true
 secrecy.workspace = true
 snow.workspace = true

@@ -5,6 +5,7 @@ pub mod channel;
 mod daemon;
 mod engine;
 mod flow;
+mod keys;
 mod location;
 mod logs;
 mod process;
@@ -19,6 +20,7 @@ pub use chain::Break;
 pub use daemon::Daemon;
 pub use engine::{Engine, RunReport};
 pub use flow::{Flow, RunIf, Task, TaskCtx, TaskError};
+pub use keys::KeyLocation;
 pub use location::{default_store, older_default_stores};
 pub use logs::{LogEntry, Logger};
 pub use process::Process;
@@ -67,4 +69,8 @@ pub enum Error {
     StoreFormat { found: u32, expected: u32 },
     #[error("store location: {0}")]
     StoreLocation(String),
+    #[error("master key: {0}")]
+    Key(String),
+    #[error("content that cannot be decrypted, with this key or at all")]
+    Decrypt,
 }
