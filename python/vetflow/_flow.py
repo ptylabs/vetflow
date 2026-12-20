@@ -254,6 +254,8 @@ class RunFailed(Exception):
                 f" for a person to decide on {', '.join(waiting)} with"
                 " `vetflow approve` or `vetflow reject`"
             )
+        if report.state == "paused":
+            message += " until someone runs `vetflow resume`"
         message += f", see `vetflow show {report.run_id}`"
         super().__init__(message)
 
@@ -362,7 +364,9 @@ def run(
     """Runs the flow until it ends and returns how it went.
 
     A run whose tasks wait for a person stops as ``waiting`` instead of
-    holding the process, and ``vf.resume`` continues it once they decided.
+    holding the process, and a paused one stops as ``paused`` once its running
+    tasks finish. ``vf.resume`` continues it once they decided, or once
+    someone ran ``vetflow resume``.
     Keyword arguments other than ``store`` are the run parameters and must be
     convertible to JSON. Without ``store`` the run goes to the default store.
     """
