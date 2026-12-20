@@ -2,12 +2,13 @@
 
     python3 scripts/check_spec.py
 
-Each model has two configurations. `<Model>.cfg` describes the protocol as the
-code runs it, and TLC must find no error. `<Model>Broken.cfg` turns off one
-safeguard the code relies on, and TLC must find an invariant broken, which
-shows the invariants are strong enough to notice the bug that safeguard
-prevents. TLC comes from a pinned release, checked against its hash and kept
-in ~/.cache/vetflow, and needs Java 11 or newer.
+`<Model>.cfg` describes the protocol as the code runs it, and TLC must find no
+error, as in any other `<Model><Name>.cfg` that checks one part of it on its
+own. `<Model>Broken.cfg` turns off one safeguard the code relies on, and TLC
+must find an invariant broken, which shows the invariants are strong enough to
+notice the bug that safeguard prevents. TLC comes from a pinned release,
+checked against its hash and kept in ~/.cache/vetflow, and needs Java 11 or
+newer.
 """
 
 import hashlib
@@ -73,10 +74,13 @@ def _run_tlc(jar: Path, model: Path, config: Path, metadir: str) -> int:
 def main() -> None:
     jar = tla_tools()
     for model in sorted(SPEC.glob("*.tla")):
-        code = tlc(jar, model, model.with_suffix(".cfg"))
-        if code != 0:
-            sys.exit(f"check_spec.py: TLC found a problem in {model.name}")
         broken = model.with_name(f"{model.stem}Broken.cfg")
+        for config in sorted(SPEC.glob(f"{model.stem}*.cfg")):
+            if config == broken:
+                continue
+            code = tlc(jar, model, config)
+            if code != 0:
+                sys.exit(f"check_spec.py: TLC found a problem with {config.name}")
         code = tlc(jar, model, broken)
         if code != SAFETY_VIOLATION:
             sys.exit(
