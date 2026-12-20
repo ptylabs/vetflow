@@ -894,3 +894,60 @@ async fn verify_passes_untouched_runs_and_names_an_edited_transition() {
     let (ok, _, stderr) = vetflow(&store.0, &["verify"]);
     assert!(!ok && stderr.contains("<RUN>"), "{stderr}");
 }
+
+#[tokio::test]
+async fn the_master_key_is_backed_up_restored_and_rotated_without_being_printed() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-key-{}.db", ulid::Ulid::generate())),
+    );
+    let key_file = PathBuf::from(format!("{}.key", store.0.display()));
+    let backup = PathBuf::from(format!("{}.backup", store.0.display()));
+    let rotated = PathBuf::from(format!("{}.rotated", store.0.display()));
+
+    Store::open(&store.0).unwrap();
+    let (ok, stdout, stderr) = vetflow(&store.0, &["key"]);
+    assert!(ok && stdout.contains("no master key yet"), "{stderr}");
+
+    let flow = Flow::new("f").task(Task::new("t", |_| async { Ok(json!(1)) }));
+    Engine::new(&store.0).run(&flow, json!({})).await.unwrap();
+    let status = json_of(&store.0, &["key"]);
+    assert_eq!(
+        status["location"],
+        format!("the file {}", key_file.display())
+    );
+    let original = std::fs::read_to_string(&key_file).unwrap();
+    let hex = original.lines().nth(2).unwrap().to_owned();
+
+    let (ok, stdout, stderr) = vetflow(&store.0, &["key", "backup", backup.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(!stdout.contains(&hex) && !stderr.contains(&hex));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&backup).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let (ok, _, stderr) = vetflow(&store.0, &["key", "backup", backup.to_str().unwrap()]);
+    assert!(!ok && stderr.contains("already exists"), "{stderr}");
+
+    std::fs::remove_file(&key_file).unwrap();
+    let restored = json_of(&store.0, &["key", "restore", backup.to_str().unwrap()]);
+    assert_eq!(restored["done"], "restore");
+    assert_eq!(std::fs::read_to_string(&key_file).unwrap(), original);
+
+    let (ok, stdout, stderr) = vetflow(&store.0, &["key", "rotate"]);
+    assert!(ok && stdout.contains("vetflow key backup"), "{stderr}");
+    assert!(!stdout.contains(&hex));
+    assert_ne!(std::fs::read_to_string(&key_file).unwrap(), original);
+    let (ok, _, stderr) = vetflow(&store.0, &["key", "restore", backup.to_str().unwrap()]);
+    assert!(
+        !ok && stderr.contains("does not open this store"),
+        "{stderr}"
+    );
+    let (ok, _, stderr) = vetflow(&store.0, &["key", "backup", rotated.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+
+    for file in [backup, rotated] {
+        std::fs::remove_file(file).unwrap();
+    }
+}
