@@ -240,18 +240,29 @@ impl Store {
         let store_id = ulid::Ulid::generate().to_string();
         let master = Key::random()?;
         let id_key = master.seal(Key::random()?.as_bytes(), keys::STORE_CONTEXT)?;
-        let location = keys::location(self.path.as_deref(), &store_id);
-        keys::write(&location, &store_id, &master)?;
+        let mut location = keys::location(self.path.as_deref(), &store_id);
+        let mut why = "there is no OS keyring to use".to_owned();
+        if let Err(err) = keys::write(&location, &store_id, &master) {
+            // A keyring can be there and still refuse, such as one locked
+            // behind a prompt nobody answers. The file next to the store is
+            // the fallback, as on a machine with no keyring at all.
+            let (KeyLocation::Keyring(_), Some(path)) = (&location, self.path.as_deref()) else {
+                return Err(err);
+            };
+            why = format!("the OS keyring refused it ({err})");
+            location = keys::file_location(path);
+            keys::write(&location, &store_id, &master)?;
+        }
         tx.execute(
             "INSERT INTO store_keys (id, store_id, id_key) VALUES (1, ?1, ?2)",
             params![store_id, id_key],
         )?;
         tx.commit()?;
-        if let keys::KeyLocation::File(path) = &location {
+        if let KeyLocation::File(path) = &location {
             tracing::warn!(
-                "there is no OS keyring to use, so the master key of this store is in {}. \
-                 Back it up with `vetflow key backup`, since without it the content \
-                 of the store cannot be read",
+                "{why}, so the master key of this store is in {}. Back it up with \
+                 `vetflow key backup`, since without it the content of the store \
+                 cannot be read",
                 path.display()
             );
         }

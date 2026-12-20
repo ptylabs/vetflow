@@ -168,6 +168,12 @@ pub(crate) fn location(store: Option<&Path>, store_id: &str) -> KeyLocation {
     KeyLocation::Keyring(format!("store {store_id}"))
 }
 
+/// The file next to the store, where the key goes when the keyring is not
+/// there or refuses it.
+pub(crate) fn file_location(store: &Path) -> KeyLocation {
+    KeyLocation::File(key_file(store))
+}
+
 fn key_file(store: &Path) -> PathBuf {
     let mut name = store.file_name().unwrap_or_default().to_os_string();
     name.push(".key");
