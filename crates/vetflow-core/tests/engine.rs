@@ -198,7 +198,7 @@ async fn cancel_downstream_stops_a_running_task_and_its_branch() {
 }
 
 #[tokio::test]
-async fn pause_holds_new_tasks_until_resume() {
+async fn a_pause_lets_running_tasks_finish_and_frees_the_process_until_resume() {
     let store = TempStore::new();
     let flow = Flow::new("f")
         .task(Task::new("first", |_| async {
@@ -210,24 +210,32 @@ async fn pause_holds_new_tasks_until_resume() {
     let operator = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let mut s = Store::open(&path).unwrap();
-        let run = latest_run(&s);
-        s.request(&run, Control::Pause, None, "tester", None)
+        s.request(&latest_run(&s), Control::Pause, None, "tester", None)
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        // `first` finished during the pause; `second` must not have started.
-        // Resume before asserting, so a failed check cannot leave the run
-        // paused forever.
-        let states = s.task_states(&run).unwrap();
-        let run_state = s.run_state(&run).unwrap();
-        s.request(&run, Control::Resume, None, "tester", None)
-            .unwrap();
-        let second = states.iter().find(|t| t.task == "second").unwrap();
-        assert_eq!(second.state, TaskState::Pending, "{states:?}");
-        assert_eq!(run_state, Some(RunState::Paused));
     });
-    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    let e = engine(&store);
+    let paused = tokio::time::timeout(Duration::from_secs(5), e.run(&flow, json!({})))
+        .await
+        .expect("a paused run frees the process")
+        .unwrap();
     operator.await.unwrap();
-    assert_eq!(report.state, RunState::Succeeded);
+    assert_eq!(paused.state, RunState::Paused);
+    assert_eq!(paused.tasks["first"], TaskState::Done);
+    assert_eq!(paused.tasks["second"], TaskState::Pending);
+
+    // Without a request to resume it, resuming leaves it paused at once.
+    let again = tokio::time::timeout(Duration::from_secs(2), e.resume(&flow, &paused.run_id))
+        .await
+        .expect("a paused run is given back, not held")
+        .unwrap();
+    assert_eq!(again.state, RunState::Paused);
+
+    let mut s = Store::open(&store.0).unwrap();
+    s.request(&paused.run_id, Control::Resume, None, "tester", None)
+        .unwrap();
+    let done = e.resume(&flow, &paused.run_id).await.unwrap();
+    assert_eq!(done.state, RunState::Succeeded);
+    assert_eq!(done.tasks["second"], TaskState::Done);
 }
 
 #[tokio::test]
