@@ -7,7 +7,10 @@ CREATE TABLE runs (
     project     TEXT NOT NULL,
     flow        TEXT NOT NULL,
     params      TEXT NOT NULL,              -- JSON
-    created_at  INTEGER NOT NULL            -- unix ms
+    created_at  INTEGER NOT NULL,           -- unix ms
+    -- The hash of the newest transition, or of this row's own columns before
+    -- the first one. See the hash chain in chain.rs.
+    head        TEXT NOT NULL
 );
 
 -- Content-addressed values: hash is the BLAKE3 of data.
@@ -17,7 +20,8 @@ CREATE TABLE blobs (
 );
 
 -- Append-only history. The current state of a task (or of the run, when
--- task IS NULL) is its last row; rows are never updated.
+-- task IS NULL) is its last row; rows are never updated. Each row's hash
+-- covers its columns, its verdicts and the hash before it in the run.
 CREATE TABLE transitions (
     seq      INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id   TEXT NOT NULL REFERENCES runs(id),
@@ -27,15 +31,18 @@ CREATE TABLE transitions (
     reason   TEXT,
     actor    TEXT NOT NULL,                 -- scheduler | policy | user:<name>
     output   TEXT REFERENCES blobs(hash),
-    at       INTEGER NOT NULL
+    at       INTEGER NOT NULL,
+    hash     TEXT NOT NULL
 );
 CREATE INDEX transitions_by_task ON transitions(run_id, task, seq);
 
 -- What each verifier said about each attempt's output, passed or not. The
--- rows of one verification are written with the transition they lead to.
+-- rows of one verification are written with the transition they lead to,
+-- and that transition's hash covers them.
 CREATE TABLE verdicts (
-    seq       INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id    TEXT NOT NULL REFERENCES runs(id),
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id     TEXT NOT NULL REFERENCES runs(id),
+    transition INTEGER NOT NULL REFERENCES transitions(seq),
     task      TEXT NOT NULL,
     attempt   INTEGER NOT NULL,
     verifier  TEXT NOT NULL,
