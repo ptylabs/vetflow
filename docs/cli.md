@@ -167,7 +167,7 @@ vetflow retry 01M9WETP/clean
 
 | Action | Effect |
 | --- | --- |
-| `pause` | No new task starts. Running tasks finish, and their results are kept. |
+| `pause` | No new task starts. Running tasks finish, their results are kept, and then the process lets the run go. |
 | `pause --hard` | Running tasks are also stopped and return to `pending`. |
 | `resume` | Scheduling continues from the current state. |
 | `cancel <run>/<task>` | The running attempt is stopped, the task becomes `cancelled`, and the tasks that need it become `skipped`. |
@@ -188,8 +188,11 @@ history with the user who requested it.
 has nothing left to do but wait is not held by any process, so the daemon
 continues it once the decision arrives, or `vf.resume` does.
 
-`resume` on the command line continues a paused run. A run whose process died
-is continued by a daemon or by `vf.resume`, as
+A paused run is not held by any process either once its running tasks have
+finished. `resume` on the command line asks for it to go on, and the daemon
+picks it up then, or `vf.resume` does. Decisions on waiting tasks still apply
+while a run is paused, but nothing new starts until it is resumed. A run
+whose process died is continued by a daemon or by `vf.resume`, as
 [Crashes and resume](durability.md) explains.
 
 ## Cleaning up old runs

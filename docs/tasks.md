@@ -196,10 +196,11 @@ raises `vf.RunFailed`, whose message names the run and the tasks that failed,
 and does nothing when the run succeeded. Printing a report gives one line
 with the run id, its state and how many tasks ended in each state.
 
-A run paused from the command line keeps `vf.run` waiting until it is
-resumed or cancelled. A run whose tasks wait for a person does not, `vf.run`
-returns it as `waiting` and `vf.resume` continues it after the decision. The run parameters are stored with the run, so they
-must convert to JSON.
+`vf.run` does not hold a run that has to wait for someone. A run paused from
+the command line comes back as `paused` once its running tasks finish, and a
+run whose tasks wait for a person comes back as `waiting`. `vf.resume`
+continues either one after `vetflow resume` or the decision. The run
+parameters are stored with the run, so they must convert to JSON.
 `vf.resume(flow, run_id)` continues a run that stopped halfway, with the
 parameters it started with, and Ctrl-C while `vf.run` waits leaves the run
 ready to be resumed. [Crashes and resume](durability.md) covers this in
@@ -219,8 +220,9 @@ detail.
 | `cancelled` | Stopped by a user |
 
 A run is `running`, `paused`, `waiting`, `succeeded`, `failed` or
-`cancelled`. A `waiting` run can only go on once a person decides on a waiting
-task, and no process holds it in the meantime. Every
+`cancelled`. A `paused` run goes on once someone resumes it, and a `waiting`
+run once a person decides on a waiting task. No process holds either of them
+in the meantime. Every
 change of state is stored with its time, its reason and who caused it, so the
 previous state and the full history of any task are always available.
 [Watching and steering runs](cli.md) shows how to read them.
