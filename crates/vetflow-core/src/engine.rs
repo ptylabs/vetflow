@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -863,6 +863,7 @@ impl<'f> Exec<'f> {
             let mut verdicts = Vec::new();
             for verifier in verifiers {
                 let started = Instant::now();
+                let usage = Arc::new(Mutex::new(None));
                 let check = (verifier.check)(VerifyCtx {
                     run_id: run_id.clone(),
                     task: name.clone(),
@@ -870,6 +871,7 @@ impl<'f> Exec<'f> {
                     output: Arc::clone(&output),
                     inputs: Arc::clone(&inputs),
                     params: Arc::clone(&params),
+                    usage: Arc::clone(&usage),
                 });
                 let result = tokio::select! {
                     biased;
@@ -890,6 +892,9 @@ impl<'f> Exec<'f> {
                     verifier: verifier.name,
                     verdict,
                     took_ms: millis(started.elapsed()),
+                    usage: *usage
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
                 });
                 if rejected {
                     break;

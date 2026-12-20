@@ -42,7 +42,12 @@ CREATE TABLE verdicts (
     passed    INTEGER NOT NULL,             -- 1 or 0
     feedback  TEXT,                         -- why it was rejected
     took_ms   INTEGER NOT NULL,
-    at        INTEGER NOT NULL              -- unix ms
+    at        INTEGER NOT NULL,             -- unix ms
+    -- What the model calls behind it used, NULL when it recorded nothing.
+    -- The cost is NULL too when the verifier was given no prices.
+    input_tokens  INTEGER,
+    output_tokens INTEGER,
+    cost          REAL
 );
 CREATE INDEX verdicts_by_task ON verdicts(run_id, task, seq);
 

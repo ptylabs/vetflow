@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::logs::{LogEntry, LogLine};
-use crate::verify::{NewVerdict, Verdict, VerdictEntry};
+use crate::verify::{NewVerdict, Usage, Verdict, VerdictEntry};
 use crate::{Error, Overlap, RunState, TaskState, schema};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -700,8 +700,9 @@ impl Store {
         ensure_owner(&tx, t.run_id, owner)?;
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO verdicts (run_id, task, attempt, verifier, passed, feedback, took_ms, at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO verdicts (run_id, task, attempt, verifier, passed, feedback, took_ms, at,
+                                       input_tokens, output_tokens, cost)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?;
             for v in verdicts {
                 let feedback = match &v.verdict {
@@ -716,7 +717,10 @@ impl Store {
                     v.verdict == Verdict::Pass,
                     feedback,
                     v.took_ms,
-                    now_ms()
+                    now_ms(),
+                    v.usage.map(|u| u.input_tokens),
+                    v.usage.map(|u| u.output_tokens),
+                    v.usage.and_then(|u| u.cost),
                 ])?;
             }
         }
@@ -728,8 +732,9 @@ impl Store {
     /// Every verdict of a run, oldest first.
     pub fn verdicts(&self, run_id: &str) -> Result<Vec<VerdictEntry>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT seq, task, attempt, verifier, passed, feedback, took_ms, at FROM verdicts
-             WHERE run_id = ?1 ORDER BY seq",
+            "SELECT seq, task, attempt, verifier, passed, feedback, took_ms, at,
+                    input_tokens, output_tokens, cost
+             FROM verdicts WHERE run_id = ?1 ORDER BY seq",
         )?;
         let rows = stmt.query_map([run_id], |r| {
             Ok(VerdictEntry {
@@ -741,6 +746,14 @@ impl Store {
                 feedback: r.get(5)?,
                 took_ms: r.get(6)?,
                 at: r.get(7)?,
+                usage: match (r.get(8)?, r.get(9)?) {
+                    (Some(input_tokens), Some(output_tokens)) => Some(Usage {
+                        input_tokens,
+                        output_tokens,
+                        cost: r.get(10)?,
+                    }),
+                    _ => None,
+                },
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1254,6 +1267,7 @@ mod tests {
             verifier: "v".into(),
             verdict: Verdict::Reject("no".into()),
             took_ms: 1,
+            usage: None,
         };
         assert!(store.claim_run(&run, "a", Duration::ZERO).unwrap());
         store.record(&started, "a").unwrap();
