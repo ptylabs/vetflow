@@ -1,6 +1,7 @@
 name: Live
 
-# Runs the judges against the real model providers once a night. It never
+# Runs the judges against the real model providers once a night, and the
+# summaries demo with a real model writing and judging five documents. It never
 # gates a pull request. When it fails it opens an issue, or comments on the
 # one already open, so a provider change does not go unnoticed. Each provider
 # runs only when its key is set as a repository secret.
@@ -30,6 +31,19 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           VETFLOW_LIVE_ANTHROPIC_MODEL: ${{ vars.VETFLOW_LIVE_ANTHROPIC_MODEL }}
           VETFLOW_LIVE_OPENAI_MODEL: ${{ vars.VETFLOW_LIVE_OPENAI_MODEL }}
+      - name: Summaries demo
+        if: ${{ !cancelled() }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          MODEL: ${{ vars.VETFLOW_LIVE_OPENAI_MODEL }}
+        run: |
+          if [ -z "$OPENAI_API_KEY" ] || [ -z "$MODEL" ]; then
+            echo "no key or no model set, skipping"
+            exit 0
+          fi
+          uv run python examples/summaries.py --model "$MODEL" --documents 5
+          run=$(uv run vetflow runs --json | jq -r '.[0].id')
+          uv run vetflow show "$run"
       - name: Report the failure
         if: failure()
         env:
@@ -44,5 +58,5 @@ jobs:
               --description "The nightly live job against real providers failed"
             gh issue create --label live-failure \
               --title "The nightly live job failed" \
-              --body "The judges failed against a real provider: $RUN_URL"
+              --body "The judges or the summaries demo failed against a real provider: $RUN_URL"
           fi
