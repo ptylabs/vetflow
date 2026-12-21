@@ -2583,6 +2583,7 @@ dependencies = [
  "keyring",
  "proptest",
  "rusqlite",
+ "rustix",
  "secrecy",
  "serde",
  "serde_json",

@@ -1404,7 +1404,15 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        if let Some(path) = &self.path {
+            crate::wake::ring(path, run_id);
+        }
         Ok(())
+    }
+
+    /// The file of the store, `None` for one in memory.
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// Takes the pending requests of a run in order and marks them applied.
