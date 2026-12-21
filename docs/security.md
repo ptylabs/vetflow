@@ -30,20 +30,20 @@ say so instead of implying isolation that does not exist.
 - A `Secret` type that is never serialised, printed, logged or stored. It is
   redacted everywhere and zeroed from memory after use.
 - Secrets are resolved when a task starts, from a provider: environment, a
-  file, the OS keyring, and later Vault, 1Password or SOPS.
+  file or the OS keyring, and later Vault, 1Password or SOPS.
 - Cache keys include a secret's *reference and version*, never its value.
 - `process` runners receive secrets through an inherited file descriptor, never
   through `argv` or environment variables, and start with an empty
   environment by default.
 
 ```python
-@vf.task(secrets={"api_key": vf.secret("keyring:openai")})
+@vf.task(secrets={"api_key": vf.secret.keyring("openai", "api_key")})
 def summarize(docs: list[Doc], api_key: vf.Secret) -> Summary: ...
 ```
 
-The Rust core already has the `Secret` type with the environment and file
-providers. A task declares each secret with its source and, optionally, a
-version, and the value is read again for every attempt.
+This works today from Python and from Rust. A task declares each secret with
+its source and, optionally, a version, and the value is read again for every
+attempt.
 
 ```rust
 Task::new("summarize", |ctx| async move {
@@ -58,7 +58,7 @@ replaced with `[redacted]` before anything is stored or passed to the next
 task. This only catches the value as it is. An encoded or partial copy, for
 example in base64, is not recognised, so task code should still avoid
 returning secrets at all. `process` tasks receive their secrets on the
-channel, after the handshake, and the OS keyring provider comes later.
+channel, after the handshake.
 
 ### 2. Short-lived credentials
 
