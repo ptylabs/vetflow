@@ -7,9 +7,8 @@ dies halfway, carries on and tells you what happened. The code is one file,
 and CI runs it on every change.
 
 The answers of a real model are saved next to it, and a small local server
-plays them back, so it needs no key and costs nothing. It uses verifiers,
-which come with the next release, so for now run it from a clone of the
-repository, with Rust and [uv](https://docs.astral.sh/uv/) installed.
+plays them back, so it needs no key and costs nothing. Run it from a clone of
+the repository, with Rust and [uv](https://docs.astral.sh/uv/) installed.
 
 ```sh
 git clone https://github.com/ptylabs/vetflow

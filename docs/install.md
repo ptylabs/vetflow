@@ -71,7 +71,7 @@ projects share this one.
 
 ## Versions
 
-vetflow is at 0.2. Until 1.0, a new minor version can change the API and the
+vetflow is at 0.3. Until 1.0, a new minor version can change the API and the
 store format. A new store format means a new file, such as `store-v4.db`, and
 the old one stays untouched, so an upgrade never damages existing runs, but it
 does not carry them over either. The release notes on GitHub say when this
