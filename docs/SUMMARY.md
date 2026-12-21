@@ -5,6 +5,7 @@
 
 # Getting started
 
+- [A hundred summaries](demo.md)
 - [Installation](install.md)
 - [Python](quickstart-python.md)
 - [Rust](quickstart-rust.md)

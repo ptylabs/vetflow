@@ -7,8 +7,31 @@ Durable, verifiable task orchestration for Rust and Python, with no server.
 > cron schedules with the daemon, and `vetflow supervise` to keep the projects
 > of a machine running. Any program can be a task through the `process`
 > runner, and flows made only of commands are TOML manifests that
-> `vetflow serve` runs. Verifiers, budgets and the other ideas below are
-> still to come, and the docs mark what is only designed.
+> `vetflow serve` runs. The main branch adds verifiers, approval by people, a
+> history that shows if it was changed and encryption at rest, which come with
+> the next release. Budgets, conditions and tasks created at runtime are
+> designed but not built.
+
+## See it work
+
+[examples/summaries.py](examples/summaries.py) summarises a hundred public
+documents with a language model and checks every summary. A schema, a length
+limit and a judge that compares it with its source all have to pass, and a
+rejected summary goes back to the model with the reason. The answers of a real
+model are saved with it, so it needs no key and costs nothing. From a clone of
+this repository, with Rust and [uv](https://docs.astral.sh/uv/) installed, make
+it die halfway and then carry on.
+
+```sh
+uv run python examples/summaries.py --crash
+uv run vetflow runs
+uv run python examples/summaries.py <run>
+uv run vetflow show <run>
+```
+
+The second attempt keeps every summary that had finished and asks the model
+only for the rest. `vetflow show` then tells which summaries were rejected,
+why, and what checking each one cost.
 
 ## Quick start
 
@@ -71,25 +94,19 @@ not solve well:
   encrypted at rest with per-run keys, and labelled data cannot leave where
   it is allowed to go.
 
-Where the API is going, with verifiers, budgets and conditions:
+A step that calls a model declares how its output is checked and what a
+rejection does.
 
 ```python
-import vetflow as vf
-
-@vf.task(cache=True, retries=3)
-def extract(url: str) -> list[Doc]: ...
+claude = vf.anthropic("claude-haiku-5-5")
 
 @vf.task(
-    verify=[vf.schema(Summary), vf.judge("Is it faithful to the source?")],
-    on_fail=vf.repair(max_attempts=2),
-    budget=vf.Budget(usd=0.50),
+    cache=True,
+    verify=[vf.schema(), vf.judge("Is it faithful to the source?", claude, sees=["extract"])],
+    on_reject=vf.repair(2),
 )
-def summarize(docs: list[Doc]) -> Summary: ...
-
-@vf.task(depends_on=vf.when(summarize.verified))
-def publish(summary: Summary): ...
-
-vf.run(publish, url="https://example.com")
+def summarize(extract: list[Doc], feedback: vf.Feedback) -> Summary:
+    return write_summary(extract, objections=feedback)
 ```
 
 ## What it is not
