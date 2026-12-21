@@ -8,7 +8,9 @@ every command accepts `--json`.
 It works while a run executes in another process, embedded or in a daemon.
 It reads the store directly, since SQLite lets readers in while a run writes,
 and control actions are written to the store as requests that the running
-process applies at its next step, within a quarter of a second.
+process applies at once. On Linux and macOS the command wakes that process,
+which takes a few milliseconds, and on Windows, or if the wake-up is lost, the
+process finds the request within a quarter of a second.
 
 ## Finding a run
 
