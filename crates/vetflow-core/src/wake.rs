@@ -11,6 +11,13 @@
 //! Limit: Unix only. On Windows a request waits for the next poll.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
+use std::time::Duration;
+
+use tokio::sync::Notify;
 
 /// Where the engine running `run_id` of the store at `store` listens.
 pub(crate) fn address(store: &Path, run_id: &str) -> Option<PathBuf> {
@@ -67,17 +74,19 @@ pub(crate) fn ring(store: &Path, run_id: &str) {
     let _ = (store, run_id);
 }
 
-/// The socket an engine listens on while it runs a run.
+/// The socket an engine listens on while it runs a run. A thread of its own
+/// waits on it, so it works on any Tokio runtime, even one without I/O.
 pub(crate) struct Doorbell {
+    rung: Arc<Notify>,
     #[cfg(unix)]
-    socket: tokio::net::UnixDatagram,
+    open: Arc<AtomicBool>,
     #[cfg(unix)]
     address: PathBuf,
 }
 
 impl Doorbell {
     /// `None` where there is no private folder or no Unix sockets, which
-    /// leaves the run to polling. Must be called inside a Tokio runtime.
+    /// leaves the run to polling.
     pub(crate) fn open(store: &Path, run_id: &str) -> Option<Self> {
         #[cfg(unix)]
         {
@@ -85,8 +94,29 @@ impl Doorbell {
             // Left by a process that died running this run, which this one
             // now holds.
             let _ = std::fs::remove_file(&address);
-            let socket = tokio::net::UnixDatagram::bind(&address).ok()?;
-            Some(Self { socket, address })
+            let socket = std::os::unix::net::UnixDatagram::bind(&address).ok()?;
+            // So the thread notices when the run is over.
+            socket.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+            let rung = Arc::new(Notify::new());
+            let open = Arc::new(AtomicBool::new(true));
+            let (ring, still_open) = (Arc::clone(&rung), Arc::clone(&open));
+            let listen = move || {
+                let mut byte = [0; 1];
+                while still_open.load(Ordering::Relaxed) {
+                    if socket.recv(&mut byte).is_ok() {
+                        ring.notify_one();
+                    }
+                }
+            };
+            std::thread::Builder::new()
+                .name("vetflow-doorbell".into())
+                .spawn(listen)
+                .ok()?;
+            Some(Self {
+                rung,
+                open,
+                address,
+            })
         }
         #[cfg(not(unix))]
         {
@@ -96,21 +126,19 @@ impl Doorbell {
     }
 }
 
-/// Returns when the doorbell rings, and never without one.
+/// Returns when the doorbell rings, and never without one. A ring while
+/// nobody waits is kept for the next wait.
 pub(crate) async fn rung(doorbell: Option<&Doorbell>) {
-    #[cfg(unix)]
-    if let Some(doorbell) = doorbell {
-        let mut byte = [0; 1];
-        let _ = doorbell.socket.recv(&mut byte).await;
-        return;
+    match doorbell {
+        Some(doorbell) => doorbell.rung.notified().await,
+        None => std::future::pending().await,
     }
-    let _ = doorbell;
-    std::future::pending().await
 }
 
 #[cfg(unix)]
 impl Drop for Doorbell {
     fn drop(&mut self) {
+        self.open.store(false, Ordering::Relaxed);
         let _ = std::fs::remove_file(&self.address);
     }
 }
