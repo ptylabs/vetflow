@@ -68,8 +68,12 @@ In Rust the source is `SecretRef::keyring("weather", "api_key")`, and it needs
 the `keyring` feature, which is on by default. A build without it fails the
 attempt with an error that says so.
 
-A locked keyring may ask for its password. Only the task that needs the secret
-waits, and its `timeout` counts that time too. `VETFLOW_KEYRING=off` does not
+A locked keyring may ask for its password, and on macOS the first read of an
+entry created with another tool asks whether Python may use it, where
+"Always Allow" stops it from asking again. Only the task that needs the secret
+waits, and its `timeout` counts that time too. A program that runs with nobody
+at the screen, such as a service, cannot answer, so there a file is the safer
+choice. `VETFLOW_KEYRING=off` does not
 affect this source. That setting is about where vetflow keeps the [master
 key](store.md#the-master-key) of the store, and a task that names the keyring
 asks for it on purpose.
