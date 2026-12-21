@@ -68,7 +68,7 @@ Each layer is usable without the ones above it.
       so `vetflow serve` can schedule flows made of external commands.
 
    Plus `Secret` and redaction, and the Python bindings.
-2. **Verification.** Verifiers and `retry`, `repair`, `escalate`, `abort`.
+2. **Verification**, done in 0.3. Verifiers and `retry`, `repair`, `escalate`, `abort`.
    Launch demo: summarise 100 documents with an LLM, crash halfway, resume
    without repeating calls, and repair only the rejected summaries.
    Encryption at rest and hash-chained history.
