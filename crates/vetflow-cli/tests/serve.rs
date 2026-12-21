@@ -47,7 +47,9 @@ fn serves_the_example_manifest_on_its_schedule() {
             state: Some(RunState::Succeeded),
             ..RunFilter::default()
         };
-        if let Some(run) = store.runs(1, filter).unwrap().pop() {
+        // The first run, since under coverage each one leaves profiles in the
+        // folder and the next would count them. They come newest first.
+        if let Some(run) = store.runs(u32::MAX, filter).unwrap().pop() {
             break run;
         }
     };
