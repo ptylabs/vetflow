@@ -100,3 +100,16 @@ async fn lost() {
     );
     assert!(took < poll + Duration::from_secs(2), "took {took:?}");
 }
+
+/// A program may run vetflow on a runtime with timers and nothing else.
+#[test]
+fn a_runtime_without_io_is_woken_too() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let store = TempStore::new();
+    let (state, took) = runtime.block_on(time_to_cancel(&store, Duration::from_secs(20)));
+    assert_eq!(state, RunState::Cancelled);
+    assert!(took < Duration::from_secs(2), "took {took:?}");
+}
