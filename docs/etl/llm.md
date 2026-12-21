@@ -84,6 +84,9 @@ dates or sources, and correlation presented as cause, the editions of the
 night needed one or two drafts each. A judge is not a guarantee either. The
 one that let "Chess.com" through had read the facts.
 
+[A hundred summaries](../demo.md) is a complete flow built this way, which
+runs without a key.
+
 ## Count the money
 
 Every call costs something, including the drafts that were rejected and the

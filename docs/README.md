@@ -20,6 +20,13 @@ vetflow is aimed at pipelines that are slow, expensive or flaky, such as ETL
 jobs, scrapers and chains of calls to language models. Agent features are
 opt-in per task, and a flow can be plain code from start to end.
 
+## See it work first
+
+The quickest way to see all of this is a demo that summarises a hundred public
+documents with a language model, checks every summary, dies halfway and
+carries on. It plays back saved answers of a real model, so it needs no key
+and costs nothing. [A hundred summaries](demo.md) walks through it.
+
 ## How this book is organised
 
 - **Getting started** builds a first flow in Python or in Rust, and helps you

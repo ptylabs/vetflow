@@ -1,0 +1,4790 @@
+{
+ "8e4e09f57025f7cb": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810090,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Aviation Administration (FAA), U.S. Department of Transportation\",\n  \"takes_effect\": \"2026-06-01\",\n  \"text\": \"FAA adds extra cybersecurity safety rules for Honeywell's upgrade connecting Boeing 757-200 airplanes to outside networks. These new requirements apply only to Honeywell, from June 1, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 310,
+   "completion_tokens": 372,
+   "total_tokens": 682
+  }
+ },
+ "56c0bc7eceee651d": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810095,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, Department of Homeland Security\",\n  \"takes_effect\": \"2026-07-03\",\n  \"text\": \"Boats and people must stay out of Lake Champlain near Essex, New York during a July 3, 2026 fireworks display, unless the Coast Guard allows entry.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 295,
+   "completion_tokens": 335,
+   "total_tokens": 630
+  }
+ },
+ "8e041718a12ca597": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810102,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Aviation Administration (FAA)\",\n  \"takes_effect\": \"2026-07-06\",\n  \"text\": \"Owners/operators of certain Embraer EMB-505 planes must inspect tail (horizontal stabilizer) backlash and, if needed, replace hinge and trim actuator parts, because faulty testing may hide unsafe conditions.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 285,
+   "completion_tokens": 363,
+   "total_tokens": 648
+  }
+ },
+ "2b99820396632773": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810108,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Department of Labor, Office of Labor-Management Standards\",\n  \"takes_effect\": \"2026-07-01\",\n  \"text\": \"Labor unions must file revised, longer annual financial reports (Forms LM-2, LM-3, LM-4) with updated thresholds, for fiscal years starting on or after July 1, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 287,
+   "completion_tokens": 376,
+   "total_tokens": 663
+  }
+ },
+ "f216f29e0637a0a6": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810117,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass. Agency (FAA, DOT), the June 1, 2026 effective date, the Honeywell-only scope ('effective on Honeywell International Inc.'), and the subject matter (additional safety standards for a Honeywell digital systems architecture enabling connectivity to/from external network sources on Boeing 757-200 series airplanes, per the title's 'Electronic System Security Protection From Unauthorized External Access') are all supported by the source text.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 585,
+   "completion_tokens": 447,
+   "total_tokens": 1032
+  }
+ },
+ "5dc5b99bb73df334": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810127,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out: the source lists the agency as 'Coast Guard, Department of Homeland Security'; the DATES section makes the rule enforceable from 9 p.m. on Friday, July 3, 2026 (with an Aug 1 fallback if weather-delayed); and the SUMMARY states entry by vessels or persons into the temporary safety zone on Lake Champlain at Essex, NY is prohibited unless authorized by the Captain of the Port, Sector Northern New England — a Coast Guard authority, so 'unless the Coast Guard allows entry' is a fair simplification. The summary also ties the zone to the fireworks display, as the source does. It omits the Aug 1 contingency, but nothing stated is unsupported.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 541,
+   "completion_tokens": 552,
+   "total_tokens": 1093
+  }
+ },
+ "425229b7a5ecfb28": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810135,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Yes — the agency (Federal Aviation Administration (FAA), DOT) and the effective date (July 6, 2026 = 2026-07-06) both appear in the source, and the described requirements match: inspecting LH/RH horizontal stabilizer backlash with replacement, as applicable, of hinge point and pitch trim actuator attachment parts and the pitch trim actuator on certain Embraer EMB-505 airplanes, prompted by the possibility of invalid HS backlash test results from incorrect procedures (an unsafe condition the AD addresses). The phrasing 'owners/operators' and 'hinge and trim actuator parts' are mild paraphrases but consistent with the source.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 538,
+   "completion_tokens": 433,
+   "total_tokens": 971
+  }
+ },
+ "e062050ab33ce026": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810147,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency and date are supported (Office of Labor-Management Standards, DOL; effective July 1, 2026; applies to fiscal years beginning on or after July 1, 2026). However, the text overstates the source: the source creates a longer form (Form LM-2 Long Form) only for the largest labor organizations, revises a 'slightly shorter' LM-2 and a parallel LM-3, and only updates thresholds for LM-4. The summary's claim that all three forms (LM-2, LM-3, LM-4) are 'revised, longer' reports is not supported by the source.\",\n  \"pass\": false\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 541,
+   "completion_tokens": 708,
+   "total_tokens": 1249
+  }
+ },
+ "b2a639563078f2d4": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810153,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2026-06-01\",\n  \"text\": \"EPA restores emergency-related affirmative defense provisions in Title V permit rules, undoing its 2023 removal after a court ruling. This benefits permit holders who can cite emergencies as a defense.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 318,
+   "completion_tokens": 290,
+   "total_tokens": 608
+  }
+ },
+ "3e04dfeb1e86fbfe": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810163,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Agricultural Marketing Service, USDA\",\n  \"takes_effect\": \"2027-12-31\",\n  \"text\": \"USDA is postponing its poultry grower payment and capital improvement rule, affecting chicken growers and the processors who buy from them, from July 1, 2026 to December 31, 2027.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 284,
+   "completion_tokens": 603,
+   "total_tokens": 887
+  }
+ },
+ "dab2f396d7428271": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810169,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, Department of Homeland Security\",\n  \"takes_effect\": \"2026-06-27\",\n  \"text\": \"For the boat race off Atlantic City on June 27–28, 2026 (10 a.m.–6 p.m.), boaters and swimmers can't enter the regulated ocean area without Coast Guard permission.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 283,
+   "completion_tokens": 329,
+   "total_tokens": 612
+  }
+ },
+ "9af9ae297e85a344": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810181,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Office of Labor-Management Standards, U.S. Department of Labor\",\n  \"takes_effect\": \"2026-07-01\",\n  \"text\": \"Unions file annual financial reports: the largest use a new longer Form LM-2 Long; unions above $350,000 use slightly revised LM-2 and LM-3; LM-3 and LM-4 reporting thresholds updated.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 438,
+   "completion_tokens": 713,
+   "total_tokens": 1151
+  }
+ },
+ "d055a81490f0510e": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810190,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency (EPA) matches the source, and the effective date 2026-06-01 matches 'effective on June 1, 2026.' The text accurately describes rescinding the 2023 Affirmative Defense Rule and reinstating the emergency-related affirmative defense provisions in Title V permit rules in response to the D.C. Circuit's September 5, 2025 reversal. The closing characterization that this benefits permit holders who can cite emergencies as a defense is a straightforward implication of reinstating affirmative defense provisions, not a contradiction or unsupported new fact.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 566,
+   "completion_tokens": 422,
+   "total_tokens": 988
+  }
+ },
+ "7815047bc889718e": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810199,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency ('Agricultural Marketing Service, USDA') and the December 31, 2027 delayed effective date are both stated in the source, but the text adds details the source does not contain: it says only 'poultry' growers, not specifically 'chicken' growers, and it never mentions 'processors who buy from them' as affected. Those specifics are inferences/embellishments rather than sourced facts.\",\n  \"pass\": false\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 546,
+   "completion_tokens": 470,
+   "total_tokens": 1016
+  }
+ },
+ "47febd143b9bc355": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810209,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Everything checks out: the agency is stated in the source as 'Coast Guard, Department of Homeland Security,' the effective date of 2026-06-27 matches the source's 'effective from 10 a.m. on June 27, 2026,' and the text's content (Atlantic City boat race on June 27–28, 10 a.m.–6 p.m., entry into the regulated ocean area barred without authorization from the Captain of the Port — a Coast Guard official) is supported by the source's SUMMARY and DATES sections. 'Persons and vessels' reasonably covers boaters and swimmers.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 544,
+   "completion_tokens": 587,
+   "total_tokens": 1131
+  }
+ },
+ "5498da2844b444e0": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810221,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out against the source: the agency (Office of Labor-Management Standards, Department of Labor), the July 1, 2026 effective date (2026-07-01), and each substantive claim — the new longer Form LM-2 Long for the largest labor organizations, the revised LM-2 and parallel revision to LM-3 for organizations at/above the $350,000 threshold, and updated reporting thresholds for Forms LM-3 and LM-4. Minor paraphrase differences ('above $350,000' for 'at and above the $350,000 threshold'; 'Form LM-2 Long' for 'Form LM-2 Long Form') do not misstate the source, and the omission of the prospective applicability date is an omission rather than an unsupported claim.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 550,
+   "completion_tokens": 685,
+   "total_tokens": 1235
+  }
+ },
+ "e1501d9f0f545dc1": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810229,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, DHS\",\n  \"takes_effect\": \"2026-06-28\",\n  \"text\": \"On June 28, 2026, 8 a.m.–2 p.m., boaters near Cape May must obey patrol officials in a set paddle-race zone; anyone not paddling needs permission to enter.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 301,
+   "completion_tokens": 394,
+   "total_tokens": 695
+  }
+ },
+ "4b2529464985faac": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810240,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Agricultural Marketing Service, USDA\",\n  \"takes_effect\": \"2027-12-31\",\n  \"text\": \"The Agriculture Department's marketing service delays its poultry grower payment and capital improvement rule's start, from July 1, 2026 to December 31, 2027, while considering further action.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 385,
+   "completion_tokens": 600,
+   "total_tokens": 985
+  }
+ },
+ "85e1cd60781479f5": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810244,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, DHS\",\n  \"takes_effect\": \"2026-06-27\",\n  \"text\": \"For 15 minutes (9:30–9:45 p.m.) on June 27, 2026, boaters in a designated Philadelphia area must obey Coast Guard patrols during a fireworks display; everyone else is unaffected.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 281,
+   "completion_tokens": 148,
+   "total_tokens": 429
+  }
+ },
+ "053702f7a7bf381a": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810252,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Marine Fisheries Service (NMFS), NOAA, Department of Commerce\",\n  \"takes_effect\": \"2026-10-14\",\n  \"text\": \"NOAA closes recreational greater amberjack fishing in federal Gulf of America waters from October 14, 2026 until July 31, 2027, after the season quota is reached.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 319,
+   "completion_tokens": 374,
+   "total_tokens": 693
+  }
+ },
+ "15ef78f5f2beae96": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810260,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out: the source lists AGENCY as 'Coast Guard, DHS,' the enforcement period as 8 a.m. through 2 p.m. on June 28, 2026 (matching both the stated takes_effect date and the times in the text), the location as Cape May, NJ for the Around the Island Paddle event (i.e., the paddle-race zone), vessel operators in the regulated area must comply with the Patrol Commander/Official Patrol, and non-participants must request permission to enter. No unsupported claims.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 565,
+   "completion_tokens": 445,
+   "total_tokens": 1010
+  }
+ },
+ "9438dc12b2d77386": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810268,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Everything in the summary matches the source: the agency is listed as 'Agricultural Marketing Service, USDA,' the DATES/SUMMARY state the Payment Systems rule's current July 1, 2026 effective date is delayed to December 31, 2027, and the delay is to 'allow time for further consideration of actions that may be taken regarding the disposition of the rule.' Both the agency and the 2027-12-31 effective date are supported.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 544,
+   "completion_tokens": 443,
+   "total_tokens": 987
+  }
+ },
+ "9020cf74c826db2d": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810281,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\"reason\": \"Agency matches the source ('Coast Guard, DHS') and the date matches the enforcement date given in DATES (9:30 p.m.–9:45 p.m., June 27, 2026). The text's claims — a 15-minute enforcement window, a designated area in Philadelphia, PA, compliance with Coast Guard patrols for vessels there, and a fireworks-display safety zone purpose — are all in the source; the closing note that others are unaffected is a fair reading, since only operators in the regulated area are directed.\", \"pass\": true}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 548,
+   "completion_tokens": 657,
+   "total_tokens": 1205
+  }
+ },
+ "7396a8ed9c357bc0": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810292,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency (NMFS/NOAA/Commerce), the October 14, 2026 effective date, the July 31, 2027 end, the Gulf of America federal waters scope, and the closure of recreational greater amberjack fishing because the annual catch level is projected to be reached are all stated in the source; calling the annual catch target a \\\"season quota\\\" is a minor paraphrase, not a contradiction.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 597,
+   "completion_tokens": 638,
+   "total_tokens": 1235
+  }
+ },
+ "40ba4e84d69662c1": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810300,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Marine Fisheries Service (NMFS), NOAA, U.S. Department of Commerce\",\n  \"takes_effect\": \"2026-06-01\",\n  \"text\": \"Federal fishing regulators halve the daily limit of large Atlantic bluefin tuna harpoon-licensed vessels may keep — from 10 to 5 fish — between June 1 and November 15, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 321,
+   "completion_tokens": 394,
+   "total_tokens": 715
+  }
+ },
+ "90507b1afe05312a": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810308,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Food and Drug Administration (FDA), HHS\",\n  \"takes_effect\": \"2026-06-01\",\n  \"text\": \"FDA places the oropharyngeal (throat) electrical stimulator in class II, adding special safety controls for its makers; intended to keep devices safe while easing regulation for patients.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 266,
+   "completion_tokens": 454,
+   "total_tokens": 720
+  }
+ },
+ "df46b2b7ad52d356": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810314,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Aviation Administration (FAA), DOT\",\n  \"takes_effect\": \"2026-06-01\",\n  \"text\": \"FAA updates, adds, suspends, or removes standard instrument approach procedures, takeoff minimums and obstacle departure procedures at certain airports, affecting pilots flying there.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 310,
+   "completion_tokens": 329,
+   "total_tokens": 639
+  }
+ },
+ "93d36b77a249132a": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810322,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Aviation Administration (FAA), DOT\",\n  \"takes_effect\": \"2026-06-01\",\n  \"text\": \"FAA updates, suspends, or removes some instrument approach, takeoff minimum and departure procedures at certain airports, changing the rules pilots must follow when flying there from June 1, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 307,
+   "completion_tokens": 467,
+   "total_tokens": 774
+  }
+ },
+ "24d22587236d24b3": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810335,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Everything checks out: the agency is stated in the source as NMFS/NOAA/Commerce; the DATES section gives an effective period of June 1, 2026 through November 15, 2026, matching 'takes_effect': '2026-06-01' and the summary's date range; the limit change from a combined total of 10 to 5 per day for Atlantic Tunas Harpoon category permitted vessels matches 'halve the daily limit... from 10 to 5 fish.' The only minor imprecision is 'large' bluefin tuna shorthand for the source's 'large medium and giant' (73 in/185 cm CFL or greater) size classes, which is consistent rather than contradictory; the unchanged two-fish incidental catch limit is omitted but nothing stated is unsupported.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 600,
+   "completion_tokens": 680,
+   "total_tokens": 1280
+  }
+ },
+ "cc1febbb9c3fca48": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810342,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Everything checks out: the agency (FDA, HHS) matches the source; the effective date of June 1, 2026 matches the DATES section; and the summary text reflects the source's statements that the oropharyngeal electrical stimulator is classified into class II with special controls to provide reasonable assurance of safety and effectiveness while reducing regulatory burdens and improving patient access. No unsupported claims.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 525,
+   "completion_tokens": 369,
+   "total_tokens": 894
+  }
+ },
+ "1ae2cbccaac65a27": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810348,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass: the agency (FAA, DOT), the effective date (June 1, 2026), and the substance (establishing/amending/suspending/removing SIAPs, takeoff minimums, and ODPs at certain airports) all appear in the source; the summary is a faithful paraphrase with only a harmless 'affecting pilots' framing.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 565,
+   "completion_tokens": 241,
+   "total_tokens": 806
+  }
+ },
+ "626084f3bd4b6540": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810355,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Supported: the source lists the agency as \\\"Federal Aviation Administration (FAA), DOT,\\\" states the rule is effective June 1, 2026, and describes amending, suspending, or removing Standard Instrument Approach Procedures, associated Takeoff Minimums, and Obstacle Departure Procedures at certain airports — all matching the summary's claims. (Minor nuance: the source notes individual compliance dates are specified in the amendatory provisions, but the June 1, 2026 effective date it cites is correct.)\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 572,
+   "completion_tokens": 374,
+   "total_tokens": 946
+  }
+ },
+ "84383a088f2117c7": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810361,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Food and Drug Administration (FDA), Department of Health and Human Services\",\n  \"takes_effect\": \"2026-06-01\",\n  \"text\": \"FDA moves the von Willebrand factor blood-clotting test into class II, adding special controls. This affects makers of these lab devices, and patients who use them.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 259,
+   "completion_tokens": 349,
+   "total_tokens": 608
+  }
+ },
+ "bd601e65909c52c4": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810367,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Food and Drug Administration (FDA), Department of Health and Human Services\",\n  \"takes_effect\": \"2026-06-01\",\n  \"text\": \"FDA moves intraoral cooling devices into class II, adding special controls manufacturers must meet. Effective June 1, 2026, affecting makers, distributors, and patients using that dental device.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 249,
+   "completion_tokens": 340,
+   "total_tokens": 589
+  }
+ },
+ "4316389dec2d203f": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810373,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Food and Drug Administration (FDA), Department of Health and Human Services\",\n  \"takes_effect\": \"2026-06-01\",\n  \"text\": \"FDA moves swallowable constipation-relief devices into class II, adding specific safety requirements for manufacturers. This helps constipation patients while easing regulatory burdens. Effective June 1, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 268,
+   "completion_tokens": 368,
+   "total_tokens": 636
+  }
+ },
+ "5d75871ebf5a7255": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810383,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Pipeline and Hazardous Materials Safety Administration (PHMSA), Department of Transportation\",\n  \"takes_effect\": \"2026-07-02\",\n  \"text\": \"Companies transporting fireworks, ammunition or explosives get simpler classification and approval rules, may use tracer ammunition, must apply only via PHMSA's portal, and can cancel approvals voluntarily.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 292,
+   "completion_tokens": 513,
+   "total_tokens": 805
+  }
+ },
+ "3b17f04a1f96eeb4": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810392,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Everything checks out. The agency (FDA, HHS) matches the source's AGENCY line; the effective date '2026-06-01' matches 'This order is effective June 1, 2026'; and the substance — classifying the von Willebrand factor assay into class II with special controls — is stated directly in the source. The added note that it affects device makers and patients is a fair restatement of the source's discussion of special controls/regulatory burdens and enhanced patient access. No unsupported claims (the summary omits the September 29, 2022 applicability date, but does not contradict it).\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 520,
+   "completion_tokens": 484,
+   "total_tokens": 1004
+  }
+ },
+ "740ed1321c49a16b": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810403,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass. Agency (FDA, HHS), class II reclassification of the intraoral cooling device with special controls, dental context, patient impact, and the June 1, 2026 effective date all appear in the source. The reference to makers/distributors is an implied audience of the classification order rather than a stated fact, but nothing contradicts the source.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 509,
+   "completion_tokens": 624,
+   "total_tokens": 1133
+  }
+ },
+ "9d175c156562ca02": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810417,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\"reason\": \"Agency (FDA, HHS) matches the source, and the order is stated to be 'effective June 1, 2026,' matching 'takes_effect': 2026-06-01. The class II reclassification of the orally ingested (swallowable) constipation device, the safety/effectiveness rationale via special controls, and the reduced regulatory burden / improved patient access claim all trace to the source text. The only slightly loose phrasing is 'specific safety requirements for manufacturers' — the source says special controls will apply and be codified but does not enumerate them — but this is a fair paraphrase, not a contradiction.\", \"pass\": true}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 534,
+   "completion_tokens": 720,
+   "total_tokens": 1254
+  }
+ },
+ "f559483b8aebc610": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810431,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency and date check out (PHMSA/DOT; final rule effective July 2, 2026), but two summary claims go beyond the source: it says 'fireworks' generally, while the source covers only 'certain low-hazard fireworks,' and it says companies 'may use tracer ammunition,' whereas the source only says small arms cartridges with tracer ammunition are eligible for self-classification (a transport-classification provision, not permission to use). Portal-only applications and voluntary termination of an explosive approval are supported.\",\n  \"pass\": false\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 555,
+   "completion_tokens": 792,
+   "total_tokens": 1347
+  }
+ },
+ "7a2789a03287b11f": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810438,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Office for Civil Rights and Centers for Medicare & Medicaid Services, Department of Health and Human Services\",\n  \"takes_effect\": \"2025-10-22\",\n  \"text\": \"A court canceled parts of the 2024 federal health nondiscrimination rule that treated gender-identity bias as sex discrimination. HHS and Medicare agencies won't enforce those parts; other parts still apply.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 379,
+   "completion_tokens": 361,
+   "total_tokens": 740
+  }
+ },
+ "d8a2fbb4332660f4": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810445,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Marine Fisheries Service (NOAA)\",\n  \"takes_effect\": \"2026-06-07\",\n  \"text\": \"NOAA Fisheries ends recreational snowy grouper fishing in South Atlantic federal waters early, at 12:01 a.m. June 7, 2026, through January 1, 2027, keeping recreational catches under limits.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 298,
+   "completion_tokens": 403,
+   "total_tokens": 701
+  }
+ },
+ "1a290b0d677fec58": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810450,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Marine Fisheries Service (NMFS), NOAA, U.S. Department of Commerce\",\n  \"takes_effect\": \"2026-06-01\",\n  \"text\": \"Commercial drift gillnet fishers using large mesh (14+ inches) are banned off southern California, east of 120° W, June 1 to August 31, 2026, to protect endangered loggerhead sea turtles.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 342,
+   "completion_tokens": 267,
+   "total_tokens": 609
+  }
+ },
+ "49655a473e245dc4": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810461,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Pipeline and Hazardous Materials Safety Administration (PHMSA), U.S. Department of Transportation\",\n  \"takes_effect\": \"2026-07-02\",\n  \"text\": \"For fireworks and explosives firms and carriers: rules simplify for certain low-hazard fireworks, tracer-ammunition cartridges can self-classify for transport, approval applications go through PHMSA's portal, holders can cancel approvals.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 412,
+   "completion_tokens": 670,
+   "total_tokens": 1082
+  }
+ },
+ "36b44475c0860248": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810479,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Everything in the summary is traceable to the source. The agencies (OCR, Office of the Secretary, HHS and CMS, HHS) match the AGENCY line, and the summarized claims — a court (S.D. Miss., Tennessee v. Kennedy) vacated portions of the May 6, 2024 'Nondiscrimination in Health Programs and Activities' rule to the extent they extend sex discrimination to gender-identity discrimination, the provisions are legally void and will not be enforced by OCR/CMS, and the remaining Section 1557 provisions stay in force — all appear in the SUMMARY/DATES text. The stated date, 2025-10-22, is the date the source gives for the vacatur order that produced that effect. No unsupported claims are made (the summary is just coarser-grained, e.g., 'HHS and Medicare agencies' for OCR and CMS).\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 655,
+   "completion_tokens": 999,
+   "total_tokens": 1654
+  }
+ },
+ "6194b5dc5a6a1ef3": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810488,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass — every element traces to the source: the agency is NMFS/NOAA (Commerce), the closure takes effect at 12:01 a.m. local time June 7, 2026, and runs until 12:01 a.m. January 1, 2027, and the stated purpose (shortening the season to keep recreational landings from exceeding the 2026 recreational ACL) matches the summary text. The only minor imprecision is rendering the end as \\\"through January 1, 2027\\\" rather than \\\"until 12:01 a.m., January 1, 2027,\\\" which is not a substantive discrepancy.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 576,
+   "completion_tokens": 529,
+   "total_tokens": 1105
+  }
+ },
+ "369b82986a736467": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810503,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out against the source: the agency is listed as 'National Marine Fisheries Service (NMFS), National Oceanic and Atmospheric Administration (NOAA), Commerce' (Commerce = U.S. Department of Commerce), and the DATES section gives an effective date of 12:01 a.m. PDT, June 1, 2026, matching '2026-06-01.' The summary's substance — large-mesh (>=14 inch) drift gillnet gear prohibited off southern California east of the 120° W meridian, June 1 through August 31, 2026, to protect the endangered North Pacific loggerhead sea turtle DPS — is directly stated in the source. The only slight extrapolation is the word 'commercial,' which the source does not state explicitly but is consistent with the highly migratory species drift gillnet fishery referenced in the title.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 627,
+   "completion_tokens": 802,
+   "total_tokens": 1429
+  }
+ },
+ "8b728521fb5b8b8b": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810516,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Yes — every element checks out against the source: the agency is stated as PHMSA, Department of Transportation (DOT); the effective date of July 2, 2026 matches the DATES section (2026-07-02); and each of the four summarized changes is directly supported — streamlining classification/approval for certain low-hazard fireworks, making tracer ammunition eligible for self-classification under the small arms cartridge criteria, designating the PHMSA portal as the sole submission method for approval applications, and allowing approval holders to voluntarily terminate/cancel an approval. The only minor imprecision is that the portal point drops the source's qualifier that the applications are for explosives approvals, but the summary's opening framing ('fireworks and explosives firms and carriers') keeps the scope intact, so it is not misleading.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 568,
+   "completion_tokens": 689,
+   "total_tokens": 1257
+  }
+ },
+ "f5e223f865bed2aa": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810523,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2026-06-03\",\n  \"text\": \"EPA adds hydrogen fluoride and cyanide limits, startup/shutdown work practices, and electronic reporting for major hazardous waste incinerators, cement kilns, and boilers; lets states exempt some area sources.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 431,
+   "completion_tokens": 439,
+   "total_tokens": 870
+  }
+ },
+ "020b9b096e13ccbd": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810529,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, DHS\",\n  \"takes_effect\": \"2026-09-06\",\n  \"text\": \"On September 6, 2026, from noon to 4 p.m., boaters near Ponce, Puerto Rico must stay out of a swim-event water area or follow Coast Guard commands.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 340,
+   "completion_tokens": 299,
+   "total_tokens": 639
+  }
+ },
+ "dcf183ab168f61b5": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810541,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, DHS\",\n  \"takes_effect\": \"2026-06-13\",\n  \"text\": \"Coast Guard bars boats and people from a Parker, Arizona water area 7 a.m.–5 p.m. June 13, 2026 (Great Western Tube Float), unless the Captain of the Port allows entry.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 290,
+   "completion_tokens": 735,
+   "total_tokens": 1025
+  }
+ },
+ "2c6243f538cc18e7": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810548,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, Department of Homeland Security\",\n  \"takes_effect\": \"2026-06-25\",\n  \"text\": \"From June 25–27, 2026, boats and people must stay out of parts of the Wisconsin River in Wausau during an air show, unless the Coast Guard specifically allows entry.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 306,
+   "completion_tokens": 464,
+   "total_tokens": 770
+  }
+ },
+ "1d84d496709dc1ca": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810558,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Everything in the summary is traceable to the source: the agency is EPA, the DATES section states the rule is effective June 3, 2026 (matching \\\"takes_effect\\\": \\\"2026-06-03\\\"), and the summary's claims — HF and HCN emission standards for major-source HWC incinerators, cement kilns, and solid/liquid fuel boilers, startup/shutdown (SSM) work practice standards, new electronic reporting requirements, and provisions letting States exempt area source HWCs from certain permitting requirements — all appear in the source text. The summary omits the RTR findings (that existing standards are adequate), but omission is not an unsupported statement.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 695,
+   "completion_tokens": 461,
+   "total_tokens": 1156
+  }
+ },
+ "989c125f8d12c5a4": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810567,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out: the agency is 'Coast Guard, DHS' as stated in the source, the enforcement date is September 6, 2026 (12 p.m.–4 p.m.) which matches 'takes_effect': '2026-09-06' and the 'noon to 4 p.m.' detail, the Ponce, Puerto Rico location matches the regulated area between Cardona Island and Ponce Bay, and the substance—vessel operators must stay out of the swim event's regulated area or comply with directions from the Patrol Commander/Official Patrols (Coast Guard)—is accurately captured.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 595,
+   "completion_tokens": 501,
+   "total_tokens": 1096
+  }
+ },
+ "6f60dd5b0275ddd2": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810573,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\"reason\": \"Agency (Coast Guard, DHS) and enforcement date (June 13, 2026) match the source, and the summary's claims — barring persons and vessels from the Parker, AZ regulated area from 7 a.m. to 5 p.m. unless the Captain of the Port authorizes entry — are all stated in the source. The only omission is 'or his designated representative,' which is a minor abbreviation rather than a contradiction.\", \"pass\": true}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 555,
+   "completion_tokens": 363,
+   "total_tokens": 918
+  }
+ },
+ "e7c8772ce903f412": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810582,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Everything checks out: the agency (Coast Guard, Department of Homeland Security) and the June 25, 2026 effective date (rule effective June 25–27, 2026) are stated verbatim in the source, and the summary text accurately reflects the source's description of a temporary safety zone on navigable waters of the Wisconsin River in Wausau tied to an air show, with entry prohibited unless specifically authorized by the Captain of the Port, Sector Lake Michigan (a Coast Guard official). Omitting the specific daily enforcement hours is an omission, not an unsupported claim.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 560,
+   "completion_tokens": 472,
+   "total_tokens": 1032
+  }
+ },
+ "fffd948703c8f558": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810589,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Highway Traffic Safety Administration (NHTSA), U.S. Department of Transportation\",\n  \"takes_effect\": \"2026-07-06\",\n  \"text\": \"NHTSA deletes outdated side-impact test requirements from FMVSS 214 and removes references in electric-vehicle and hydrogen rules, slightly reducing compliance and paperwork burdens for carmakers.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 393,
+   "completion_tokens": 355,
+   "total_tokens": 748
+  }
+ },
+ "8c44bc67f1ff3ea2": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810596,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Highway Traffic Safety Administration (NHTSA), Department of Transportation\",\n  \"takes_effect\": \"2026-07-06\",\n  \"text\": \"NHTSA removes the steering-control rearward displacement requirement (FMVSS 204) for vehicles meeting FMVSS 208 frontal crash standards, and deletes outdated text, easing compliance for automakers.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 310,
+   "completion_tokens": 414,
+   "total_tokens": 724
+  }
+ },
+ "f0ab8be0f0ef6880": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810602,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Highway Traffic Safety Administration (NHTSA), U.S. Department of Transportation\",\n  \"takes_effect\": \"2026-07-06\",\n  \"text\": \"DOT's highway safety agency deletes an outdated car-window safety standard covering glass made before September 2006 and used in vehicles built before November 2006; affects vehicle and glass makers.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 334,
+   "completion_tokens": 369,
+   "total_tokens": 703
+  }
+ },
+ "dc55368afc9e9fed": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810609,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Centers for Medicare & Medicaid Services (CMS), Department of Health and Human Services (HHS)\",\n  \"takes_effect\": \"2026-07-31\",\n  \"text\": \"Some Medicaid applicants and enrollees must now take part in community activities, like work or volunteering, to keep coverage, subject to exemptions. States must comply by January 1, 2027.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 349,
+   "completion_tokens": 389,
+   "total_tokens": 738
+  }
+ },
+ "bb4283bd1f0c06c2": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810621,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Partly unsupported. The agency (NHTSA, DOT) and the effective date (2026-07-06) match the source, and the removal of obsolete FMVSS 214 requirements plus the conforming amendments to FMVSS 305a (electric) and FMVSS 307 (hydrogen) are stated in the source. However, the claim that this 'slightly reduces compliance and paperwork burdens for carmakers' is not supported by the provided source text, which says nothing about burden, paperwork, or the magnitude of any impact; that characterization should be dropped or grounded in an explicit source statement.\",\n  \"pass\": false\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 666,
+   "completion_tokens": 559,
+   "total_tokens": 1225
+  }
+ },
+ "87c792c5d2c392d2": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810634,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All key elements check out: the agency (NHTSA, DOT) matches the source's AGENCY line; the effective date 2026-07-06 matches 'Effective date: July 6, 2026'; and the substance matches the summary — amending FMVSS 204 so it no longer applies to vehicles certified to FMVSS 208's frontal barrier crash protection requirements, plus the commenter's suggested removal of obsolete regulatory text that NHTSA is adopting. The only non-quoted element is the mild characterization 'easing compliance for automakers,' which is a direct implication of dropping an applicability requirement rather than a new factual claim.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 583,
+   "completion_tokens": 793,
+   "total_tokens": 1376
+  }
+ },
+ "5f19dbefaed5d6e1": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810649,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"The agency (NHTSA, DOT) and effective date (July 6, 2026) are supported, as is the description of removing FMVSS No. 205(a) glazing equipment made before September 1, 2006 and glazing materials used in vehicles built before November 1, 2006. However, the claim that the rule \\\"affects vehicle and glass makers\\\" does not appear anywhere in the provided source text (only AGENCY, SUMMARY, and DATES are given), so that portion is unsupported.\",\n  \"pass\": false\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 612,
+   "completion_tokens": 772,
+   "total_tokens": 1384
+  }
+ },
+ "d57a366e0fbde5f8": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810663,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency and effective date check out (CMS/HHS; effective July 31, 2026), and the community engagement requirement, exemptions/exclusions, and the January 1, 2027 state compliance deadline are all supported. However, the summary's examples of qualifying activities ('like work or volunteering') appear nowhere in the source text, which only says it 'specifies the requirements... [and] the types of qualifying activities' without naming them. That specific detail is unsupported and should be removed or generalized (e.g., 'community activities'). The phrasing 'must now take part' is also questionable, since the requirement is not yet in effect at publication and states have until January 1, 2027 to implement.\",\n  \"pass\": false\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 617,
+   "completion_tokens": 820,
+   "total_tokens": 1437
+  }
+ },
+ "e68f9de1289a85c2": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810768,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Highway Traffic Safety Administration (NHTSA), Department of Transportation (DOT)\",\n  \"takes_effect\": \"2026-07-06\",\n  \"text\": \"NHTSA deletes outdated requirements from FMVSS 214 (side impact protection) and matching references in standards for electric (305a) and hydrogen (307) vehicles. Affects vehicle makers subject to these standards.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 542,
+   "completion_tokens": 350,
+   "total_tokens": 892
+  }
+ },
+ "ee074f7a22a35d13": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810676,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, DHS\",\n  \"takes_effect\": \"2026-06-13\",\n  \"text\": \"Coast Guard: on 13 June 2026, 8:30–9:30 pm, boats must stay out of a stretch of the Upper Potomac River near the Washington fireworks display unless permission is granted.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 316,
+   "completion_tokens": 384,
+   "total_tokens": 700
+  }
+ },
+ "dc0891618d6171cc": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810689,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Highway Traffic Safety Administration (NHTSA), Department of Transportation (DOT)\",\n  \"takes_effect\": \"2026-07-06\",\n  \"text\": \"NHTSA is removing obsolete safety standard 205(a), which covered glazing equipment made before September 1, 2006 and materials in vehicles built before November 1, 2006. It takes effect July 6, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 466,
+   "completion_tokens": 778,
+   "total_tokens": 1244
+  }
+ },
+ "4d068b33cd00fbcf": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810699,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Centers for Medicare & Medicaid Services (CMS), Department of Health and Human Services (HHS)\",\n  \"takes_effect\": \"2026-07-31\",\n  \"text\": \"CMS/HHS rules: certain Medicaid applicants and beneficiaries must show community engagement to get or keep coverage, unless exempt or excluded; states must comply by January 1, 2027.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 516,
+   "completion_tokens": 639,
+   "total_tokens": 1155
+  }
+ },
+ "63283603b3148904": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810728,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 588,
+   "completion_tokens": 450,
+   "total_tokens": 1038
+  }
+ },
+ "b2255d816de67703": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810744,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Highway Traffic Safety Administration (NHTSA), Department of Transportation (DOT)\",\n  \"takes_effect\": \"2026-07-06\",\n  \"text\": \"NHTSA, the US road-safety agency, deletes an obsolete standard on car window glazing equipment and materials made before late 2006. No one had commented, so nothing else changes.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 478,
+   "completion_tokens": 887,
+   "total_tokens": 1365
+  }
+ },
+ "4842c240c8ad394b": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810753,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out against the source: the agency is listed as CMS, HHS; the DATES section states the regulations are effective July 31, 2026; the summary's description matches the source's discussion of community engagement as a condition of Medicaid eligibility for certain applicants/beneficiaries with an exception and a specified exclusion; and the source states States must implement the requirement no later than January 1, 2027. The only slight gloss is 'get or keep coverage' for 'condition of their eligibility,' which is a reasonable reading given the source's discussion of noncompliance steps, not a contradiction.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 614,
+   "completion_tokens": 480,
+   "total_tokens": 1094
+  }
+ },
+ "c1376d44030dbbcb": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810762,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, DHS\",\n  \"takes_effect\": \"2026-06-22\",\n  \"text\": \"The Coast Guard is enforcing an existing rule: boats must stay out of protected waters near The Wharf, Washington DC, during fireworks on June 22, 2026, 9–10pm, unless permitted.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 314,
+   "completion_tokens": 541,
+   "total_tokens": 855
+  }
+ },
+ "b7a27baa48ef496e": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810774,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 612,
+   "completion_tokens": 308,
+   "total_tokens": 920
+  }
+ },
+ "fd9a3cfc20a47972": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810782,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Office of Personnel Management; Internal Revenue Service (Treasury); Employee Benefits Security Administration (Labor); Centers for Medicare & Medicaid Services (HHS)\",\n  \"takes_effect\": \"2026-08-03\",\n  \"text\": \"Health plans and insurers must share clearer payment details and standard codes, register in the federal dispute portal, and follow new rules on negotiations, disputes, and fees.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 482,
+   "completion_tokens": 412,
+   "total_tokens": 894
+  }
+ },
+ "d28ec4f7575e6424": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810790,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass. The agency ('Coast Guard, DHS') and the enforcement date/time (June 22, 2026, 9 p.m.–10 p.m.) match the source's AGENCY and DATES sections. The claim that this is enforcement of an existing rule is supported by the reference to the recurring safety zone regulation at 33 CFR 165.506, and the statement that vessels may not enter the safety zone at The Wharf, Washington DC unless authorized matches the SUMMARY. 'Near The Wharf' is a slightly looser paraphrase of the precise regulated location, but it is not contradicted by the source.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 583,
+   "completion_tokens": 391,
+   "total_tokens": 974
+  }
+ },
+ "fd7b3d1ebdb5226c": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810808,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Yes. Agency (NHTSA, DOT), effective date (July 6, 2026), and the substance — removing obsolete requirements from FMVSS 214 and deleting the corresponding cross-references in FMVSS 305a and 307 — all appear verbatim or in substance in the source. The note that vehicle makers subject to these standards are affected is a fair implication of FMVSS applicability and is not contradicted by the source.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 676,
+   "completion_tokens": 971,
+   "total_tokens": 1647
+  }
+ },
+ "08884d3cec0ef77c": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810814,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2026-07-06\",\n  \"text\": \"EPA conditionally approves California's San Joaquin Valley ozone plan, adding backup pollution measures to enforceable federal rules. State must submit further measures within a year.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 458,
+   "completion_tokens": 298,
+   "total_tokens": 756
+  }
+ },
+ "435934fd3a0a0e97": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810820,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency list, the August 3, 2026 effective date, and each element of the summary (clearer disclosure of payment/denial information, CARC/RARC standard codes, Federal IDR portal registration, and new rules on open negotiation, IDR initiation/eligibility, and administrative and certified IDR entity fees) are all directly stated in the source document.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 742,
+   "completion_tokens": 281,
+   "total_tokens": 1023
+  }
+ },
+ "db2dfdbb1e5307ec": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810915,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2026-07-06\",\n  \"text\": \"EPA redraws the Philadelphia-area ozone pollution boundary, splitting it into three zones covering the same land, and declares Cecil County, Maryland and New Castle County, Delaware areas' air clean.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 380,
+   "completion_tokens": 404,
+   "total_tokens": 784
+  }
+ },
+ "8fdb83944d0de159": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810838,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2026-07-06\",\n  \"text\": \"EPA approved Washington DC's updated fees for air-pollution operating permits, keeping the permitting program funded; some rule sections were only reorganized, with no substantive change, affecting DC permit holders.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 269,
+   "completion_tokens": 526,
+   "total_tokens": 795
+  }
+ },
+ "969b2048a6bdab93": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810844,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency (EPA) and effective date (July 6, 2026) match the source, and the summary's claims — conditional approval of the San Joaquin Valley 2008 ozone contingency measure SIP, addition to the federally enforceable SIP, and the commitment to submit additional contingency measures within one year — are all directly supported by the source text.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 713,
+   "completion_tokens": 260,
+   "total_tokens": 973
+  }
+ },
+ "dc485c4b2053b924": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810852,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Aviation Administration (FAA), DOT\",\n  \"takes_effect\": \"2026-07-09\",\n  \"text\": \"FAA requires owners of modified Airbus H160-B helicopters to inspect, replace, lubricate and test the jettisonable window system and replace latch covers. Effective 9 July 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 380,
+   "completion_tokens": 486,
+   "total_tokens": 866
+  }
+ },
+ "e374a48df86cc2cd": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810878,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\"reason\":\"Agency matches the source (Environmental Protection Agency), the effective date matches (July 6, 2026), and each substantive claim — EPA's approval of DC's title V operating permit fee revision to keep the program adequately funded, the reorganization of some sections with no substantive change, and the effect on DC permit holders — is supported by the source text.\",\"pass\":true}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 523,
+   "completion_tokens": 246,
+   "total_tokens": 769
+  }
+ },
+ "a6bf5fc52f33ac12": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810885,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Aviation Administration (FAA), DOT\",\n  \"takes_effect\": \"2026-07-09\",\n  \"text\": \"FAA's new rule requires owners and operators of Airbus Helicopters MBB-BK 117 D-3 helicopters to inspect swashplates once, fix any problems found, and bans installing defective ones, to prevent in-flight vibration.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 289,
+   "completion_tokens": 376,
+   "total_tokens": 665
+  }
+ },
+ "31d6da94e37c9e7d": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810899,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency (Federal Aviation Administration (FAA), DOT) and effective date (July 9, 2026 → 2026-07-09) match the source's AGENCY and DATES lines. The described actions — inspecting/replacing the jettisonable window locking fingers, retaining rings, lubrication and operational tests, and replacing the LH/RH emergency handle latch covers on STC-modified H160-B helicopters — are all stated in the source summary. The only slight paraphrase is 'owners' (the source says the AD applies to the helicopters themselves), which is an accurate characterization of an airworthiness directive's applicability and does not misstate any fact.\",\"pass\": true}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 634,
+   "completion_tokens": 778,
+   "total_tokens": 1412
+  }
+ },
+ "985d53e0649bc43e": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810908,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Aviation Administration (FAA), DOT\",\n  \"takes_effect\": \"2026-07-09\",\n  \"text\": \"FAA rule: owners of Airbus H160-B helicopters must test emergency beacons, check life-raft rope connections, fix or replace faulty parts, and stop using certain beacons. Starts July 9, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 347,
+   "completion_tokens": 537,
+   "total_tokens": 884
+  }
+ },
+ "ab96902f12caaaca": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810921,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Aviation Administration (FAA), DOT\",\n  \"takes_effect\": \"2026-07-09\",\n  \"text\": \"FAA requires owners/operators of Airbus Helicopters MBB-BK 117 D-3 helicopters to inspect swashplates once, fix problems found, and bars installing defective ones.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 310,
+   "completion_tokens": 336,
+   "total_tokens": 646
+  }
+ },
+ "108f358e865e880f": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810930,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Office of Personnel Management (OPM)\",\n  \"takes_effect\": \"2026-07-06\",\n  \"text\": \"OPM moves the Raven Rock Mountain Complex's Pennsylvania section into the Washington-Baltimore-Arlington wage area, putting blue-collar federal workers there in the same pay area; surrounding Adams County is unaffected.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 358,
+   "completion_tokens": 573,
+   "total_tokens": 931
+  }
+ },
+ "b65eacdc961a4849": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810938,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\"reason\": \"Agency (FAA, DOT) and effective date (July 9, 2026) match the source exactly, and each requirement listed — PLB functional test, ELRS rope connection inspection, retest/replacement or correct attachment of the wrist strap, and prohibition on installing the certain part-numbered PLB/rope connection — is stated in the source summary. Only minor paraphrase (e.g., 'owners must', 'stop using' for the installation prohibition), which does not add unsupported facts.\", \"pass\": true}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 607,
+   "completion_tokens": 381,
+   "total_tokens": 988
+  }
+ },
+ "a77a993e313a39f3": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810946,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"The agency (EPA), the effective date (July 6, 2026 = 2026-07-06), the revision of the Philadelphia-Wilmington-Atlantic City nonattainment boundary into three distinct areas covering the identical geographic area, and the clean data determinations for the Cecil County, MD and New Castle County, DE nonattainment areas are all directly stated in or supported by the source text and title. No unsupported claims or fabricated details.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 643,
+   "completion_tokens": 398,
+   "total_tokens": 1041
+  }
+ },
+ "23cf9063736eab7e": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810963,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out against the source: the agency is listed as 'Federal Aviation Administration (FAA), DOT'; the DATES section states the AD is effective July 9, 2026, matching 'takes_effect': '2026-07-09'; and the summary text reflects the source's statement that the AD requires a one-time inspection of the affected swashplates with corrective actions depending on the results, and prohibits installing an affected swashplate (unless specified requirements are met) for MBB-BK 117 D-3 helicopters. Minor paraphrase differences ('owners/operators', 'defective' for 'affected', and dropping the 'unless certain requirements are met' condition) do not contradict the source.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 548,
+   "completion_tokens": 979,
+   "total_tokens": 1527
+  }
+ },
+ "efac8953aa09f658": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810968,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Everything checks out: the agency is the Office of Personnel Management, the effective date of July 6, 2026 matches the source's DATES section, and the summary's claims all appear in the source — the Adams County, PA portion of the Raven Rock Mountain Complex is redefined from the Harrisburg-York-Lebanon wage area to the Washington-Baltimore-Arlington wage area so all of the RRMC is in one area (FWS employees being the blue-collar workers), while Adams County outside the RRMC stays in the Harrisburg-York-Lebanon area.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 615,
+   "completion_tokens": 272,
+   "total_tokens": 887
+  }
+ },
+ "af5418aaa5587a35": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810978,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, Department of Homeland Security\",\n  \"takes_effect\": \"2026-06-06\",\n  \"text\": \"Coast Guard: on June 6–7, 2026, 5 a.m.–8 p.m., only registered boaters may be in Allegheny River waters at Creighton, PA, during a regatta; others need Coast Guard permission.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 281,
+   "completion_tokens": 627,
+   "total_tokens": 908
+  }
+ },
+ "a197d3f7b6a58583": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810989,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Marine Fisheries Service (NMFS), NOAA, Department of Commerce\",\n  \"takes_effect\": \"2026-07-06\",\n  \"text\": \"NOAA Fisheries moves yellowmouth grouper into a new scamp–yellowmouth complex with its own catch limits and rebuilding plan, changing rules for South Atlantic commercial and recreational grouper fishers.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 357,
+   "completion_tokens": 653,
+   "total_tokens": 1010
+  }
+ },
+ "2d9f06ee343d7de2": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797810996,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Marine Fisheries Service (NMFS), NOAA, U.S. Department of Commerce\",\n  \"takes_effect\": \"2026-06-08\",\n  \"text\": \"NMFS adds extra recreational halibut fishing days — June 8, 9, 15, 16, 22, 23 — in the Columbia River subarea (IPHC Area 2A), letting anglers pursue Oregon/Washington 2026 catch limits.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 306,
+   "completion_tokens": 437,
+   "total_tokens": 743
+  }
+ },
+ "4f81ff637a7e1eb8": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811002,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Maritime Administration (MARAD), U.S. Department of Transportation\",\n  \"takes_effect\": \"2026-06-04\",\n  \"text\": \"MARAD's new rule makes it easier for owners of U.S.-flagged fishing vessels 100 feet or longer to prove U.S. citizenship, streamlining renewals and removing personal details like social security numbers.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 396,
+   "completion_tokens": 352,
+   "total_tokens": 748
+  }
+ },
+ "30d9d2c2b85633e9": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811010,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out against the source: the agency ('Coast Guard, Department of Homeland Security'), the effective date of June 6, 2026 (through June 7, 2026), the 5 a.m.–8 p.m. enforcement window, the Allegheny River waters at Creighton, PA, the powerboat regatta, and the requirement to either be a registered event participant or be authorized (by the Captain of the Port Pittsburgh, a Coast Guard official). The summary slightly generalizes the mile marker range and the authorizing official, but nothing stated is contradicted by or unsupported in the source.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 559,
+   "completion_tokens": 403,
+   "total_tokens": 962
+  }
+ },
+ "8fa81cda279dca0f": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811022,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"The agency matches the source (NMFS/NOAA, Commerce — i.e., Department of Commerce) and the effective date July 6, 2026 is stated in DATES. The summary's substance — removing yellowmouth grouper from the other South Atlantic shallow-water grouper complex into a new scamp–yellowmouth grouper complex with its own catch levels and a rebuilding plan affecting South Atlantic snapper-grouper fishers — is directly supported. The only mild inference is 'commercial and recreational,' which the source supports via its references to sector management measures and sector allocations.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 629,
+   "completion_tokens": 622,
+   "total_tokens": 1251
+  }
+ },
+ "44ff0fe2267322e0": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811122,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Marine Fisheries Service (NMFS), National Oceanic and Atmospheric Administration (NOAA), Department of Commerce\",\n  \"takes_effect\": \"2026-06-08\",\n  \"text\": \"NMFS opens six extra fishing days—June 8, 9, 15, 16, 22, 23—for recreational Pacific halibut anglers in the Columbia River area, effective June 8, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 327,
+   "completion_tokens": 668,
+   "total_tokens": 995
+  }
+ },
+ "2443b1a146de5eab": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811042,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Yes — every element checks out. The source identifies the agency as the Maritime Administration (MARAD), U.S. Department of Transportation (DOT), and the DATES section states the final rule is effective June 4, 2026, matching the extracted '2026-06-04'. The text's claims are all drawn from the source summary: the rule concerns evidencing U.S. citizenship for owners of U.S.-flag fishing vessels of 100 feet or greater in registered length, it simplifies and streamlines annual renewal filing, and it eliminates requirements to provide personally identifiable information such as social security numbers. No unsupported or overstated claims appear.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 659,
+   "completion_tokens": 335,
+   "total_tokens": 994
+  }
+ },
+ "1bc301e3a91ecf53": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811049,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Maritime Administration (MARAD), U.S. Department of Transportation\",\n  \"takes_effect\": \"2026-06-04\",\n  \"text\": \"From June 4, 2026, businesses proving U.S. citizenship for MARAD programs submit less information: no executives' birth dates/places, fewer stock-owner details for public companies, no notarization, easier recertification.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 323,
+   "completion_tokens": 379,
+   "total_tokens": 702
+  }
+ },
+ "519de5548ad4ec03": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811057,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, DHS\",\n  \"takes_effect\": \"2026-06-13\",\n  \"text\": \"During Blackbeard Festival events, the Coast Guard enforces a temporary regulated area on the Hampton River; vessels there must obey Patrol Commander orders at listed times June 13–14, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 322,
+   "completion_tokens": 497,
+   "total_tokens": 819
+  }
+ },
+ "9c802eb1292fb34f": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811090,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Aviation Administration (FAA), DOT\",\n  \"takes_effect\": \"2026-09-03\",\n  \"text\": \"FAA adjusts controlled airspace around Lebanon Springfield Airport/George Hoerter Field (Springfield, KY), updating its name and coordinates to match new instrument flight procedures, affecting pilots there from September 3, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 271,
+   "completion_tokens": 776,
+   "total_tokens": 1047
+  }
+ },
+ "4636f0ab2a269e66": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811098,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out against the source: the agency is listed as 'Maritime Administration (MARAD), U.S. Department of Transportation (DOT)'; the DATES section states the final rule is effective June 4, 2026; and each claimed change is supported — elimination of dates/places of birth for corporate executives, directors, and stock owners; reduced information for registered stock owners of publicly traded entities; elimination of the notarization requirement; and a streamlined recertification process. Nothing in the summary overstates or adds to the source.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 596,
+   "completion_tokens": 444,
+   "total_tokens": 1040
+  }
+ },
+ "9bfcea2c29357c6d": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811106,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass — agency ('Coast Guard, DHS') matches the source verbatim, and the 2026-06-13 date is the first enforcement date given (2 p.m.–2:30 p.m. June 13, through June 14). The summary text is also fully supported: the special local regulation for the Blackbeard Festival on the Hampton River, the regulated area, and the requirement to comply with the Patrol Commander's directions during the listed enforcement periods all appear in the source. Nothing in the summary goes beyond the source (it omits Official Patrols, an omission rather than an unsupported claim).\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 578,
+   "completion_tokens": 479,
+   "total_tokens": 1057
+  }
+ },
+ "453f57d7816b072c": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811112,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2026-07-08\",\n  \"text\": \"EPA sets nitrogen oxide limits for U.S. Steel's Keetac Minnesota taconite plant, enforceable in 2029 and 2031, and lets Keetac seek a limit adjustment within 52 months.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 444,
+   "completion_tokens": 300,
+   "total_tokens": 744
+  }
+ },
+ "eac986242cec26fa": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811138,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency (FAA, DOT), the effective date (0901 UTC, September 3, 2026), and the substance — amendment of Class E (controlled) airspace at Springfield, KY arising from amended instrument procedures at Lebanon Springfield Airport/George Hoerter Field, plus updated name and geographic coordinates — are all in the source. Only minor imprecision: the source attributes the name/coordinate update to alignment with the FAA's aeronautical database rather than to the new instrument procedures, but no substantive claim is contradicted.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 528,
+   "completion_tokens": 856,
+   "total_tokens": 1384
+  }
+ },
+ "6eeb0f94b6bf6c5f": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811147,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Assistant to the Secretary of Defense for Public Affairs (ATSD(PA)), Department of Defense\",\n  \"takes_effect\": \"2026-07-09\",\n  \"text\": \"Starting July 9, 2026, the Pentagon won't help film, TV, documentary or video-game projects that censored content for China; producers seeking help must now certify compliance.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 347,
+   "completion_tokens": 532,
+   "total_tokens": 879
+  }
+ },
+ "ad2eedde28848aeb": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811158,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out: the agency is EPA (matches source), the effective date is July 8, 2026 (source DATES section), and the substantive claims are supported — NOX BART limits for U.S. Steel's Keetac taconite facility in Minnesota, enforceable three years after promulgation (2029) for the natural-gas-only limit and five years after (2031) for the cofiring limit, plus the 52-month window for Keetac to seek an adjustment to the cofiring limit. Nothing in the summary goes beyond or contradicts the source.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 708,
+   "completion_tokens": 537,
+   "total_tokens": 1245
+  }
+ },
+ "40d87c864c9591a6": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811163,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Every element checks out against the source: the agency (NMFS/NOAA/Commerce), the six added recreational Pacific halibut fishing dates (June 8, 9, 15, 16, 22, 23) in the Columbia River subarea, and the effective date of June 8, 2026 are all stated in the document.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 599,
+   "completion_tokens": 284,
+   "total_tokens": 883
+  }
+ },
+ "71e59fb4d7eda3ed": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811169,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Credit Union Administration (NCUA)\",\n  \"takes_effect\": \"2026-07-09\",\n  \"text\": \"Federal credit unions may now reimburse volunteer board members for dependent care costs while serving. This helps people with caring responsibilities volunteer; boards gain flexibility to set family-friendly policies.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 268,
+   "completion_tokens": 279,
+   "total_tokens": 547
+  }
+ },
+ "1f23c11371035557": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811180,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass: the agency (ATSD(PA), Department of Defense) and the July 9, 2026 effective date match the source exactly, and the substance — DoD will withhold assistance to motion pictures, episodic TV, documentaries, and computer-based games that censored content at the demand of the PRC/CCP, with a certification process for producers requesting assistance — is stated in the source summary. The phrasing is simplified (it drops 'in a material manner' and the PRC/CCP demand framing) but nothing asserted is unsupported or contradicted by the source.\",\"pass\":true}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 608,
+   "completion_tokens": 580,
+   "total_tokens": 1188
+  }
+ },
+ "bc3fc5f25b74eb6c": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811185,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Department of State\",\n  \"takes_effect\": \"2026-07-01\",\n  \"text\": \"From July 1 to December 31, 2026, some visitor visa applicants can pay an optional $750 fee for a faster B1/B2 interview within ten business days at limited posts.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 286,
+   "completion_tokens": 329,
+   "total_tokens": 615
+  }
+ },
+ "985378ad5d6f29f4": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811193,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Drug Enforcement Administration, Department of Justice\",\n  \"takes_effect\": \"2026-07-09\",\n  \"text\": \"DEA makes permanent updated rules for opioid addiction treatment: who may prescribe, patient conditions, and pharmacies shipping medication to practitioners' registered locations.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 416,
+   "completion_tokens": 420,
+   "total_tokens": 836
+  }
+ },
+ "d2f6ddca9c32f16f": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811204,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass: the agency (National Credit Union Administration (NCUA)) matches the source, and the effective date 2026-07-09 matches the DATES section (\\\"effective on July 9, 2026\\\"). The substantive claims are also supported: the amendment treats dependent care costs incurred by volunteer officials while attending board meetings/performing official duties as reimbursable, removes a barrier to volunteer service for members with dependent care responsibilities, and gives FCU boards flexibility to adopt family-friendly policies. (Minor caveat: \\\"while serving\\\" is a slight generalization of \\\"while attending board meetings and performing official credit union duties,\\\" but it does not misstate the source.)\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 508,
+   "completion_tokens": 595,
+   "total_tokens": 1103
+  }
+ },
+ "112c129b2695efb8": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811207,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Credit Union Administration (NCUA)\",\n  \"takes_effect\": \"2026-06-30\",\n  \"text\": \"New NCUA rules clarify that federal credit unions may charge and collect non-interest fees, including card interchange fees, even when a third party sets or helps set those fees.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 261,
+   "completion_tokens": 131,
+   "total_tokens": 392
+  }
+ },
+ "3c11f3c46c91c611": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811213,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Every element checks out against the source: the agency is the Department of State, the DATES section states the rule is effective July 1, 2026 through December 31, 2026, and the SUMMARY confirms a $750 optional premium fee for an expedited B1/B2 interview appointment available at selected/limited posts within ten business days. No unsupported claims or overstatements.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 545,
+   "completion_tokens": 250,
+   "total_tokens": 795
+  }
+ },
+ "d36f78401d9406b2": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811226,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Partly unsupported. The agency (Drug Enforcement Administration, Department of Justice) and the effective date (July 9, 2026) match the source, and the qualifying-prescriber and pharmacy-delivery-to-a-practitioner's-registered-location points are supported. However, the summary's reference to \\\"patient conditions\\\" is not: the source describes expanded conditions that a practitioner must meet (and expanded options for a physician to qualify), not conditions of patients. Also, \\\"makes permanent\\\" overstates slightly, since the rule adopts only those interim-rule provisions that are still applicable, with minor changes.\",\n  \"pass\": false\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 662,
+   "completion_tokens": 699,
+   "total_tokens": 1361
+  }
+ },
+ "d05873af736f5b8d": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811235,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Fish and Wildlife Service, Interior\",\n  \"takes_effect\": \"2026-07-10\",\n  \"text\": \"Fish and Wildlife Service is removing the northeastern bulrush from the endangered plants list on July 10, 2026; threats have declined, so federal protections no longer apply to it.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 268,
+   "completion_tokens": 558,
+   "total_tokens": 826
+  }
+ },
+ "fce73b1abd73b139": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811244,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency matches the source (National Credit Union Administration/NCUA), the effective date matches (interim final rule effective June 30, 2026), and the substance — FCUs may charge/collect non-interest charges and fees, including card interchange fees, even when set by or in consultation with third parties ('helps set') — is stated in the source. Minor wording note: the source describes one interim final rule (open for comment), while the summary says 'rules' plural, but this does not misstate any fact.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 507,
+   "completion_tokens": 411,
+   "total_tokens": 918
+  }
+ },
+ "4bc9636f749c73fb": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811249,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Bureau of Safety and Environmental Enforcement, U.S. Department of the Interior\",\n  \"takes_effect\": \"2026-08-10\",\n  \"text\": \"Oil, gas, and sulfur companies on the Outer Continental Shelf must follow updated industry standards for measuring production volumes and safety, starting August 10, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 337,
+   "completion_tokens": 326,
+   "total_tokens": 663
+  }
+ },
+ "21c2e1f8ac513be7": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811258,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Drug Enforcement Administration, Department of Justice\",\n  \"takes_effect\": \"2026-07-09\",\n  \"text\": \"DEA makes final the still-applicable parts of its 2020 interim rule: expanded requirements and qualifying options for doctors prescribing opioid-use-disorder medication, plus pharmacy delivery to practitioners' registered locations.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 553,
+   "completion_tokens": 517,
+   "total_tokens": 1070
+  }
+ },
+ "e10af28856e2282d": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811263,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out: the source names the agency as Fish and Wildlife Service, Interior, states the rule is effective July 10, 2026, and says the northeastern bulrush is being removed from the Federal List of Endangered and Threatened Plants because threats have been eliminated or reduced so that the Act's prohibitions and conservation measures will no longer apply.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 529,
+   "completion_tokens": 220,
+   "total_tokens": 749
+  }
+ },
+ "eb39198b56563d47": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811270,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard (Department of Homeland Security)\",\n  \"takes_effect\": \"2026-07-04\",\n  \"text\": \"On July 4, 2026, 9:30–11 p.m., Coast Guard rules bar boats and people from entering Toledo's July 4th fireworks water zone without permission. Rain date: July 5.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 305,
+   "completion_tokens": 370,
+   "total_tokens": 675
+  }
+ },
+ "8dcdf8a2a115e825": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811278,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Both fields check out against the source: the agency line states 'Bureau of Safety and Environmental Enforcement, Interior' (the summary text also identifies it as part of the Department of the Interior), and the DATES section states the final rule is effective August 10, 2026. The summary sentence accurately reflects the rule's incorporation by reference of production measurement and safety standards applicable to oil, gas, and sulfur operations on the Outer Continental Shelf, with no unsupported claims.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 603,
+   "completion_tokens": 362,
+   "total_tokens": 965
+  }
+ },
+ "893ca3ef6b3aeb8d": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811296,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass. The agency (\\\"Drug Enforcement Administration, Department of Justice\\\") and effective date (\\\"effective July 9, 2026\\\" → 2026-07-09) match the source exactly, and the summarized content — adopting as final the still-applicable provisions of the November 2020 interim final rule, the SUPPORT Act's expanded practitioner conditions/qualifying physician options for opioid use disorder medication-assisted treatment, and pharmacy delivery of controlled substances to a practitioner's registered location — is drawn from the source's own SUMMARY. The only things not mentioned (the \\\"minor changes\\\" and the implementation of Restoring Hope for Mental Health and Well-Being Act of 2022 provisions) are omissions rather than unsupported claims.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 676,
+   "completion_tokens": 988,
+   "total_tokens": 1664
+  }
+ },
+ "94d9f231062c01c6": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811306,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard\",\n  \"takes_effect\": \"2026-06-11\",\n  \"text\": \"During bridge demolition, June 11, 2026–March 31, 2027, boaters near Newington's General Sullivan Bridge face slow-no-wake limits, 160-foot beam limits, and occasional full closures.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 326,
+   "completion_tokens": 543,
+   "total_tokens": 869
+  }
+ },
+ "684eabd92d84a1fb": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811312,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Yes. Agency matches the source ('Coast Guard, DHS'), and the July 4, 2026 date matches both the SUMMARY and DATES sections (enforcement 9:30–11 p.m. on July 4, 2026). The claim that no person or vessel may enter the safety zone without permission of the COTP Detroit is stated in the source, and the July 5 inclement weather date is also given in the DATES section. Nothing in the summary goes beyond the source.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 570,
+   "completion_tokens": 289,
+   "total_tokens": 859
+  }
+ },
+ "55498273e39c9317": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811319,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, DHS\",\n  \"takes_effect\": \"2026-06-13\",\n  \"text\": \"On June 13, 2026, 6am–4pm, the Coast Guard will enforce an existing Key West swimming-event water rule. Boaters in that area must follow Patrol Commander instructions.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 298,
+   "completion_tokens": 376,
+   "total_tokens": 674
+  }
+ },
+ "5d68c7ac84e48210": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811325,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Aviation Administration (FAA), DOT\",\n  \"takes_effect\": \"2026-06-11\",\n  \"text\": \"FAA updates, adds, or removes standard instrument approach procedures and takeoff minimums at certain airports, changing landing rules for pilots flying there. Effective June 11, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 312,
+   "completion_tokens": 332,
+   "total_tokens": 644
+  }
+ },
+ "c76143f57a4d0896": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811336,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out against the source: the agency is the Coast Guard (Dept. of Homeland Security); the rule is effective June 11, 2026 through March 31, 2027, matching the stated takes-effect date; and the substance (temporary RNA on the Piscataqua River near the General Sullivan Bridge in Newington, NH due to bridge demolition, a Slow-No Wake restriction, a beam limitation of less than 160 feet, and full closure/enforcement only during hazardous multi-crane demolition lifts, i.e., occasional full closures) is all supported. Only nitpick: the summary's '160-foot beam limits' is a slightly loose phrasing of 'beam of less than 160 feet.'\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 587,
+   "completion_tokens": 606,
+   "total_tokens": 1193
+  }
+ },
+ "f693535ef70d608c": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811341,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Aviation Administration (FAA), DOT\",\n  \"takes_effect\": \"2026-06-11\",\n  \"text\": \"The FAA updates, suspends, or cancels landing and departure procedures at some US airports, affecting pilots flying there under instrument flight rules. Safety-driven, effective June 11, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 309,
+   "completion_tokens": 289,
+   "total_tokens": 598
+  }
+ },
+ "4881b343af994c3e": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811349,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\"reason\":\"All elements check out against the source. The agency is stated in the source as 'Coast Guard, DHS'; the enforcement date and time ('6:00 a.m. to 4:00 p.m. on June 13, 2026') match; the summary's characterization of an 'existing' Key West swimming-event rule matches the source's reference to the regulation in 33 CFR 100.701 for the recurring marine event (College of the Florida Keys Swim Around Key West); and the requirement to comply with the Patrol Commander matches the source (the summary simply omits the alternative of an Official Patrol displaying a Coast Guard ensign, which is an omission rather than an unsupported claim).\",\"pass\":true}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 551,
+   "completion_tokens": 396,
+   "total_tokens": 947
+  }
+ },
+ "130f827525aa22ce": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811358,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass. Agency ('Federal Aviation Administration (FAA), DOT') and effective date (June 11, 2026) match the source exactly, and the substance—establishing/amending/removing Standard Instrument Approach Procedures and associated takeoff minimums at certain airports—is drawn from the source's SUMMARY. 'Changing landing rules for pilots' is a plain-language rendering of SIAPs, which govern instrument approaches/landing operations under IFR at the affected airports, so it is consistent with the source; the only minor omission (obstacle departure procedures) is not an unsupported claim.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 575,
+   "completion_tokens": 476,
+   "total_tokens": 1051
+  }
+ },
+ "27ba3148b5f8621b": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811364,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2026-07-13\",\n  \"text\": \"EPA reverses an erroneous extension, denying California's request and finding San Joaquin Valley missed 2006 fine-particle pollution deadlines; California must cut PM2.5 emissions 5% yearly.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 434,
+   "completion_tokens": 342,
+   "total_tokens": 776
+  }
+ },
+ "26cca6c7575bec4f": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811372,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass. The agency (FAA, DOT) and the June 11, 2026 effective date are stated verbatim in the source. The summary's 'updates, suspends, or cancels landing and departure procedures' matches the source's 'amends, suspends, or removes Standard Instrument Approach Procedures (SIAPs) and associated Takeoff Minimums and Obstacle Departure Procedures'; 'some US airports' is a reasonable reading of 'certain airports' plus the National Airspace System/navigable airspace context; the IFR reference and the 'safety-driven' characterization are both supported by the source's stated purpose. Nothing material is added or contradicted.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 574,
+   "completion_tokens": 409,
+   "total_tokens": 983
+  }
+ },
+ "6ec298ff1d4125e4": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811378,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2026-07-13\",\n  \"text\": \"EPA approves New York's plan showing ten downstate-area counties will keep fine particle pollution (PM2.5) within federal limits for another ten years, letting residents keep cleaner air.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 348,
+   "completion_tokens": 338,
+   "total_tokens": 686
+  }
+ },
+ "351d7709c523d64e": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811568,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, DHS\",\n  \"takes_effect\": \"2026-07-04\",\n  \"text\": \"Coast Guard will enforce temporary safety zones around Lake Erie during July 2026 fireworks and festivals; boat operators there must follow Coast Guard directions.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 421,
+   "completion_tokens": 338,
+   "total_tokens": 759
+  }
+ },
+ "118c4cefd98f5ead": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811398,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\"reason\": \"All elements are supported: the source identifies the agency as the Environmental Protection Agency (EPA), states 'This rule is effective July 13, 2026' (matching 2026-07-13), and the summary accurately reflects the correction of the erroneous July 22, 2020 section 188(e) extension, the denial of California's request, the finding that the San Joaquin Valley failed to attain the 2006 24-hour PM2.5 standard by the December 31, 2019 attainment date, and the required five percent annual reduction in direct PM2.5 (or precursor) emissions.\", \"pass\": true}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 709,
+   "completion_tokens": 399,
+   "total_tokens": 1108
+  }
+ },
+ "15e9d78606f68c75": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811501,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Department of Veterans Affairs\",\n  \"takes_effect\": \"2026-07-13\",\n  \"text\": \"VA deletes the rules for its Rural Veterans Coordination Pilot grants because that program's legal authority expired. This affects rural veterans and organizations that might have applied for such grants.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 229,
+   "completion_tokens": 618,
+   "total_tokens": 847
+  }
+ },
+ "1b3fa878fb3742e2": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811420,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass. The agency (EPA) and effective date (July 13, 2026) match the source's AGENCY and DATES fields, and the text accurately reflects the source: EPA is approving a New York SIP limited maintenance plan for the 2006 PM2.5 NAAQS covering ten counties of the NY-NJ-CT (New York metropolitan/downstate) maintenance area for the second ten-year maintenance period. The only unsupported element is mild editorial framing ('letting residents keep cleaner air'), which is consistent with the purpose of a maintenance plan but not stated verbatim in the source.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 607,
+   "completion_tokens": 929,
+   "total_tokens": 1536
+  }
+ },
+ "720339c3be50b828": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811447,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"United States Army Corps of Engineers, Department of Defense\",\n  \"takes_effect\": null,\n  \"text\": \"Army Corps of Engineers is creating three danger zones near Naval Support Activity Annapolis, closing parts of Carr Creek and Whitehall Bay to boaters during firing range training.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 301,
+   "completion_tokens": 459,
+   "total_tokens": 760
+  }
+ },
+ "e8044e815b1253f1": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811474,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Office of the Secretary of Transportation, U.S. Department of Transportation\",\n  \"takes_effect\": \"2026-06-11\",\n  \"text\": \"From June 11, 2026, DOT's civil-rights rules no longer recognise \\\"disparate impact\\\" claims, so federally funded transport programs need only avoid intentional discrimination.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 294,
+   "completion_tokens": 494,
+   "total_tokens": 788
+  }
+ },
+ "aab23fc6ea624b97": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811482,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Office of Labor-Management Standards, U.S. Department of Labor\",\n  \"takes_effect\": \"2026-07-01\",\n  \"text\": \"Labor unions' annual financial report forms get a restored instruction page and formatting fixes; use OLMS website versions. Applies to unions starting fiscal years on or after July 1, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 301,
+   "completion_tokens": 488,
+   "total_tokens": 789
+  }
+ },
+ "2286ada7b8e5da17": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811492,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"No — the takes_effect field is null, but the source explicitly states the rule is 'Effective 30 days after date of publication in the Federal Register' (published 2026-06-11), so the effective date should be populated rather than omitted. The agency ('United States Army Corps of Engineers, Department of Defense') matches the source, and the summary's description of three danger zones in Carr Creek and Whitehall Bay near Naval Support Activity Annapolis for firing range training is supported, though 'closing parts ... to boaters' slightly overstates 'danger zones' that may present a danger to vessels.\",\n  \"pass\": false\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 551,
+   "completion_tokens": 361,
+   "total_tokens": 912
+  }
+ },
+ "571cff3ac82e0090": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811518,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"The source names the agency as the Office of the Secretary of Transportation, U.S. DOT, states the rule is effective June 11, 2026, and says DOT is amending its Title VI regulations to eliminate disparate-impact liability (aligning with Title VI's original public meaning, i.e., intentional-discrimination liability). The agency, date, and the disparate-impact point in the summary are all supported; the 'only intentional discrimination' clause is a fair inference from eliminating disparate-impact liability rather than a new fact.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 558,
+   "completion_tokens": 835,
+   "total_tokens": 1393
+  }
+ },
+ "e64e8d1cecd0ac77": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811544,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"United States Army Corps of Engineers, Department of Defense\",\n  \"takes_effect\": \"2026-07-11\",\n  \"text\": \"Army Corps of Engineers creates three danger zones in Carr Creek and Whitehall Bay near Naval Support Activity Annapolis, because Naval Academy firing range activity may endanger boats there.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 443,
+   "completion_tokens": 417,
+   "total_tokens": 860
+  }
+ },
+ "10743f6c2957c7f7": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811550,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\"reason\": \"\", \"pass\": true}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 472,
+   "completion_tokens": 249,
+   "total_tokens": 721
+  }
+ },
+ "808363c7a3fef1d9": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811557,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out. The agency matches the source ('Office of Labor-Management Standards, Department of Labor'), the effective date matches ('effective on July 1, 2026'), the text accurately reflects the source (a missing page restored in the Form LM-2 Long Form Instructions, formatting errors corrected in the LM-2 Long Form and LM-2 forms, and the recommendation to use the OLMS website versions), and the applicability statement matches ('labor organizations whose fiscal years begin on or after July 1, 2026').\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 556,
+   "completion_tokens": 413,
+   "total_tokens": 969
+  }
+ },
+ "33a70a363c90517e": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811563,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Economic Development Administration (EDA), Department of Commerce\",\n  \"takes_effect\": \"2028-09-30\",\n  \"text\": \"Nothing changes for firms: EDA deletes unused rules on trade adjustment assistance grants, since the program expired and is inactive. This tidies the rulebook, avoiding confusion, effective September 30, 2028.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 228,
+   "completion_tokens": 329,
+   "total_tokens": 557
+  }
+ },
+ "6190f0a2efec4da3": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811580,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency matches the source exactly ('United States Army Corps of Engineers, Department of Defense'), and the text accurately restates the summary: three danger zones in Carr Creek and Whitehall Bay near Naval Support Activity Annapolis due to possible danger to vessels from Naval Academy firing range operations. The effective date is not stated literally but is derived correctly: the source says 'Effective 30 days after date of publication,' and publication was 2026-06-11, so 2026-07-11 is the correct 30-day-later date. All claims are supported.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 561,
+   "completion_tokens": 645,
+   "total_tokens": 1206
+  }
+ },
+ "e9235f3f3b8227a8": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811586,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2026-07-13\",\n  \"text\": \"EPA withdraws findings that six local air agencies failed to submit startup, shutdown, and malfunction emissions plan revisions, cancelling deadlines for sanctions or federal plans against them.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 342,
+   "completion_tokens": 275,
+   "total_tokens": 617
+  }
+ },
+ "0e461894f0204ab4": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811591,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\"reason\": \"\", \"pass\": true}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 487,
+   "completion_tokens": 268,
+   "total_tokens": 755
+  }
+ },
+ "f901edc601d7cb0c": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811603,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Yes — the agency matches the source ('Coast Guard, DHS'), and the enforcement of the Lake Erie-area safety zones (Lorain, Conneaut 'Red, White, and Boom Over Lake Erie,' Fairport Harbor, Sheffield Lake) begins July 4, 2026, with vessel operators required to comply with directions from the Captain of the Port Eastern Great Lakes, so the 2026-07-04 start date and the 'July 2026 fireworks and festivals' description are both grounded in the source.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 672,
+   "completion_tokens": 636,
+   "total_tokens": 1308
+  }
+ },
+ "a3891c6f1cbc3c57": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811610,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2026-06-15\",\n  \"text\": \"EPA now allows small amounts of the pesticide pydiflumetofen on sugarcane and cane crops. This mainly affects growers, Syngenta, and consumers of these products. Effective June 15, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 273,
+   "completion_tokens": 375,
+   "total_tokens": 648
+  }
+ },
+ "d32a5b3d93de991a": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811622,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency matches (EPA), effective date matches DATES (July 13, 2026 = 2026-07-13), and the text's claims — withdrawal of the failure-to-submit findings as to six air pollution control agencies regarding SIP revisions for excess emissions during startup, shutdown, and malfunction, and the resulting inapplicability of CAA deadlines for sanctions and a FIP — are all stated in the source. The only minor nuance is that the source describes the action as a *partial* withdrawal (of two final actions covering 13 states/local agencies), which the summary's unqualified 'withdraws' slightly compresses, but the withdrawal of the failure-to-submit findings for the six agencies is directly supported.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 592,
+   "completion_tokens": 590,
+   "total_tokens": 1182
+  }
+ },
+ "04219a5208241d2d": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811625,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency\",\n  \"takes_effect\": \"2026-06-15\",\n  \"text\": \"EPA no longer requires limits on sodium nitrate residues when it's an inert ingredient in post-harvest fumigant canisters used inside sealed warehouses. Also fixes a typo in a chemical identification number.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 398,
+   "completion_tokens": 138,
+   "total_tokens": 536
+  }
+ },
+ "1c2e329354741887": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811635,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Department of Veterans Affairs\",\n  \"takes_effect\": \"2026-06-15\",\n  \"text\": \"VA updates its 1989 environmental review rules for its own staff: faster, more consistent NEPA processes, clearer planning, and refreshed exemption lists affecting construction, care and benefit decisions for veterans.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 326,
+   "completion_tokens": 473,
+   "total_tokens": 799
+  }
+ },
+ "800b1459bebc64a2": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811643,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out: the source names the Environmental Protection Agency (EPA) as the agency, states the regulation is effective June 15, 2026 (matching takes_effect 2026-06-15), establishes tolerances for pydiflumetofen residues in or on sugarcane and cane (i.e., allowing small amounts), and identifies Syngenta Crop Protection, LLC as the petitioner; growers and consumers are a reasonable inference from a pesticide residue tolerance. No unsupported agency, date, or substantive claims.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 531,
+   "completion_tokens": 409,
+   "total_tokens": 940
+  }
+ },
+ "2bfc9cd37ab226a1": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811650,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Marine Fisheries Service (NOAA), Department of Commerce\",\n  \"takes_effect\": \"2026-06-15\",\n  \"text\": \"NOAA's fisheries agency sets skate catch limits for Northeast US waters in 2026 and projects them for 2027-2028, while raising trip possession limits for skate wing and bait fishermen.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 283,
+   "completion_tokens": 389,
+   "total_tokens": 672
+  }
+ },
+ "1fa4a63f40e42361": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811661,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2026-06-15\",\n  \"text\": \"EPA no longer sets residue limits for sodium nitrate used as an inert fumigant ingredient by farmers treating post-harvest crops in sealed warehouses; also corrects a typo.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 419,
+   "completion_tokens": 655,
+   "total_tokens": 1074
+  }
+ },
+ "7bbcffa7e2d3dcce": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811676,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency (Department of Veterans Affairs) and effective date (June 15, 2026) match the source, and the efficiency/consistency, planning-stage focus, and categorical exclusion updates are supported. However, the summary adds specifics not in the source: it says the changes affect 'construction' (the source only says the categorical exclusion list is updated 'to reflect current VA activities') and frames the rule as being 'for its own staff,' which the source does not state (it describes agency procedures for implementing NEPA). These unsupported additions should be removed or reworded to match the source.\",\n  \"pass\": false\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 582,
+   "completion_tokens": 835,
+   "total_tokens": 1417
+  }
+ },
+ "94b4f88a74b01cf1": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811683,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Aviation Administration (FAA), DOT\",\n  \"takes_effect\": \"2026-07-09\",\n  \"text\": \"FAA corrects a typo in its May 2026 rule altering air routes near Pullman, Michigan. Nothing else changes for pilots; the route changes take effect July 9, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 391,
+   "completion_tokens": 354,
+   "total_tokens": 745
+  }
+ },
+ "5aadef91fe87b8ed": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811691,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass. The agency (National Marine Fisheries Service, part of NOAA/Commerce), the effective date (June 15, 2026 per DATES), and each claim in the summary text — setting 2026 skate catch limits for the Northeast, projecting 2027–2028 specifications, and increasing trip possession limits for the skate wing and bait fisheries — are all directly stated in the source's AGENCY, SUMMARY, and DATES fields.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 567,
+   "completion_tokens": 420,
+   "total_tokens": 987
+  }
+ },
+ "2425db0a5068141f": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811702,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency (EPA), effective date (June 15, 2026), the exemption from residue-tolerance limits for sodium nitrate used as an inert ingredient in a post-harvest sealed-warehouse fumigation, and the typographical (CAS Reg. No.) correction are all stated in the source. The only addition is the word 'farmers,' a harmless inference from 'raw agricultural commodities post-harvest,' not a factual claim from elsewhere.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 653,
+   "completion_tokens": 626,
+   "total_tokens": 1279
+  }
+ },
+ "c4a90c6f4c6d282b": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811713,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Department of Veterans Affairs\",\n  \"takes_effect\": \"2026-06-15\",\n  \"text\": \"VA rewrites its National Environmental Policy Act procedures for the first time since 1989: faster, more consistent reviews, sharper focus on planning, updated categorical exclusions. Effective June 15, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 463,
+   "completion_tokens": 595,
+   "total_tokens": 1058
+  }
+ },
+ "d20e80392b915101": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811729,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Everything checks out: the source lists the agency as 'Federal Aviation Administration (FAA), DOT,' states this action corrects a final rule published May 8, 2026 involving air routes (J-70, J-94, VOR airways, revoked J-547/J-548) in the vicinity of Pullman, MI, and states the effective date of that rule 'remains 0901 UTC, July 9, 2026,' matching takes_effect 2026-07-09. The claim that nothing else changes is supported, since the correction is limited to an error in the preamble discussion of VOR airway V-170. (Minor note: 'typo' is a looser rendering of 'an error in the preamble discussion,' but it does not misstate the substance or the date.)\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 662,
+   "completion_tokens": 839,
+   "total_tokens": 1501
+  }
+ },
+ "564e5aafdf8971a6": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811734,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Nuclear Regulatory Commission\",\n  \"takes_effect\": \"2026-08-17\",\n  \"text\": \"NRC raises licensing, inspection, project and annual fees on nuclear applicants and licensees to recover about 100% of its budget, but caps some service fees for cost predictability.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 284,
+   "completion_tokens": 317,
+   "total_tokens": 601
+  }
+ },
+ "a728192054a84288": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811740,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Centers for Medicare & Medicaid Services (CMS), Department of Health and Human Services\",\n  \"takes_effect\": \"2027-06-16\",\n  \"text\": \"CMS tightens oversight of Medicare accrediting organizations, curbing conflicts of interest, updating validation standards, revising psychiatric hospital surveys, and limiting terminated providers' reentry.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 301,
+   "completion_tokens": 316,
+   "total_tokens": 617
+  }
+ },
+ "49a76807793489a6": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811753,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Everything checks out: the agency matches the source (Department of Veterans Affairs), the effective date June 15, 2026 matches the DATES section, and the substantive claims all trace to the source text — NEPA procedures last updated in 1989 ('Since VA last updated its NEPA regulations in 1989'), improved efficiency/quality (faster), improved consistency, clearer focus on the planning stages, and an updated categorical exclusion list. The only loose word is 'rewrites,' where the source says 'amend,' but the source describes comprehensive revisions, so this is a fair characterization; the summary also does not misstate the rule as final (it is an interim final rule).\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 589,
+   "completion_tokens": 689,
+   "total_tokens": 1278
+  }
+ },
+ "a579042d909838f6": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811864,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Fish and Wildlife Service, Interior\",\n  \"takes_effect\": \"2026-06-16\",\n  \"text\": \"Federal regulators will not protect the Sangre de Cristo peaclam or black-backed tanager as endangered or threatened. No rules change for anyone else; the public may still send new evidence.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 274,
+   "completion_tokens": 1013,
+   "total_tokens": 1287
+  }
+ },
+ "5b585b33ec682808": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811783,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Supported. The agency (Nuclear Regulatory Commission), the effective date (August 17, 2026 = 2026-08-17), and each substantive claim are in the source: amending licensing, inspection, special project, and annual fees charged to NRC applicants and licensees to recover approximately 100 percent of its annual budget under NEIMA, plus fixed caps on service fees under EO 14300 to provide cost predictability. 'Raises' is a mild inference (the source says 'amending'), but it is consistent with the stated purpose of increasing fee recovery toward ~100% of the budget.\",\"pass\":true}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 533,
+   "completion_tokens": 841,
+   "total_tokens": 1374
+  }
+ },
+ "61d32f520c33f786": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811789,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out against the source: the agency is 'Centers for Medicare & Medicaid Services (CMS), Department of Health and Human Services,' the DATES section states the regulations 'are effective on June 16, 2027' (matching 2027-06-16, distinct from the 2026-06-16 publication date), and each summarized element — strengthened oversight of Medicare AOs, addressing conflicts of interest, updated validation/performance standards, revised psychiatric hospital survey process, and the limitation on terminated deemed providers/suppliers reentering the program — appears in the source summary.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 565,
+   "completion_tokens": 344,
+   "total_tokens": 909
+  }
+ },
+ "a75c191f41588e26": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811798,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Marine Fisheries Service (NMFS), NOAA, Commerce\",\n  \"takes_effect\": \"2026-07-20\",\n  \"text\": \"Federal managers extend a temporary rule letting Pacific Coast commercial groundfish boats catch more shortspine thornyhead, canary rockfish and petrale sole in 2026, easing limits that cost them money.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 296,
+   "completion_tokens": 525,
+   "total_tokens": 821
+  }
+ },
+ "5ea5cbd91f5d44c7": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811829,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, Department of Homeland Security\",\n  \"takes_effect\": \"2026-06-17\",\n  \"text\": \"Boaters can't anchor or stay in a Coast Guard security zone in Biscayne Bay during World Cup events (June 17–July 5, 2026; enforced from June 13) without Miami port approval.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 325,
+   "completion_tokens": 799,
+   "total_tokens": 1124
+  }
+ },
+ "8c4f9e14f13794c6": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811836,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, Department of Homeland Security\",\n  \"takes_effect\": \"2026-07-04\",\n  \"text\": \"For about 20 hours around July 4, 2026, boaters near Manhattan, Queens and Brooklyn fireworks face restricted waters, spectator and exclusion zones, and moving safety zones around barges.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 357,
+   "completion_tokens": 380,
+   "total_tokens": 737
+  }
+ },
+ "20b94a988912464a": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811844,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass. The agency (NMFS/NOAA/Commerce), the effective date (July 20, 2026 = 2026-07-20), and each claim in the summary map to the source: it is a temporary/emergency rule extending increased 2026 harvest specifications and sector allocations for shortspine thornyhead, canary rockfish, and petrale sole in the Pacific Coast groundfish fishery, taken to alleviate economic loss from restrictive catch limits. The only slightly loose word is 'commercial,' which is not stated verbatim but is consistent with the harvest-specification/sector-allocation context.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 566,
+   "completion_tokens": 418,
+   "total_tokens": 984
+  }
+ },
+ "7d2d313f10f2bb3a": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811849,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Marine Fisheries Service (NMFS), NOAA, U.S. Department of Commerce\",\n  \"takes_effect\": \"2027-01-01\",\n  \"text\": \"Federal fish managers lower Gulf \\\"other shallow-water grouper\\\" catch limits and set a recreational fishing closure, cutting harvest of scamp and yellowmouth grouper.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 274,
+   "completion_tokens": 263,
+   "total_tokens": 537
+  }
+ },
+ "6fca2185856de81b": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811874,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Yes. The agency ('Coast Guard, Department of Homeland Security') matches the source verbatim, and the effective date 2026-06-17 matches 'effective without actual notice from June 17, 2026, through July 5, 2026.' The text's claims are all traceable: the rule prohibits anchoring or remaining within the Biscayne Bay security zone during enforcement periods unless authorized by the COTP, Sector Miami (or designee); the June 17–July 5, 2026 window and the June 13 enforcement-notice date both appear in the DATES section; and the events are the 2026 Miami FIFA World Cup and Fan Fest.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 597,
+   "completion_tokens": 582,
+   "total_tokens": 1179
+  }
+ },
+ "cbcc07ebfa7dc823": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811884,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out. The agency matches the source ('Coast Guard, Department of Homeland Security'), and 2026-07-04 is the rule's effective start date (4 p.m. July 4, 2026, through 11:30 p.m. July 5, 2026 — roughly 20 hours, matching 'about 20 hours around July 4'). The described content is supported: the SLR covers East River/Upper New York Bay in Manhattan, Queens, and Brooklyn for a July 4 fireworks display and controls vessel movement, creates spectator zones, an exclusion zone near launch sites, and moving protection zones around transiting fireworks barges.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 625,
+   "completion_tokens": 591,
+   "total_tokens": 1216
+  }
+ },
+ "5740441ba7f9d94d": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811893,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out: the agency matches the source (NMFS, NOAA, Commerce), the effective date 2027-01-01 matches 'effective January 1, 2027,' and the summary's claims — modifying/lowering Gulf Other Shallow-Water Grouper catch limits, setting a recreational fixed-closed season, and the purpose of reducing scamp and yellowmouth grouper harvest — are all stated in the source text. The only mild inference is the direction 'lower,' but it is directly implied by the rule's stated purpose of reducing harvest.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 536,
+   "completion_tokens": 591,
+   "total_tokens": 1127
+  }
+ },
+ "a19757289eea3fcc": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811911,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Not everything is supported. (1) The DATES line in the source says only that 'the findings in this document were made on June 16, 2026' (and the document was published that day); it states no effective date, since a not-warranted finding is not a rule with an effective date. Presenting 2026-06-16 as a 'takes_effect' date is not supported. (2) The statement 'No rules change for anyone else' does not appear anywhere in the source. Supported parts: the agency (Fish and Wildlife Service, Interior), the two species not warranted for listing, and the invitation for the public to submit new information at any time.\",\n  \"pass\": false\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 532,
+   "completion_tokens": 1020,
+   "total_tokens": 1552
+  }
+ },
+ "921c16cc09031273": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811917,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, DHS\",\n  \"takes_effect\": null,\n  \"text\": \"Nothing changes. The Coast Guard merely lists temporary boating safety, security zones and regulations that expired before publication, mostly July–September 2025, affecting boaters in those areas.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 247,
+   "completion_tokens": 319,
+   "total_tokens": 566
+  }
+ },
+ "d5e5e4f5a54cfc24": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811922,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, DHS\",\n  \"takes_effect\": null,\n  \"text\": \"Nothing changes. The Coast Guard lists temporary safety, security and water regulations, mostly for boaters, that took effect and expired between October and December 2025 before publication.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 247,
+   "completion_tokens": 310,
+   "total_tokens": 557
+  }
+ },
+ "424894d7a0becb18": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811928,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2026-06-18\",\n  \"text\": \"Pesticide makers may use resin acids, esters with glycerol as an inert surfactant on crops before and after harvest without EPA setting a residue limit.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 328,
+   "completion_tokens": 335,
+   "total_tokens": 663
+  }
+ },
+ "f45eb2ff0d070075": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812022,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Fish and Wildlife Service, Interior\",\n  \"takes_effect\": null,\n  \"text\": \"Fish and Wildlife Service decided the Sangre de Cristo peaclam and black-backed tanager need no federal protection. No rules change for anyone; the public may submit new information anytime.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 436,
+   "completion_tokens": 357,
+   "total_tokens": 793
+  }
+ },
+ "741151bf11a01757": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811950,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Supported. The agency ('Coast Guard, DHS') matches the source verbatim; the source gives no effective date (the rules already became effective and expired), so takes_effect = null is correct rather than an unsupported date; and the text's claims — that this is merely a listing of temporary safety zones, security zones, and special local regulations that expired before Federal Register publication, primarily July–September 2025, with no change in obligations — are all drawn from the SUMMARY and DATES sections.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 493,
+   "completion_tokens": 557,
+   "total_tokens": 1050
+  }
+ },
+ "829c80a317fefe83": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811963,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass. The agency ('Coast Guard, DHS') matches the source's AGENCY line exactly, and the summary text — temporary safety zones, security zones, and special local regulations (boating-related) that became effective primarily between October 2025 and December 2025 and expired before Federal Register publication, with 'nothing changes' reflecting the retrospective notification nature of the document — is all directly supported by the SUMMARY and DATES sections. takes_effect is correctly left null: the source's DATES field describes the effectiveness/expiry windows of the listed temporary rules, not an effective date for this document, so no date is asserted that would need support.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 492,
+   "completion_tokens": 675,
+   "total_tokens": 1167
+  }
+ },
+ "0085d37389cb7439": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811972,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency (EPA) matches the source's AGENCY line, and the effective date of June 18, 2026 is stated in the DATES section. The text accurately paraphrases the SUMMARY: an exemption from the requirement of a tolerance for residues of resin acids, esters with glycerol used as an inert ingredient (surfactant) on crops (growing crops and raw agricultural commodities) pre- and post-harvest, which eliminates the need to establish a maximum permissible residue level. The 'pesticide makers' framing is consistent with the title ('...in Pesticide Formulations') and FFDCA pesticide use context. Only trivial omissions (e.g., not naming raw agricultural commodities separately or the CAS number) are present.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 583,
+   "completion_tokens": 505,
+   "total_tokens": 1088
+  }
+ },
+ "4c198c1379629682": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797811998,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Aviation Administration (FAA), DOT\",\n  \"takes_effect\": \"2026-06-18\",\n  \"text\": \"FAA sets extra cybersecurity standards for Falcon 900EX planes using Honeywell's network system, which lets internal sources access onboard electronic components. Applies from June 18, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 325,
+   "completion_tokens": 486,
+   "total_tokens": 811
+  }
+ },
+ "81be702cde1badda": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812005,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Aviation Administration (FAA), DOT\",\n  \"takes_effect\": \"2026-06-18\",\n  \"text\": \"FAA imposes new cybersecurity safety rules on aircraft: Honeywell-modified Dassault Falcon 900EX jets must protect their previously isolated onboard networks and systems from outside digital access.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 340,
+   "completion_tokens": 420,
+   "total_tokens": 760
+  }
+ },
+ "f04da12a1b9a4c8a": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812012,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"National Marine Fisheries Service (NMFS), NOAA, Department of Commerce\",\n  \"takes_effect\": \"2026-06-17\",\n  \"text\": \"NOAA Fisheries sets 2026 salmon catch limits and closures in Cook Inlet's federal fishing zone, binding salmon fishermen there, from June 17, 2026 until 2027 rules take effect.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 310,
+   "completion_tokens": 381,
+   "total_tokens": 691
+  }
+ },
+ "deb023abf87e3aa1": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812017,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Office of Special Education and Rehabilitative Services (OSERS), Department of Education\",\n  \"takes_effect\": \"2026-07-20\",\n  \"text\": \"Education Department waives five-year project limits and new-funding restrictions, letting 43 American Indian vocational rehabilitation projects and one training center continue funding until September 2027.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 285,
+   "completion_tokens": 337,
+   "total_tokens": 622
+  }
+ },
+ "de944af6f0173ff6": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812031,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out: the source lists the agency as 'Federal Aviation Administration (FAA), DOT,' and the DATES section states the action is effective June 18, 2026. The content claim matches the source summary (special conditions adding safety/cybersecurity standards for the Dassault Falcon 900EX as modified by Honeywell, whose digital wireless/hardwired network system allows access to internal electronic components from sources internal to the airplane). Minor nuance only: the source states the action is effective 'on Honeywell International Inc.' on that date, so the summary's generic 'applies from June 18, 2026' is a slight broadening, but not unsupported.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 595,
+   "completion_tokens": 462,
+   "total_tokens": 1057
+  }
+ },
+ "4b483a9213788965": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812041,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out against the source: the agency is listed as 'Federal Aviation Administration (FAA), DOT'; the DATES section states the action is effective June 18, 2026, matching the summary's takes_effect of 2026-06-18; and the text accurately reflects the special conditions issued for the Honeywell-modified Dassault Falcon 900EX, whose new digital systems architecture opens previously isolated networks/systems and databases to external connectivity and thus requires additional electronic system security standards. No unsupported claims or overstatements were found.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 604,
+   "completion_tokens": 559,
+   "total_tokens": 1163
+  }
+ },
+ "d9d32e827c426190": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812048,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass. Every element checks out: the agency matches the source (National Marine Fisheries Service/NMFS, NOAA, Commerce — 'NOAA Fisheries' being the standard popular name), the effective date of June 17, 2026 is stated in the DATES section (0700 A.l.t.), and the scope described (2026 salmon harvest limits and closures in the Cook Inlet EEZ, running until the final 2027 harvest specifications take effect) is stated in the SUMMARY and DATES. 'Cook Inlet's federal fishing zone' is a fair rendering of the Cook Inlet exclusive economic zone area, and the summary correctly uses the effective date rather than the June 18 publication date.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 588,
+   "completion_tokens": 395,
+   "total_tokens": 983
+  }
+ },
+ "7de5537e7b3b0aa1": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812070,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 553,
+   "completion_tokens": 231,
+   "total_tokens": 784
+  }
+ },
+ "19441008cd8f2fe6": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812078,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Coast Guard, DHS\",\n  \"takes_effect\": \"2026-06-27\",\n  \"text\": \"Coast Guard will close waters around New York's Hamlin (June 27, 2026) and North Tonawanda (July 4, 2026) fireworks displays; boaters and spectators need official permission to enter.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 344,
+   "completion_tokens": 423,
+   "total_tokens": 767
+  }
+ },
+ "abce1fe58ca777f0": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812083,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2024-11-29\",\n  \"text\": \"EPA is deleting the 2024 air-emission limits it set for rubber tire manufacturing plants, because Congress disapproved that rule; those facilities again face only the previous, weaker standards.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 322,
+   "completion_tokens": 286,
+   "total_tokens": 608
+  }
+ },
+ "934d4c0a15a261ff": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812092,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2026-08-21\",\n  \"text\": \"EPA updates EPCRA chemical inventory reporting terms to match 2024 OSHA hazard communication changes. Facilities must use the new hazard categories starting with 2027 reports, due March 2028.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 381,
+   "completion_tokens": 516,
+   "total_tokens": 897
+  }
+ },
+ "2884fd141bf4aaa0": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812098,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Motor Carrier Safety Administration (FMCSA), U.S. Department of Transportation\",\n  \"takes_effect\": \"2026-07-22\",\n  \"text\": \"Truck drivers and motor carriers no longer must keep an electronic logging device's manual in the truck; they just need to understand the device. Effective July 22, 2026.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 299,
+   "completion_tokens": 348,
+   "total_tokens": 647
+  }
+ },
+ "b965f4ae29f8045a": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812113,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out. The agency line 'Coast Guard, DHS' matches the source verbatim. The two dates given (June 27, 2026 for the Hamlin, NY display and July 4, 2026 for the North Tonawanda, NY fireworks) are exactly the enforcement dates listed for Items (F)(9) and (G)(24), and the 'takes_effect' field of 2026-06-27 corresponds to the earliest such date in the source. The substance of the summary — enforcing safety zones over the fireworks displays and barring entry to any person or vessel without the permission of the Captain of the Port Eastern Great Lakes or their designated representative — is directly stated in the source, with no added or inferred claims.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 615,
+   "completion_tokens": 883,
+   "total_tokens": 1498
+  }
+ },
+ "3ac0190def00a2d4": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812121,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"The agency (EPA) and effective date (November 29, 2024) match the source, but the summary's claim that tire facilities \\\"again face only the previous, weaker standards\\\" is not supported: the source states the 2024 rule set *first-time* air emissions standards for the rubber processing subcategory, so there were no prior standards to revert to, and \\\"weaker\\\" is an unsupported characterization.\",\n  \"pass\": false\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 584,
+   "completion_tokens": 459,
+   "total_tokens": 1043
+  }
+ },
+ "3035644cecf4ed6c": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812131,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency (EPA), the effective date of August 21, 2026, the EPCRA/OSHA Hazard Communication Standard conformity purpose, and the 2027 annual reports due March 1, 2028 reflecting the new hazard categories are all stated in the source. The summary omits the January 1, 2028 compliance date and the 2012 amendments, and renders EPA's 'expects' as 'must,' but states no unsupported or contradicted fact.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 654,
+   "completion_tokens": 556,
+   "total_tokens": 1210
+  }
+ },
+ "f46105c8329baf22": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812135,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Everything checks out: the source names FMCSA, Department of Transportation as the agency and states 'Effective July 22, 2026,' matching the extracted date; and the source's summary describes rescinding the requirement that a copy of the ELD operator's manual be kept in the CMV while drivers must understand the device's operation, which the summary text accurately conveys without adding unsupported claims.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 566,
+   "completion_tokens": 221,
+   "total_tokens": 787
+  }
+ },
+ "727c751271e03b06": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812141,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Federal Motor Carrier Safety Administration (FMCSA), Department of Transportation (DOT)\",\n  \"takes_effect\": \"2026-07-22\",\n  \"text\": \"Starting July 22, 2026, trucking companies and intermodal equipment providers must return completed roadside inspection forms only to states that ask for them, ending pointless paperwork.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 281,
+   "completion_tokens": 343,
+   "total_tokens": 624
+  }
+ },
+ "89c6aeb48a86ffc9": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812149,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2024-11-29\",\n  \"text\": \"EPA is removing its 2024 rule that set the first-ever air emissions standards for rubber tire manufacturing's rubber processing plants, after Congress disapproved it.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 427,
+   "completion_tokens": 480,
+   "total_tokens": 907
+  }
+ },
+ "7a06c281d2633a95": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812157,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Office of Surface Mining Reclamation and Enforcement, Interior\",\n  \"takes_effect\": \"2026-07-22\",\n  \"text\": \"Federal regulators now fully approve West Virginia's revised coal-mining rules—electronic permit filing, subsidence surveys, show-cause orders, and fees—affecting the state's mining permit holders.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 335,
+   "completion_tokens": 514,
+   "total_tokens": 849
+  }
+ },
+ "2ede55249bb75704": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812163,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Environmental Protection Agency (EPA)\",\n  \"takes_effect\": \"2026-07-23\",\n  \"text\": \"EPA lets Clean Harbors' Utah hazardous waste landfill temporarily store treated wastes in \\\"put piles\\\" awaiting testing, exempting up to 250 units from federal land-disposal rules.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 349,
+   "completion_tokens": 347,
+   "total_tokens": 696
+  }
+ },
+ "05f50b67615551bc": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812171,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass. The agency (FMCSA, DOT) matches the source's AGENCY line, and the effective date of July 22, 2026 matches the DATES line ('Effective July 22, 2026'), which the summary states as 'Starting July 22, 2026.' The substantive claim — that motor carriers ('trucking companies') and intermodal equipment providers will return completed roadside inspection forms only to States that request them — is directly stated in the source ('Through this change, completed forms will only be returned to those States that request them'), and the characterization of ending 'pointless paperwork' reflects the source's rationale that submitting forms to States that do not require them 'creates an unnecessary burden.' No unsupported facts, dates, or entities appear.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 531,
+   "completion_tokens": 478,
+   "total_tokens": 1009
+  }
+ },
+ "cbe89b8fac495811": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812183,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass — every element checks out against the source: the agency is the Environmental Protection Agency (AGENCY line), the effective date matches the DATES line ('effective November 29, 2024' → 2024-11-29), and the text accurately paraphrases the summary: EPA is amending the CFR to remove provisions of the 2024 final rule that promulgated first-time air emissions standards for the rubber processing subcategory of rubber tire manufacturing, following a Congressional Review Act joint resolution of disapproval signed by the President. No unsupported claims or embellishments.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 578,
+   "completion_tokens": 686,
+   "total_tokens": 1264
+  }
+ },
+ "c54ade1e70323412": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812189,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out: the agency matches the source ('Office of Surface Mining Reclamation and Enforcement, Interior'), the effective date 2026-07-22 matches 'This rule is effective July 22, 2026,' and the described content (final approval of West Virginia's revisions on electronic permit filing, pre-subsidence surveys, show cause orders, and permitting fees affecting permit holders) is stated in the source, including that the previously tentative fee approval is now final. Omitting the 'other miscellaneous topics' is an omission, not an unsupported claim.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 583,
+   "completion_tokens": 377,
+   "total_tokens": 960
+  }
+ },
+ "4f3a75f5be46a406": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812198,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out: the agency (EPA) matches the source, the effective date 2026-07-23 matches 'effective July 23, 2026', and the text accurately reflects the source's approval of no-migration variances for up to 250 combined temporary disposal units ('put piles') at Clean Harbors' Utah Subtitle C landfill, allowing temporary storage of treated hazardous wastes awaiting LDR compliance verification, exempted from RCRA Land Disposal Restrictions ('federal land-disposal rules').\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 609,
+   "completion_tokens": 464,
+   "total_tokens": 1073
+  }
+ },
+ "1a2d81faa8f3cb9a": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812204,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Maritime Administration (MARAD), U.S. Department of Transportation\",\n  \"takes_effect\": \"2026-07-23\",\n  \"text\": \"MARAD amends its Tanker Security Program rules, affecting US-owned product tanker owners and operators taking part in the federally designated defense-support fleet.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 273,
+   "completion_tokens": 403,
+   "total_tokens": 676
+  }
+ },
+ "17181a642ab20ecd": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812209,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Fish and Wildlife Service, Interior\",\n  \"takes_effect\": \"2026-06-23\",\n  \"text\": \"The US Fish and Wildlife Service updates rules letting Alaska residents keep hunting migratory birds for subsistence, setting when and where each subsistence region may harvest.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 227,
+   "completion_tokens": 300,
+   "total_tokens": 527
+  }
+ },
+ "3ba6542f5416b0f5": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812217,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"U.S. Fish and Wildlife Service\",\n  \"takes_effect\": \"2026-07-23\",\n  \"text\": \"The Fish and Wildlife Service redefines \\\"shellfish,\\\" dropping the \\\"having a shell\\\" phrase and naming specific animals, so squid, octopus, and cuttlefish now count for everyone regulated.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 250,
+   "completion_tokens": 520,
+   "total_tokens": 770
+  }
+ },
+ "20a07e6deecb1c5e": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812228,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Office of Personnel Management\",\n  \"takes_effect\": \"2026-08-24\",\n  \"text\": \"OPM updates the reduction factors that set early survivor pension payments for spouses of separated federal employees who die before becoming retirement-eligible. Effective August 24, 2026, unless withdrawn.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 279,
+   "completion_tokens": 701,
+   "total_tokens": 980
+  }
+ },
+ "c1a36118b096e672": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812235,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out: the agency matches the source ('Maritime Administration (MARAD), U.S. Department of Transportation (DOT)'), the effective date matches ('This final rule is effective July 23, 2026' → 2026-07-23), and the summary text is consistent with the source, which describes changes to the TSP interim final rule governing a fleet of privately owned, U.S. product tank vessels established by statute/regulation to meet national defense and security requirements.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 508,
+   "completion_tokens": 406,
+   "total_tokens": 914
+  }
+ },
+ "10b79dd79e2f9438": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812243,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"All elements check out: the agency matches the source ('Fish and Wildlife Service, Interior'), the effective date matches the DATES line ('This rule takes effect on June 23, 2026'), and the summary's description reflects the source summary (revising Alaska migratory bird subsistence harvest regulations that allow continued customary and traditional subsistence use and establish when and where harvesting may occur in each subsistence region). The word 'residents' is a minor paraphrase for subsistence users in Alaska but introduces no unsupported claim.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 467,
+   "completion_tokens": 423,
+   "total_tokens": 890
+  }
+ },
+ "3c042caae6a5a0e0": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812251,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass — agency matches the source (U.S. Fish and Wildlife Service, Interior), the effective date matches 'effective July 23, 2026,' and the description of removing 'having a shell' and adding specific taxa (squid, cuttlefish, octopus) to the regulatory definition of shellfish is directly stated; the closing clause 'for everyone regulated' is a mild generalization of 'included within the regulatory definition' but is not contradicted by the source.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 500,
+   "completion_tokens": 442,
+   "total_tokens": 942
+  }
+ },
+ "3364d831c5b84d9c": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812259,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Agency (Office of Personnel Management) and effective date (August 24, 2026) match the source exactly, and the 'unless withdrawn' caveat reflects the source's note that OPM will publish a withdrawal if significant adverse comments are received. The description of the change (revised reduction/present-value factors for survivor annuities with early commencing dates for spouses of separated employees who die before retirement eligibility) is supported. The only thing not carried over is that the FERS factor for spouses of employees who die in service is unchanged, but that is an omission, not an unsupported claim.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 532,
+   "completion_tokens": 501,
+   "total_tokens": 1033
+  }
+ },
+ "52492b1b80ab06f8": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812268,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Drug Enforcement Administration, Department of Justice\",\n  \"takes_effect\": \"2026-06-24\",\n  \"text\": \"DEA corrects an error in its temporary scheduling of bromazolam by adding the correct chemical name; the ban otherwise stands for manufacturers, distributors, researchers, and others handling it.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 291,
+   "completion_tokens": 572,
+   "total_tokens": 863
+  }
+ },
+ "01bf428a9d953d96": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812274,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Drug Enforcement Administration, Department of Justice\",\n  \"takes_effect\": \"2026-06-24\",\n  \"text\": \"DEA temporarily classifies O-desmethyltramadol (O-DSMT) as a strictest-category controlled drug, making manufacturing, selling, researching or possessing it illegal for anyone handling it.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 304,
+   "completion_tokens": 294,
+   "total_tokens": 598
+  }
+ },
+ "83ab491b487ee7a5": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812288,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass — the agency (Drug Enforcement Administration, Department of Justice) and the effective date (June 24, 2026) both match the source, and the substance of the summary (correcting an invalid chemical name in the March 16, 2026 temporary scheduling order for bromazolam, with the scheduling itself unaffected and applicable from March 16, 2026) is drawn from the source. The phrase 'manufacturers, distributors, researchers, and others handling it' is a mild generalization of Schedule I controls rather than an explicit statement in the source, but it does not contradict it.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 542,
+   "completion_tokens": 746,
+   "total_tokens": 1288
+  }
+ },
+ "a467e8c4c903aa19": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812298,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"No. The agency is correct, but the substance is overstated: the source is only a *notice of intent* to publish a temporary scheduling order — the order has not been issued (\\\"When it is issued, the temporary scheduling order will impose...\\\"), so saying DEA \\\"temporarily classifies\\\" O-DSMT and that it is already illegal to manufacture, sell, research, or possess it is not supported. Also, the date 2026-06-24 is given only in the DATES field (identical to the publication date); the source does not state that the scheduling takes effect on that date, and the summary's omission that the controls apply to those who \\\"propose to handle\\\" the substance and its isomers/salts is a further gap.\",\n  \"pass\": false\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 560,
+   "completion_tokens": 589,
+   "total_tokens": 1149
+  }
+ },
+ "48b9a386f954f03b": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812364,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"agency\": \"Drug Enforcement Administration (Department of Justice)\",\n  \"takes_effect\": null,\n  \"text\": \"DEA announced intent to temporarily schedule O-desmethyltramadol, its isomers, salts and esters, as a Schedule I drug; if issued, controls would cover anyone handling or proposing to handle it.\"\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 477,
+   "completion_tokens": 930,
+   "total_tokens": 1407
+  }
+ },
+ "562a4e8f9719093f": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812378,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Everything asserted is supported: the source lists the agency as the Drug Enforcement Administration, Department of Justice, and the text accurately paraphrases the notice of intent to temporarily place O-desmethyltramadol (with isomers, esters, salts) in Schedule I, with controls applying to persons who handle or propose to handle it. The summary makes no claim about an effective date (takes_effect: null), which is consistent with the source, since the only date given ('DATES: June 24, 2026') is not stated as an effective date of the temporary order. The only minor gap is the omission of 'ethers' from the list of covered forms, which is an incompleteness rather than an unsupported claim.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 553,
+   "completion_tokens": 728,
+   "total_tokens": 1281
+  }
+ },
+ "29477a127be315e9": {
+  "id": "recorded",
+  "object": "chat.completion",
+  "created": 1797812407,
+  "model": "qwen4-35b",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"reason\": \"Pass — the agency (Fish and Wildlife Service, Interior), the not-warranted findings for the Sangre de Cristo peaclam and black-backed tanager, and the invitation for the public to submit new information at any time all appear in the source. The source's DATES section only gives the date the findings were made (June 16, 2026) and states no effective date, so leaving takes_effect null is accurate rather than unsupported.\",\n  \"pass\": true\n}"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 521,
+   "completion_tokens": 1058,
+   "total_tokens": 1579
+  }
+ }
+}

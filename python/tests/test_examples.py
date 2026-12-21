@@ -1,11 +1,14 @@
 """The Python examples run end to end, as a reader would run them."""
 
+import collections
 import os
 import sqlite3
 import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
+
+import history
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 
@@ -20,6 +23,17 @@ def run_example(name: str, *args: str, env: dict[str, str] | None = None) -> str
     )
     assert result.returncode == 0, result.stderr
     return result.stdout
+
+
+def summaries(folder: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Runs the summaries demo with its store and its files in ``folder``."""
+    return subprocess.run(
+        [sys.executable, str(EXAMPLES / "summaries.py"), "--folder", folder, *args],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={**os.environ, "VETFLOW_STORE": str(folder / "runs.db")},
+    )
 
 
 def test_etl_example_runs(tmp_path: Path) -> None:
@@ -45,3 +59,51 @@ def test_weather_example_takes_its_second_run_from_the_cache(tmp_path: Path) -> 
     assert "downloading" not in second
     report = (tmp_path / "weather-2026-12-14.md").read_text()
     assert "| 2026-12-14 |" in report
+
+
+def test_summaries_example_resumes_after_a_crash_without_repeating_calls(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "runs.db"
+    calls = tmp_path / "calls.log"
+
+    crashed = summaries(tmp_path, "--crash")
+    assert crashed.returncode == 1 and "the process dies here" in crashed.stdout
+    (run,) = history.vetflow_json(store, "runs")
+    before = history.vetflow_json(store, "show", run["id"])["tasks"]
+    # At most four tasks run at once, so these are the only ones to do again.
+    interrupted = {
+        t["task"] for t in before if t["state"] not in ("pending", "done", "verified")
+    }
+    verified = [t for t in before if t["state"] == "verified"]
+    paid = calls.read_text().splitlines()
+    assert 0 < len(interrupted) <= 4
+    assert len(verified) > 20
+
+    resumed = summaries(tmp_path, run["id"])
+    assert resumed.returncode == 0, resumed.stderr
+    asked = calls.read_text().splitlines()
+    # A question says what it is about, so the same one twice is a repeated call.
+    repeated = [q for q, times in collections.Counter(asked).items() if times > 1]
+    assert len(repeated) <= 2 * len(interrupted)
+    assert len(set(asked)) > len(paid)
+
+    show = history.vetflow_json(store, "show", run["id"])
+    after = {t["task"]: t for t in show["tasks"]}
+    assert all(after[t["task"]] == t for t in verified)
+    written = {name for name, t in after.items() if name.startswith("summary-")}
+    assert len(written) == 100
+    assert {after[name]["state"] for name in written} == {"verified"}
+    # Only a rejection or the crash makes a summary be written again.
+    rewritten = {name for name in written if after[name]["attempt"] > 1}
+    rejected = {v["task"] for v in show["verdicts"] if not v["passed"]}
+    assert rejected
+    assert rewritten - interrupted == rejected - interrupted
+    assert sum(v["usage"]["cost"] for v in show["verdicts"] if v["usage"]) > 0
+
+    # Another run finds every summary in the cache.
+    again = summaries(tmp_path)
+    assert again.returncode == 0, again.stderr
+    assert calls.read_text().splitlines() == asked
+    lines = (tmp_path / "summaries.md").read_text(encoding="utf-8").splitlines()
+    assert sum(line.startswith("- [") for line in lines) == 100
