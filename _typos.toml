@@ -1,2 +1,6 @@
+[files]
+# Published documents and the answers of a model, saved as they came.
+extend-exclude = ["examples/summaries/*.json"]
+
 [default.extend-words]
 ratatui = "ratatui"
