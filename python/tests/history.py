@@ -38,6 +38,4 @@ def failure_reason(store: Path, run_id: str, name: str) -> str:
 
 def verdicts(store: Path, run_id: str) -> list[dict[str, Any]]:
     """Every verdict of the run, in the order they were given."""
-    tasks = vetflow_json(store, "show", run_id)["tasks"]
-    found = [v for t in tasks for v in task(store, run_id, t["task"])["verdicts"]]
-    return sorted(found, key=lambda v: v["seq"])
+    return vetflow_json(store, "show", run_id)["verdicts"]

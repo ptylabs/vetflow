@@ -537,10 +537,11 @@ fn show(store: &Store, run: &str, json: bool) -> Result {
     let now = now_ms();
     let run_row = view::run(&history, now);
     let tasks = view::tasks(&history, now);
+    let verdicts = store.verdicts(&run_id)?;
     if json {
         let out = serde_json::json!({
             "id": run_id, "project": info.project, "flow": info.flow, "params": params,
-            "content": content, "run": run_row, "tasks": tasks,
+            "content": content, "run": run_row, "tasks": tasks, "verdicts": verdicts,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
@@ -561,28 +562,57 @@ fn show(store: &Store, run: &str, json: bool) -> Result {
         .filter(|t| matches!(t.state.as_str(), "failed" | "cancelled"))
         .filter_map(|t| Some(format!("{} {}: {}", t.task, t.state, t.reason.as_deref()?)))
         .collect();
+    let rejections: Vec<String> = verdicts
+        .iter()
+        .filter(|v| !v.passed)
+        .map(|v| {
+            format!(
+                "{} attempt {} rejected by {}: {}",
+                v.task,
+                v.attempt,
+                v.verifier,
+                output::or_dash(v.feedback.clone()),
+            )
+        })
+        .collect();
+    let usage = view::usage(&verdicts);
+    let mut headers = vec!["TASK", "STATE", "PREV", "ATTEMPT", "STARTED", "DURATION"];
+    if !usage.is_empty() {
+        headers.extend(["TOKENS", "COST"]);
+    }
     let rows: Vec<Vec<String>> = tasks
         .into_iter()
         .map(|t| {
-            vec![
+            let used = usage.get(t.task.as_str());
+            let mut row = vec![
                 t.task,
                 t.state,
                 output::or_dash(t.previous),
                 t.attempt.to_string(),
                 output::or_dash(t.started_at.map(output::time)),
                 output::or_dash(t.attempt_ms.map(output::duration)),
-            ]
+            ];
+            if !usage.is_empty() {
+                row.push(output::or_dash(used.map(|u| u.tokens.to_string())));
+                row.push(output::or_dash(used.and_then(|u| u.cost).map(output::cost)));
+            }
+            row
         })
         .collect();
-    print!(
-        "{}",
-        output::table(
-            &["TASK", "STATE", "PREV", "ATTEMPT", "STARTED", "DURATION"],
-            &rows
-        )
-    );
-    if !reasons.is_empty() {
-        println!("\n{}", reasons.join("\n"));
+    print!("{}", output::table(&headers, &rows));
+    if !usage.is_empty() {
+        let tokens: u64 = usage.values().map(|u| u.tokens).sum();
+        let costs: Vec<f64> = usage.values().filter_map(|u| u.cost).collect();
+        print!("\nthe verifiers used {tokens} tokens");
+        if !costs.is_empty() {
+            print!(" and cost {}", output::cost(costs.iter().sum()));
+        }
+        println!();
+    }
+    for lines in [rejections, reasons] {
+        if !lines.is_empty() {
+            println!("\n{}", lines.join("\n"));
+        }
     }
     Ok(())
 }

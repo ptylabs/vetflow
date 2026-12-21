@@ -50,6 +50,11 @@ pub fn duration(ms: i64) -> String {
     }
 }
 
+/// A cost in the currency of the prices, `0.0042`.
+pub fn cost(cost: f64) -> String {
+    format!("{cost:.4}")
+}
+
 pub fn or_dash(value: Option<String>) -> String {
     value.unwrap_or_else(|| "-".into())
 }
