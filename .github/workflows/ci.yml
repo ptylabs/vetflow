@@ -37,6 +37,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
+      # For the test that reads secrets from a real keyring.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus gnome-keyring
       - run: python3 scripts/check.py rust
 
   deny:

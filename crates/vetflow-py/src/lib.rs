@@ -56,6 +56,7 @@ struct TaskSpec {
 struct SecretSpec {
     kind: String,
     location: String,
+    account: Option<String>,
     version: Option<String>,
 }
 
@@ -330,6 +331,7 @@ fn secret_ref(spec: SecretSpec) -> PyResult<SecretRef> {
     let reference = match spec.kind.as_str() {
         "env" => SecretRef::env(spec.location),
         "file" => SecretRef::file(spec.location),
+        "keyring" => SecretRef::keyring(spec.location, spec.account.unwrap_or_default()),
         other => {
             return Err(PyValueError::new_err(format!(
                 "unknown secret kind {other}"
@@ -474,9 +476,11 @@ fn cli(py: Python<'_>, args: Vec<String>) -> u8 {
 /// Reads a secret, for code that runs outside a task body, such as a judge
 /// that needs the key of its model provider.
 #[pyfunction]
-fn read_secret(source: SecretSpec) -> PyResult<PySecret> {
-    let secret = secret_ref(source)?
-        .resolve()
+fn read_secret(py: Python<'_>, source: SecretSpec) -> PyResult<PySecret> {
+    let source = secret_ref(source)?;
+    // A locked keyring may wait for its password, and Python has to go on.
+    let secret = py
+        .detach(|| source.resolve())
         .map_err(PyRuntimeError::new_err)?;
     Ok(PySecret {
         value: SecretString::from(secret.expose()),

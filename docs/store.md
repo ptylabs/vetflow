@@ -120,14 +120,14 @@ The first run in a store makes a master key, which is kept outside the
 store, and every run gets its own data key, sealed with it and kept with the
 run. The run's content is encrypted with that data key.
 
-The master key goes in the operating system's keyring, the Keychain on
-macOS, the Credential Manager on Windows and the Secret Service on Linux.
-Where there is no keyring, as in Docker images, CI runners and most servers,
-or where the keyring refuses it, the key goes in a file next to the store,
-named like it with `.key` at the end and readable only by its owner, and
-vetflow logs a warning that says so. A file next to the store always wins
-over the keyring, so a store copied together with its key keeps working.
-Setting `VETFLOW_KEYRING=off` skips the keyring altogether. A Rust program
+The master key goes in the operating system's keyring, the Keychain on macOS,
+the Credential Manager on Windows and the Secret Service on Linux. Where there
+is no keyring, as in Docker images, CI runners and most servers, or where the
+keyring refuses it, the key goes in a file next to the store, named like it
+with `.key` at the end and readable only by its owner, and vetflow logs a
+warning that says so. A file next to the store always wins over the keyring,
+so a store copied together with its key keeps working. Setting
+`VETFLOW_KEYRING=off` keeps the master key out of the keyring. A Rust program
 can also leave the keyring out of the build by turning off the default
 `keyring` feature of the `vetflow` crate, which saves the crates the Linux
 keyring needs.

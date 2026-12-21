@@ -15,7 +15,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Cache, retries with their delay, timeouts | Yes | Yes |
 | Resume after a crash | Yes | Yes |
 | Daemon with cron schedules | Yes | Yes, `vf.serve` |
-| Secrets | Yes | Yes |
+| Secrets from the environment, a file or the OS keyring | Yes | Yes |
 | Task logs | `ctx.log` | `vf.log` |
 | Programs as tasks, with the `process` runner | `Task::process` | Not yet |
 | Cooperative cancellation (`ctx.cancel`) | Yes | Not yet |

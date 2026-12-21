@@ -148,3 +148,40 @@ async fn a_missing_secret_fails_the_task_and_says_which_one() {
         Some("secret `key`: environment variable VETFLOW_TEST_SURELY_NOT_SET is not set")
     );
 }
+
+/// A source that takes long to answer, such as a keyring waiting for its
+/// password, holds back its own task only.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_slow_secret_does_not_hold_the_other_tasks() {
+    let store = TempStore::new();
+    // Reading a pipe waits until someone writes to it.
+    let pipe =
+        SecretFile(std::env::temp_dir().join(format!("vetflow-secret-{}", ulid::Ulid::generate())));
+    let made = std::process::Command::new("mkfifo").arg(&pipe.0).status();
+    assert!(made.unwrap().success());
+    // Writes once another task has run, or gives up when none could.
+    let (ran, wait) = std::sync::mpsc::channel();
+    let path = pipe.0.clone();
+    std::thread::spawn(move || {
+        let value = match wait.recv_timeout(Duration::from_secs(5)) {
+            Ok(()) => VALUE,
+            Err(_) => "no other task ran",
+        };
+        std::fs::write(path, value).unwrap();
+    });
+    let flow = Flow::new("f")
+        .task(
+            Task::new("a_waits", |ctx| async move {
+                Ok(json!(ctx.secret("key")?.expose() == VALUE))
+            })
+            .secret("key", SecretRef::file(&pipe.0)),
+        )
+        .task(Task::new("b_runs", move |_| {
+            let sent = ran.send(()).is_ok();
+            async move { Ok(json!(sent)) }
+        }));
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    assert_eq!(report.outputs["a_waits"], json!(true));
+}

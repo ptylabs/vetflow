@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -12,13 +12,14 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::channel::RunKey;
-use crate::flow::{Plan, RunIf, Task, TaskCtx, TaskError, TaskFuture, panic_message};
+use crate::flow::{Plan, RunIf, TaskCtx, TaskError, panic_message};
 use crate::logs::{LogLine, Logger};
 use crate::secret::{redact_text, redact_value};
 use crate::store::{Control, ControlRequest, MAX_NESTING, Transition, millis, now_ms, too_deep};
 use crate::verify::NewVerdict;
 use crate::{
-    Error, Flow, HistoryEntry, OnReject, RunState, Secret, Store, TaskState, Verdict, VerifyCtx,
+    Error, Flow, HistoryEntry, OnReject, RunState, Secret, SecretRef, Store, TaskState, Verdict,
+    VerifyCtx,
 };
 
 const SCHEDULER: &str = "scheduler";
@@ -277,8 +278,9 @@ enum Slot {
         checking: Option<String>,
         cancel: CancellationToken,
         stop: Option<Stop>,
-        /// Values to remove from what the attempt returns.
-        secrets: Vec<Arc<Secret>>,
+        /// Values to remove from what the attempt returns, known once it
+        /// has read them.
+        secrets: Arc<OnceLock<Vec<Arc<Secret>>>>,
     },
     Finished(TaskState),
 }
@@ -836,32 +838,35 @@ impl<'f> Exec<'f> {
         };
 
         let cancel = CancellationToken::new();
-        // A secret that cannot be read fails the attempt like an error in
-        // the body, so retries apply to it too.
-        let (work, secrets): (TaskFuture, _) = match resolve_secrets(task) {
-            Ok(secrets) => {
-                let logger = Logger {
-                    sender: self.log_sender.clone(),
-                    task: task.name.clone(),
-                    attempt: next_attempt,
-                    secrets: secrets.values().cloned().collect(),
-                };
-                let ctx = TaskCtx {
-                    run_id: self.run_id.clone(),
-                    task: task.name.clone(),
-                    attempt: next_attempt,
-                    params: Arc::clone(&self.params),
-                    inputs,
-                    failures: dep_failures,
-                    feedback,
-                    cancel: cancel.clone(),
-                    secrets: secrets.clone(),
-                    logger,
-                    run_key: Arc::clone(&self.run_key),
-                };
-                ((task.body)(ctx), secrets.into_values().collect())
-            }
-            Err(message) => (Box::pin(async { Err(TaskError::msg(message)) }), Vec::new()),
+        let mut ctx = TaskCtx {
+            run_id: self.run_id.clone(),
+            task: task.name.clone(),
+            attempt: next_attempt,
+            params: Arc::clone(&self.params),
+            inputs,
+            failures: dep_failures,
+            feedback,
+            cancel: cancel.clone(),
+            secrets: BTreeMap::new(),
+            logger: Logger {
+                sender: self.log_sender.clone(),
+                task: task.name.clone(),
+                attempt: next_attempt,
+                secrets: Vec::new(),
+            },
+            run_key: Arc::clone(&self.run_key),
+        };
+        let secrets = Arc::new(OnceLock::new());
+        let to_redact = Arc::clone(&secrets);
+        let sources = task.secrets.clone();
+        let body = Arc::clone(&task.body);
+        let work = async move {
+            // A secret that cannot be read fails the attempt like an error in
+            // the body, so retries apply to it too.
+            ctx.secrets = read_secrets(sources).await?;
+            ctx.logger.secrets = ctx.secrets.values().cloned().collect();
+            let _ = to_redact.set(ctx.logger.secrets.clone());
+            body(ctx).await
         };
         let timeout = task.timeout;
         let token = cancel.clone();
@@ -970,7 +975,7 @@ impl<'f> Exec<'f> {
             checking: Some(hash),
             cancel,
             stop: None,
-            secrets: Vec::new(),
+            secrets: Arc::default(),
         };
     }
 
@@ -1005,7 +1010,12 @@ impl<'f> Exec<'f> {
         // The attempt's lines go in before how it ended, so that whoever
         // follows the log and sees the end has every line already.
         self.save_logs()?;
-        let secrets: Vec<&Secret> = secrets.iter().map(Arc::as_ref).collect();
+        let secrets: Vec<&Secret> = secrets
+            .get()
+            .into_iter()
+            .flatten()
+            .map(Arc::as_ref)
+            .collect();
         let outcome = match outcome {
             Outcome::Ok(value) => Outcome::Ok(redact_value(value, &secrets)),
             Outcome::Err { message, retry } => Outcome::Err {
@@ -1510,15 +1520,28 @@ impl<'f> Exec<'f> {
     }
 }
 
-fn resolve_secrets(task: &Task) -> Result<BTreeMap<String, Arc<Secret>>, String> {
-    let mut secrets = BTreeMap::new();
-    for (name, source) in &task.secrets {
-        let secret = source
-            .resolve()
-            .map_err(|err| format!("secret `{name}`: {err}"))?;
-        secrets.insert(name.clone(), Arc::new(secret));
+/// Reads the secrets of a task away from the scheduler, since a locked keyring
+/// may wait for someone to type its password.
+async fn read_secrets(
+    sources: BTreeMap<String, SecretRef>,
+) -> Result<BTreeMap<String, Arc<Secret>>, TaskError> {
+    if sources.is_empty() {
+        return Ok(BTreeMap::new());
     }
-    Ok(secrets)
+    let read = move || {
+        let mut secrets = BTreeMap::new();
+        for (name, source) in sources {
+            let secret = source
+                .resolve()
+                .map_err(|err| TaskError::msg(format!("secret `{name}`: {err}")))?;
+            secrets.insert(name, Arc::new(secret));
+        }
+        Ok(secrets)
+    };
+    match tokio::task::spawn_blocking(read).await {
+        Ok(secrets) => secrets,
+        Err(err) => Err(TaskError::msg(format!("cannot read the secrets: {err}"))),
+    }
 }
 
 /// Retries used per task. A failed attempt that leads to a retry is a `pending`

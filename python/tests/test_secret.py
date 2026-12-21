@@ -4,6 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import history
 import pytest
 
 import vetflow as vf
@@ -79,6 +80,22 @@ def test_a_missing_secret_fails_the_task_and_names_the_source(tmp_path: Path) ->
 
     report = vf.run(vf.Flow("missing", [needs_token]), store=tmp_path / "runs.db")
     assert report.tasks == {"needs_token": "failed"}
+
+
+def test_a_keyring_secret_that_cannot_be_read_names_its_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Away from the keyring of whoever runs the tests.
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+
+    @vf.task(secrets={"token": vf.secret.keyring("vetflow-tests", "nobody")})
+    def needs_token(token: vf.Secret) -> None: ...
+
+    store = tmp_path / "runs.db"
+    report = vf.run(vf.Flow("keyring", [needs_token]), store=store)
+    assert report.tasks == {"needs_token": "failed"}
+    why = history.failure_reason(store, report.run_id, "needs_token")
+    assert 'cannot read keyring:"vetflow-tests"/"nobody"' in why
 
 
 def test_a_secret_needs_a_parameter_of_the_same_name() -> None:

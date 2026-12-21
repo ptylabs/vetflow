@@ -14,6 +14,7 @@ class TaskLog:
 class _SecretRef(Protocol):
     kind: str
     location: str
+    account: str | None
     version: str | None
 
 class _TaskSpec(Protocol):

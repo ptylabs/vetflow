@@ -54,6 +54,16 @@ CHECKS = {
             "-D",
             "warnings",
         ],
+        [
+            "cargo",
+            "test",
+            "-p",
+            "vetflow-core",
+            "--lib",
+            "--locked",
+            "--no-default-features",
+            "secret",
+        ],
         # Objects left by earlier builds make the same code count twice, once
         # uncovered, so coverage always starts from a clean workspace.
         ["cargo", "llvm-cov", "clean", "--workspace"],
