@@ -151,16 +151,16 @@ vetflow --store /tmp/sales/vetflow.db show <second run>
 ```
 
 ```text
-TASK     STATE  PREV     ATTEMPT  STARTED              DURATION
-orders   done   running  1        2026-12-15 10:01:59  0ms
-rates    done   pending  0        -                    -
-totals   done   running  1        2026-12-15 10:01:59  0ms
-load     done   running  1        2026-12-15 10:01:59  0ms
-summary  done   running  1        2026-12-15 10:01:59  1ms
+TASK     STATE  PREV     ATTEMPT  STARTED              DURATION  CACHE
+orders   done   running  1        2026-12-15 10:01:59  0ms       -
+rates    done   pending  0        -                    -         hit
+totals   done   running  1        2026-12-15 10:01:59  0ms       -
+load     done   running  1        2026-12-15 10:01:59  0ms       -
+summary  done   running  1        2026-12-15 10:01:59  1ms       -
 ```
 
-The second run found the orders on disk, took the rates from the cache, which
-is why `rates` never ran, and replaced the day's rows with the same totals.
+The second run found the orders on disk, took the rates from the cache, so
+`rates` never ran, and replaced the day's rows with the same totals.
 
 ## Taking it further
 
