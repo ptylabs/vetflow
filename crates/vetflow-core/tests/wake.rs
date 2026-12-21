@@ -21,7 +21,9 @@ async fn time_to_cancel(store: &TempStore, poll: Duration) -> (RunState, Duratio
     let run = tokio::spawn(async move { engine.run(&flow, json!({})).await });
     let path = store.0.clone();
     let asked = tokio::task::spawn_blocking(move || {
+        let give_up = Instant::now() + Duration::from_secs(20);
         loop {
+            assert!(Instant::now() < give_up, "the run never started its task");
             std::thread::sleep(Duration::from_millis(20));
             let Ok(mut store) = Store::open(&path) else {
                 continue;
