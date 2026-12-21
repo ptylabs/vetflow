@@ -23,6 +23,8 @@ pub struct TaskRow {
     pub duration_ms: Option<i64>,
     /// The last attempt alone, until the transition that ended it or `now`.
     pub attempt_ms: Option<i64>,
+    /// Whether its output came from the cache instead of running the task.
+    pub cached: bool,
     /// Why the last transition happened, such as the error that failed it.
     pub reason: Option<String>,
 }
@@ -57,6 +59,7 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
                 finished_at: None,
                 duration_ms: None,
                 attempt_ms: None,
+                cached: false,
                 reason: None,
             });
             attempts.push((None, None));
@@ -77,6 +80,10 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
             attempts[i].1 = Some(entry.at);
         }
         row.finished_at = state.filter(|s| is_terminal(*s)).map(|_| entry.at);
+        // A task that runs is `running` before it is done. One that finds its
+        // output in the cache goes straight from `pending`.
+        row.cached = state.is_some_and(TaskState::succeeded)
+            && row.previous.as_deref() == Some(TaskState::Pending.as_str());
     }
     for (row, (start, end)) in rows.iter_mut().zip(attempts) {
         row.duration_ms = row
@@ -232,6 +239,37 @@ mod tests {
             (Some(8_000), Some(300)),
             "a task waiting for its retry shows how long the failed attempt took"
         );
+    }
+
+    #[test]
+    fn tells_a_cached_output_from_one_the_task_produced() {
+        let history = [
+            entry(1, Some("ran"), 0, "pending", 0),
+            entry(2, Some("ran"), 1, "running", 1),
+            entry(3, Some("ran"), 1, "done", 2),
+            entry(4, Some("ran"), 1, "verified", 3),
+            entry(5, Some("hit"), 0, "pending", 4),
+            entry(6, Some("hit"), 0, "verified", 5),
+            entry(7, Some("hit after a failure"), 1, "running", 6),
+            entry(8, Some("hit after a failure"), 1, "pending", 7),
+            entry(9, Some("hit after a failure"), 1, "done", 8),
+            entry(10, Some("skipped"), 0, "pending", 9),
+            entry(11, Some("skipped"), 0, "skipped", 10),
+        ];
+        let cached =
+            |history| -> Vec<bool> { tasks(history, 20).iter().map(|t| t.cached).collect() };
+        assert_eq!(cached(&history), [false, true, true, false]);
+
+        let retried = [
+            entry(1, Some("t"), 0, "pending", 0),
+            entry(2, Some("t"), 0, "done", 1),
+            entry(3, Some("t"), 0, "pending", 2),
+            entry(4, Some("t"), 1, "running", 3),
+            entry(5, Some("t"), 1, "done", 4),
+        ];
+        assert_eq!(cached(&retried[..2]), [true]);
+        assert_eq!(cached(&retried[..3]), [false]);
+        assert_eq!(cached(&retried), [false]);
     }
 
     #[test]

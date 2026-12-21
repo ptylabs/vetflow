@@ -56,7 +56,9 @@ load     done   running  1        2026-12-15 09:59:10  0ms
 attempt number, when they started and how long their last attempt took. Under
 the table it gives the reason for each failed or cancelled task, such as the
 error of its last attempt, and for each output a verifier rejected, with the
-attempt and the feedback. When the verifiers called a model, `show` also gives
+attempt and the feedback. When some output came from the cache, a CACHE column
+says `hit` for the tasks that did not have to run, which is `cached` in
+`--json`. When the verifiers called a model, `show` also gives
 the tokens and the cost of those calls for each task and for the whole run,
 rejected attempts included. The calls the task itself makes are not counted,
 since vetflow does not see them. `task`

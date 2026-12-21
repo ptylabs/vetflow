@@ -576,7 +576,11 @@ fn show(store: &Store, run: &str, json: bool) -> Result {
         })
         .collect();
     let usage = view::usage(&verdicts);
+    let any_cached = tasks.iter().any(|t| t.cached);
     let mut headers = vec!["TASK", "STATE", "PREV", "ATTEMPT", "STARTED", "DURATION"];
+    if any_cached {
+        headers.push("CACHE");
+    }
     if !usage.is_empty() {
         headers.extend(["TOKENS", "COST"]);
     }
@@ -592,6 +596,9 @@ fn show(store: &Store, run: &str, json: bool) -> Result {
                 output::or_dash(t.started_at.map(output::time)),
                 output::or_dash(t.attempt_ms.map(output::duration)),
             ];
+            if any_cached {
+                row.push(output::or_dash(t.cached.then(|| "hit".to_owned())));
+            }
             if !usage.is_empty() {
                 row.push(output::or_dash(used.map(|u| u.tokens.to_string())));
                 row.push(output::or_dash(used.and_then(|u| u.cost).map(output::cost)));

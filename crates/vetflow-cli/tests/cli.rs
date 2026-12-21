@@ -354,6 +354,51 @@ async fn retries_a_failed_task_and_the_daemon_finishes_the_run() {
 }
 
 #[tokio::test]
+async fn show_tells_which_outputs_came_from_the_cache() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-cache-{}.db", std::process::id())),
+    );
+    let flow = Flow::new("etl")
+        .task(Task::new("extract", |_| async { Ok(json!([4, 8, 15])) }).cache(true))
+        .task(
+            Task::new("clean", |ctx| async move { ctx.input::<Value>("extract") })
+                .after(["extract"])
+                .cache(true)
+                .verify("not_empty", |_| async { Ok(Verdict::Pass) }),
+        )
+        .task(Task::new("load", |_| async { Ok(json!(3)) }).after(["clean"]));
+    let engine = Engine::new(&store.0);
+    let first = engine.run(&flow, json!({})).await.unwrap().run_id;
+    let second = engine.run(&flow, json!({})).await.unwrap().run_id;
+
+    let cached = |run: &str| -> Vec<(String, bool)> {
+        let show = json_of(&store.0, &["show", run]);
+        let tasks = show["tasks"].as_array().unwrap();
+        tasks
+            .iter()
+            .map(|t| {
+                (
+                    t["task"].as_str().unwrap().to_owned(),
+                    t["cached"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let expect = |hits: bool| {
+        [("extract", hits), ("clean", hits), ("load", false)]
+            .map(|(task, hit)| (task.to_owned(), hit))
+    };
+    assert_eq!(cached(&first), expect(false));
+    assert_eq!(cached(&second), expect(true));
+
+    let (_, table, _) = vetflow(&store.0, &["show", &first]);
+    assert!(!table.contains("CACHE"), "{table}");
+    let (_, table, _) = vetflow(&store.0, &["show", &second]);
+    assert!(table.contains("CACHE"), "{table}");
+    assert_eq!(table.matches("hit").count(), 2, "{table}");
+}
+
+#[tokio::test]
 async fn show_tells_what_was_rejected_and_what_the_verifiers_cost() {
     let store = TempStore(
         std::env::temp_dir().join(format!("vetflow-cli-usage-{}.db", std::process::id())),
