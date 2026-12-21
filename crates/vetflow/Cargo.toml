@@ -22,8 +22,9 @@ workspace = true
 default = ["keyring"]
 # Task::schema, which checks outputs against a JSON Schema.
 schema = ["vetflow-core/schema"]
-# The OS keyring for the master key that encrypts the store. Without it the
-# key is always kept in a file next to the store.
+# The OS keyring, for the master key that encrypts the store and for secrets
+# read with SecretRef::keyring. Without it the key is always kept in a file
+# next to the store, and such a secret fails its task.
 keyring = ["vetflow-core/keyring"]
 
 [dependencies]

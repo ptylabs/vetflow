@@ -38,6 +38,7 @@ pub struct SecretRef {
 enum Source {
     Env(String),
     File(PathBuf),
+    Keyring { service: String, account: String },
 }
 
 impl SecretRef {
@@ -57,6 +58,19 @@ impl SecretRef {
         }
     }
 
+    /// An entry of the OS keyring, which is the Keychain on macOS, the
+    /// Credential Manager on Windows and the Secret Service on Linux. It needs
+    /// the `keyring` feature.
+    pub fn keyring(service: impl Into<String>, account: impl Into<String>) -> Self {
+        Self {
+            source: Source::Keyring {
+                service: service.into(),
+                account: account.into(),
+            },
+            version: None,
+        }
+    }
+
     /// Version of the secret. Changing it makes the task's cached outputs stale.
     pub fn version(mut self, version: impl Into<String>) -> Self {
         self.version = Some(version.into());
@@ -70,6 +84,8 @@ impl SecretRef {
                 .map_err(|_| format!("environment variable {name} is not set"))?,
             Source::File(path) => std::fs::read_to_string(path)
                 .map_err(|err| format!("cannot read {}: {err}", path.display()))?,
+            Source::Keyring { service, account } => read_keyring(service, account)
+                .map_err(|why| format!("cannot read {}: {why}", self.source))?,
         };
         // Wipes the raw string, so only the copy inside the Secret survives.
         let raw = Zeroizing::new(raw);
@@ -94,7 +110,37 @@ impl fmt::Display for Source {
         match self {
             Self::Env(name) => write!(f, "env:{name}"),
             Self::File(path) => write!(f, "file:{}", path.display()),
+            // Quoted, so that no two entries are written the same way.
+            Self::Keyring { service, account } => write!(f, "keyring:{service:?}/{account:?}"),
         }
+    }
+}
+
+#[cfg(feature = "keyring")]
+fn read_keyring(service: &str, account: &str) -> Result<String, String> {
+    if let Err(err) = keyring::Entry::store_status() {
+        return Err(format!("there is no OS keyring to use ({err})"));
+    }
+    keyring::Entry::new(service, account)
+        .and_then(|entry| entry.get_password())
+        .map_err(|err| keyring_problem(&err))
+}
+
+#[cfg(not(feature = "keyring"))]
+fn read_keyring(_: &str, _: &str) -> Result<String, String> {
+    Err("this vetflow was built without the `keyring` feature".into())
+}
+
+/// Says what went wrong without the bytes some of these errors carry.
+#[cfg(feature = "keyring")]
+fn keyring_problem(err: &keyring::Error) -> String {
+    match err {
+        keyring::Error::NoEntry => "the OS keyring has no such entry".into(),
+        keyring::Error::Ambiguous(_) => "the OS keyring has several such entries".into(),
+        keyring::Error::BadEncoding(_) | keyring::Error::BadDataFormat(..) => {
+            "its value is not text".into()
+        }
+        other => other.to_string(),
     }
 }
 
@@ -163,6 +209,49 @@ mod tests {
     fn the_cache_material_has_the_source_and_version_only() {
         let reference = SecretRef::env("API_KEY").version("2");
         assert_eq!(reference.cache_material(), "env:API_KEY@2");
+    }
+
+    #[test]
+    fn a_keyring_entry_is_named_in_the_cache_material_without_ambiguity() {
+        let reference = SecretRef::keyring("weather", "api_key").version("2");
+        assert_eq!(
+            reference.cache_material(),
+            r#"keyring:"weather"/"api_key"@2"#
+        );
+        assert_ne!(
+            SecretRef::keyring("a\"/\"b", "c").cache_material(),
+            SecretRef::keyring("a", "b\"/\"c").cache_material(),
+        );
+    }
+
+    #[cfg(not(feature = "keyring"))]
+    #[test]
+    fn without_the_feature_a_keyring_secret_says_so() {
+        assert_eq!(
+            SecretRef::keyring("weather", "api_key")
+                .resolve()
+                .unwrap_err(),
+            r#"cannot read keyring:"weather"/"api_key": this vetflow was built without the `keyring` feature"#
+        );
+    }
+
+    #[cfg(feature = "keyring")]
+    #[test]
+    fn a_keyring_error_never_shows_the_value() {
+        let bytes = b"sk-123\xff".to_vec();
+        let problems = [
+            keyring_problem(&keyring::Error::NoEntry),
+            keyring_problem(&keyring::Error::BadEncoding(bytes.clone())),
+            keyring_problem(&keyring::Error::BadDataFormat(bytes, "sk-123".into())),
+        ];
+        assert_eq!(
+            problems,
+            [
+                "the OS keyring has no such entry",
+                "its value is not text",
+                "its value is not text"
+            ]
+        );
     }
 
     #[test]
