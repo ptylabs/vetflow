@@ -24,6 +24,7 @@ import pydantic
 from pydantic_core import to_jsonable_python
 
 from vetflow import _core
+from vetflow._conditions import Condition
 from vetflow._verify import Feedback, OnReject, Verifier, _Check, _code_hash
 from vetflow.secret import SecretRef
 
@@ -104,7 +105,7 @@ class Task:
         retry_delay: float | None = None,
         timeout: float | None = None,
         version: str | None = None,
-        depends_on: Iterable[Task | str] = (),
+        depends_on: Dependency | Iterable[Dependency] = (),
         secrets: Mapping[str, SecretRef] | None = None,
         run_if: RunIf = "all_succeeded",
         verify: Iterable[Verifier] = (),
@@ -142,7 +143,15 @@ class Task:
             )
         self.on_reject = on_reject or OnReject("retry", 0)
         self.version = version or _version(fn, self.verifiers)
-        self.depends_on = [d.name if isinstance(d, Task) else d for d in depends_on]
+        if isinstance(depends_on, (Task, str, Condition)):
+            depends_on = [depends_on]
+        depends_on = list(depends_on)
+        self.conditions = [d for d in depends_on if isinstance(d, Condition)]
+        self.depends_on = [
+            d.name if isinstance(d, Task) else d
+            for d in depends_on
+            if not isinstance(d, Condition)
+        ]
         if run_if not in ("all_succeeded", "all_done", "any_failed"):
             raise ValueError(
                 "run_if must be 'all_succeeded', 'all_done' or 'any_failed',"
@@ -209,6 +218,10 @@ class Task:
         return f"<vetflow task {self.name}>"
 
 
+# What a task can depend on.
+Dependency = Task | str | Condition
+
+
 def task(
     fn: Callable[..., Any] | None = None,
     *,
@@ -218,7 +231,7 @@ def task(
     retry_delay: float | None = None,
     timeout: float | None = None,
     version: str | None = None,
-    depends_on: Iterable[Task | str] = (),
+    depends_on: Dependency | Iterable[Dependency] = (),
     secrets: Mapping[str, SecretRef] | None = None,
     run_if: RunIf = "all_succeeded",
     verify: Iterable[Verifier] = (),
@@ -235,8 +248,9 @@ def task(
     wait in seconds before the first retry, 0.2 unless set, and it doubles
     after each failure. ``version`` replaces the hash of the function's
     source in the cache key. ``depends_on`` adds tasks that must finish
-    first without passing their output. ``secrets`` maps parameter names to
-    sources from ``vf.secret``.
+    first without passing their output, and conditions such as ``vf.when``,
+    ``vf.changed`` or ``vf.any_of`` that skip the task unless they hold.
+    ``secrets`` maps parameter names to sources from ``vf.secret``.
 
     ``run_if`` says when the task runs, given how its dependencies ended.
     ``"all_succeeded"`` is the default. ``"all_done"`` runs it once they all
@@ -632,11 +646,21 @@ class _Spec:
         ]
         self.map = self._mapping(task.mapping) if task.mapping else None
         self.spawned = self._spawning(task) if task.spawned_by else None
-        self.after = self.from_tasks + [
-            d for d in task.depends_on if d not in self.from_tasks
-        ]
+        self.after_any = self._tasks_of("any_of")
+        self.after_changed = [d for group in self._tasks_of("changed") for d in group]
+        self.after_verified = [d for group in self._tasks_of("verified") for d in group]
+        self.tests = [c for c in task.conditions if c.test is not None]
+        self.conditions = [c.name for c in self.tests]
+        optional = {d for group in self.after_any for d in group}
+        # Reading a task makes this one wait for it, unless one of several is
+        # enough.
+        read = self.from_tasks + [d for c in self.tests for d in c.tasks]
+        self.after = list(
+            dict.fromkeys([d for d in read if d not in optional] + task.depends_on)
+        )
         # A mapped task has one element of the list in place of the list.
         visible = [d for d in self.after if self.map is None or d != self.map.over]
+        visible += [d for d in optional if d not in visible]
         if self.map is not None:
             visible.append(self.map.item)
         if self.spawned is not None:
@@ -653,10 +677,68 @@ class _Spec:
             for p in task.parameters
             if p not in task.secrets and p not in special
         }
+        self.test_inputs = [self._test_inputs(c, flow_tasks) for c in self.tests]
+        needed = [*self.after, *self.after_changed, *self.after_verified]
+        for d in optional.difference(needed):
+            self._check_takes_none(task.name, d, self.inputs)
+            for test, adapters in zip(self.tests, self.test_inputs, strict=True):
+                self._check_takes_none(f"condition `{test.name}`", d, adapters)
         self.output = _adapter(hints.get("return"))
         # With vf.schema an output that breaks the hint is a rejection instead
         # of an error.
         self.checks_output = not any(v.schema for v in task.verifiers)
+
+    def _tasks_of(self, kind: str) -> list[list[str]]:
+        return [c.tasks for c in self.task.conditions if c.kind == kind]
+
+    def _test_inputs(
+        self, condition: Condition, flow_tasks: set[str]
+    ) -> dict[str, pydantic.TypeAdapter[Any] | None]:
+        """How each parameter of a ``vf.when`` function is checked, by its own
+        hint or by the one the task gives to the same output."""
+        assert condition.test is not None
+        hints = typing.get_type_hints(condition.test)
+        adapters: dict[str, pydantic.TypeAdapter[Any] | None] = {}
+        for p in condition.tasks:
+            if p not in flow_tasks or p == self.name:
+                raise TypeError(
+                    f"{self.name}: condition `{condition.name}` reads `{p}`, which is"
+                    " not another task of the flow"
+                )
+            if p in hints:
+                adapters[p] = _adapter(hints[p])
+            else:
+                adapters[p] = self.inputs[p] if p in self.from_tasks else None
+        return adapters
+
+    @staticmethod
+    def _check_takes_none(
+        reader: str, dep: str, adapters: dict[str, pydantic.TypeAdapter[Any] | None]
+    ) -> None:
+        """Refuses a parameter for one of several tasks that cannot be None."""
+        adapter = adapters.get(dep)
+        if adapter is None:
+            return
+        try:
+            adapter.validate_python(None)
+        except pydantic.ValidationError:
+            raise TypeError(
+                f"{reader}: `{dep}` is None when another task of vf.any_of comes"
+                " first, so its type has to allow it"
+            ) from None
+
+    # The engine calls this from one of its own threads, like ``call``.
+    def holds(self, index: int, inputs: str) -> bool:  # pragma: no cover
+        """Whether condition ``index`` is true of the inputs, given as JSON
+        text. Called by the engine."""
+        values = json.loads(inputs)
+        kwargs = _checked(self.test_inputs[index], values)
+        condition = self.tests[index]
+        assert condition.test is not None
+        result = condition.test(**kwargs)
+        if not isinstance(result, bool):
+            raise TypeError(f"it returned {type(result).__name__}, not True or False")
+        return result
 
     def _mapping(self, mapping: _Map) -> _MapSpec:
         """Finds the parameter that takes the element and leaves it out of
@@ -840,14 +922,7 @@ class _Spec:
             kwargs[self.feedback_param] = Feedback(json.loads(feedback))
         if self.context_param:
             kwargs[self.context_param] = Context(spawner)
-        for p, adapter in self.inputs.items():
-            if p not in values:
-                continue  # the function's default applies
-            try:
-                kwargs[p] = adapter.validate_python(values[p]) if adapter else values[p]
-            except pydantic.ValidationError as err:
-                raise TypeError(f"input `{p}` {_first_error(err)}") from None
-        return kwargs
+        return kwargs | _checked(self.inputs, values)
 
     def _output(self, result: Any) -> str:
         """The body's result as JSON text, in the shape of its return hint.
@@ -917,6 +992,22 @@ def _adapter(hint: Any) -> pydantic.TypeAdapter[Any] | None:
     if hint is None or hint is Any:
         return None
     return pydantic.TypeAdapter(hint)
+
+
+def _checked(
+    adapters: dict[str, pydantic.TypeAdapter[Any] | None], values: dict[str, Any]
+) -> dict[str, Any]:
+    """The values the parameters take, each checked against its type hint. One
+    without a value is left out, so that the function's default applies."""
+    kwargs = {}
+    for p, adapter in adapters.items():
+        if p not in values:
+            continue
+        try:
+            kwargs[p] = adapter.validate_python(values[p]) if adapter else values[p]
+        except pydantic.ValidationError as err:
+            raise TypeError(f"input `{p}` {_first_error(err)}") from None
+    return kwargs
 
 
 def _first_error(err: pydantic.ValidationError) -> str:

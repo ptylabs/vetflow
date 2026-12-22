@@ -33,12 +33,19 @@ struct FlowSpec {
 
 /// A task as declared in Python. `call` takes inputs and parameters as JSON
 /// text plus a dict of `Secret` objects, and returns the output as JSON text.
+/// `holds` takes the index of a condition and the inputs as JSON text, and
+/// returns whether it is true.
 /// `verify` takes the index of a verifier and the output as JSON text, and
 /// returns the feedback of a rejection or `None`.
 #[derive(FromPyObject)]
 struct TaskSpec {
     name: String,
     after: Vec<String>,
+    after_any: Vec<Vec<String>>,
+    after_changed: Vec<String>,
+    after_verified: Vec<String>,
+    conditions: Vec<String>,
+    holds: Py<PyAny>,
     retries: u32,
     retry_delay: Option<f64>,
     timeout: Option<f64>,
@@ -320,6 +327,8 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
         call_python(Arc::clone(&call), Arc::clone(&secret_names), ctx)
     })
     .after(spec.after)
+    .after_changed(spec.after_changed)
+    .after_verified(spec.after_verified)
     .retries(spec.retries)
     .cache(spec.cache)
     .version(spec.version);
@@ -330,6 +339,18 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
         other => return Err(PyValueError::new_err(format!("unknown run_if {other:?}"))),
     };
     task = task.run_if(run_if);
+    for group in spec.after_any {
+        task = task.after_any(group);
+    }
+    let holds = Arc::new(spec.holds);
+    for (index, name) in spec.conditions.into_iter().enumerate() {
+        let holds = Arc::clone(&holds);
+        task = task.when(name, move |inputs| {
+            let inputs = serde_json::to_string(inputs)?;
+            Python::attach(|py| holds.call1(py, (index, inputs))?.extract::<bool>(py))
+                .map_err(|err: PyErr| TaskError::msg(err.to_string()))
+        });
+    }
     if let Some(seconds) = spec.retry_delay {
         let delay = Duration::try_from_secs_f64(seconds)
             .map_err(|err| PyValueError::new_err(format!("invalid retry_delay: {err}")))?;

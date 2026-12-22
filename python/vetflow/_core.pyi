@@ -41,6 +41,10 @@ class _SpawnedSpec(Protocol):
 class _TaskSpec(Protocol):
     name: str
     after: list[str]
+    after_any: list[list[str]]
+    after_changed: list[str]
+    after_verified: list[str]
+    conditions: list[str]
     retries: int
     retry_delay: float | None
     timeout: float | None
@@ -52,6 +56,7 @@ class _TaskSpec(Protocol):
     on_reject: tuple[str, int]
     map: _MapSpec | None
     spawned: _SpawnedSpec | None
+    def holds(self, index: int, inputs: str) -> bool: ...
     def instance_key(self, element: str) -> str: ...
     def call(
         self,
