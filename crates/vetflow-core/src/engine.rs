@@ -15,12 +15,13 @@ use crate::channel::RunKey;
 use crate::flow::{Plan, RunIf, TaskCtx, TaskError, is_instance, panic_message};
 use crate::logs::{LogLine, Logger};
 use crate::secret::{redact_text, redact_value};
+use crate::spawn::{Request, too_many};
 use crate::store::{Control, ControlRequest, MAX_NESTING, Transition, millis, now_ms, too_deep};
 use crate::verify::NewVerdict;
 use crate::wake::{Doorbell, rung};
 use crate::{
-    Error, Flow, HistoryEntry, Map, OnReject, RunState, Secret, SecretRef, Store, Task, TaskState,
-    Verdict, VerifyCtx,
+    Error, Flow, HistoryEntry, Map, OnReject, RunState, Secret, SecretRef, Spawner, Store, Task,
+    TaskState, Verdict, VerifyCtx,
 };
 
 const SCHEDULER: &str = "scheduler";
@@ -150,6 +151,7 @@ impl Engine {
             return exec.drive(shutdown).await;
         }
         exec.restore_instances(&history)?;
+        exec.restore_spawned(&history)?;
         for snap in snapshot {
             let i = *exec.plan.index.get(&snap.task).ok_or_else(|| {
                 Error::InvalidFlow(format!(
@@ -291,8 +293,10 @@ enum Slot {
         /// Values to remove from what the attempt returns, known once it
         /// has read them.
         secrets: Arc<OnceLock<Vec<Arc<Secret>>>>,
+        /// What the body spawns, `None` while verifiers run.
+        spawner: Option<Spawner>,
     },
-    /// A mapped task whose instances have not all ended.
+    /// A mapped or spawned task whose instances have not all ended.
     Mapped {
         attempt: u32,
     },
@@ -300,15 +304,55 @@ enum Slot {
 }
 
 /// One node of the run's graph, a task of the flow or an instance of a
-/// mapped one.
+/// mapped or spawned one.
 struct Node<'f> {
     name: String,
     task: &'f Task,
-    /// For an instance, the mapped task it belongs to and its element.
+    /// For an instance, the task it belongs to and its element.
     instance_of: Option<(usize, Value)>,
-    /// For a mapped task, its instances, once its list is known.
+    /// For a mapped or spawned task, its instances, once it has any.
     instances: Option<Vec<usize>>,
+    /// The task that spawned it.
+    spawned_by: Option<usize>,
+    /// Whether the output it has now came with spawned tasks.
+    spawns: bool,
+    /// Whether the task that spawned it did not succeed, so that it counts
+    /// for nothing.
+    withdrawn: bool,
 }
+
+impl<'f> Node<'f> {
+    fn new(name: String, task: &'f Task) -> Self {
+        Self {
+            name,
+            task,
+            instance_of: None,
+            instances: None,
+            spawned_by: None,
+            spawns: false,
+            withdrawn: false,
+        }
+    }
+
+    /// Whether it is a spawned task itself, and not an instance of one.
+    fn is_spawned_group(&self) -> bool {
+        self.task.spawned.is_some() && self.instance_of.is_none()
+    }
+}
+
+/// An instance about to join the run.
+struct NewInstance {
+    /// The spawned task it belongs to.
+    group: usize,
+    name: String,
+    input: Value,
+    /// Where its input is stored.
+    hash: String,
+}
+
+/// Who a spawned instance's creation is recorded under, followed by the name
+/// of the task that spawned it. A resume finds that task by it.
+const SPAWNED_BY: &str = "task:";
 
 impl Slot {
     /// A task that never ran.
@@ -369,7 +413,8 @@ struct Exec<'f> {
     /// Whether the run's last recorded state is `waiting`.
     waiting: bool,
     run_cancelled: bool,
-    /// Whether a mapped task ended without an output since the last step.
+    /// Whether a mapped or spawned task ended without an output since the last
+    /// step.
     mapped_failed: bool,
     running: JoinSet<Outcome>,
     ids: HashMap<Id, usize>,
@@ -414,12 +459,7 @@ impl<'f> Exec<'f> {
             nodes: flow
                 .tasks
                 .iter()
-                .map(|task| Node {
-                    name: task.name.clone(),
-                    task,
-                    instance_of: None,
-                    instances: None,
-                })
+                .map(|task| Node::new(task.name.clone(), task))
                 .collect(),
             run_id,
             params: Arc::new(params),
@@ -471,6 +511,7 @@ impl<'f> Exec<'f> {
         loop {
             self.save_logs()?;
             self.apply_controls()?;
+            self.withdraw_spawned()?;
             self.skip_blocked()?;
             let stopping = shutdown.token.is_cancelled();
             if stopping {
@@ -673,12 +714,15 @@ impl<'f> Exec<'f> {
 
         let mut reopened = vec![(i, last_attempt(i), "retried".to_string())];
         let reason = format!("retry of `{}`", self.nodes[i].name);
-        for &instance in self.nodes[i].instances.iter().flatten() {
+        for instance in self.instances_of(i) {
             if matches!(self.slots[instance], Slot::Finished(state) if !state.succeeded()) {
                 reopened.push((instance, last_attempt(instance), reason.clone()));
             }
         }
         for d in self.plan.downstream(i) {
+            if self.nodes[d].withdrawn {
+                continue;
+            }
             // Skipped tasks run again, and so do tasks that ran because of
             // how their dependencies ended, since that is about to change.
             let skipped = matches!(self.slots[d], Slot::Finished(TaskState::Skipped));
@@ -768,6 +812,11 @@ impl<'f> Exec<'f> {
             let all_ended = deps
                 .iter()
                 .all(|&d| matches!(self.slots[d], Slot::Finished(_)));
+            // A spawned task waits for all of them, since those that succeed
+            // may still spawn instances of it.
+            if self.nodes[i].is_spawned_group() && !all_ended {
+                continue;
+            }
             let skip = match self.nodes[i].task.run_if {
                 RunIf::AllSucceeded => not_succeeded
                     .map(|(d, state)| format!("needs `{}`, which is {state}", self.nodes[d].name)),
@@ -803,6 +852,19 @@ impl<'f> Exec<'f> {
                     // The instances go in before it, so `pos` now points at
                     // the first one.
                     self.expand(i, attempt, map)?;
+                } else {
+                    pos += 1;
+                }
+                continue;
+            }
+            if let (true, Slot::Pending { next_attempt, .. }) =
+                (self.nodes[i].is_spawned_group(), &self.slots[i])
+            {
+                let attempt = *next_attempt;
+                if self.deps_ready(i) {
+                    // Nothing was spawned, so it settles with an empty list.
+                    self.slots[i] = Slot::Mapped { attempt };
+                    self.record_task(i, attempt, TaskState::Running, None, SCHEDULER, None)?;
                 } else {
                     pos += 1;
                 }
@@ -906,19 +968,240 @@ impl<'f> Exec<'f> {
     }
 
     fn add_instances(&mut self, group: usize, names: Vec<String>, elements: Vec<Value>) {
-        let instances = self.plan.add_instances(group, &names);
-        let task = self.nodes[group].task;
+        let before = self.plan.deps[group].clone();
+        let instances = self.plan.add_instances(group, &before, &names);
         for (name, element) in names.into_iter().zip(elements) {
-            self.nodes.push(Node {
-                name,
-                task,
-                instance_of: Some((group, element)),
-                instances: None,
-            });
-            self.slots.push(Slot::fresh());
-            self.outputs.push(None);
+            self.push_instance(group, name, element);
         }
         self.nodes[group].instances = Some(instances);
+    }
+
+    fn push_instance(&mut self, group: usize, name: String, element: Value) {
+        self.nodes.push(Node {
+            instance_of: Some((group, element)),
+            ..Node::new(name, self.nodes[group].task)
+        });
+        self.slots.push(Slot::fresh());
+        self.outputs.push(None);
+    }
+
+    /// The instances of task `i` that count.
+    fn instances_of(&self, i: usize) -> Vec<usize> {
+        let instances = self.nodes[i].instances.iter().flatten().copied();
+        instances.filter(|&n| !self.nodes[n].withdrawn).collect()
+    }
+
+    /// Names and stores what the attempt of a task spawned.
+    fn new_instances(&self, spawned: Vec<Request>) -> Result<Vec<NewInstance>, Error> {
+        if spawned.is_empty() {
+            return Ok(Vec::new());
+        }
+        let hashes = self
+            .store
+            .put_blobs(&self.run_id, spawned.iter().map(|(_, input)| input))?;
+        let mut added: HashMap<usize, usize> = HashMap::new();
+        let mut children = Vec::with_capacity(spawned.len());
+        for ((task, input), hash) in spawned.into_iter().zip(hashes) {
+            let group = *self
+                .plan
+                .index
+                .get(&task)
+                .ok_or_else(|| Error::Corrupt(format!("spawned unknown task `{task}`")))?;
+            let so_far = self.nodes[group].instances.as_ref().map_or(0, Vec::len);
+            let added = added.entry(group).or_default();
+            children.push(NewInstance {
+                group,
+                name: format!("{task}[{}]", so_far + *added),
+                input,
+                hash,
+            });
+            *added += 1;
+        }
+        Ok(children)
+    }
+
+    /// Adds to the graph what task `creator` spawned. Each instance runs after
+    /// it and after the other dependencies of its own task.
+    fn add_spawned(&mut self, creator: usize, children: Vec<NewInstance>) {
+        let mut by_group: BTreeMap<usize, Vec<NewInstance>> = BTreeMap::new();
+        for child in children {
+            by_group.entry(child.group).or_default().push(child);
+        }
+        for (group, children) in by_group {
+            let mut before = vec![creator];
+            for dep in &self.nodes[group].task.after {
+                let dep = self.plan.index[dep];
+                if !before.contains(&dep) {
+                    before.push(dep);
+                }
+            }
+            let names: Vec<String> = children.iter().map(|child| child.name.clone()).collect();
+            let added = self.plan.add_instances(group, &before, &names);
+            for (&i, child) in added.iter().zip(children) {
+                self.push_instance(group, child.name, child.input);
+                self.nodes[i].spawned_by = Some(creator);
+            }
+            self.nodes[group]
+                .instances
+                .get_or_insert_default()
+                .extend(added);
+        }
+    }
+
+    /// Records that task `i` is done together with what it spawned, so that a
+    /// crash never keeps one without the other.
+    fn record_spawned(
+        &mut self,
+        i: usize,
+        attempt: u32,
+        note: Option<&str>,
+        hash: &str,
+        children: Vec<NewInstance>,
+    ) -> Result<(), Error> {
+        let actor = format!("{SPAWNED_BY}{}", self.nodes[i].name);
+        let mut transitions = vec![Transition {
+            run_id: &self.run_id,
+            task: Some(&self.nodes[i].name),
+            attempt,
+            state: TaskState::Done.as_str(),
+            reason: note,
+            actor: SCHEDULER,
+            output: Some(hash),
+        }];
+        let mut opened: BTreeMap<usize, u32> = BTreeMap::new();
+        for child in &children {
+            // A spawned task is `running` from its first instance on.
+            if let Slot::Pending { next_attempt, .. } = self.slots[child.group]
+                && opened.insert(child.group, next_attempt).is_none()
+            {
+                transitions.push(Transition {
+                    run_id: &self.run_id,
+                    task: Some(&self.nodes[child.group].name),
+                    attempt: next_attempt,
+                    state: TaskState::Running.as_str(),
+                    reason: None,
+                    actor: &actor,
+                    output: None,
+                });
+            }
+            transitions.push(Transition {
+                run_id: &self.run_id,
+                task: Some(&child.name),
+                attempt: 0,
+                state: TaskState::Pending.as_str(),
+                reason: None,
+                actor: &actor,
+                output: Some(&child.hash),
+            });
+        }
+        self.store
+            .record_all(&self.run_id, &transitions, &self.lease.owner)?;
+        for (group, attempt) in opened {
+            self.slots[group] = Slot::Mapped { attempt };
+        }
+        let first = self.nodes.len();
+        self.add_spawned(i, children);
+        // Someone cancelled the spawned task before it had these.
+        for child in first..self.nodes.len() {
+            if let Some((group, _)) = self.nodes[child].instance_of
+                && matches!(self.slots[group], Slot::Finished(_))
+            {
+                let reason = format!("`{}` was cancelled", self.nodes[group].name);
+                self.cancel_task(child, SCHEDULER, &reason)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets aside what a task spawned when its output was rejected or it was
+    /// cancelled after all. None of it has started, since it waits for that
+    /// task to succeed.
+    fn withdraw_spawned(&mut self) -> Result<(), Error> {
+        for i in 0..self.nodes.len() {
+            let may_succeed = match self.slots[i] {
+                Slot::Unchecked { .. } | Slot::Waiting { .. } => true,
+                Slot::Running { ref checking, .. } => checking.is_some(),
+                Slot::Finished(state) => state.succeeded(),
+                Slot::Pending { .. } | Slot::Mapped { .. } => false,
+            };
+            if !self.nodes[i].spawns || may_succeed {
+                continue;
+            }
+            let children: Vec<usize> = (0..self.nodes.len())
+                .filter(|&n| self.nodes[n].spawned_by == Some(i) && !self.nodes[n].withdrawn)
+                .collect();
+            let creator = &self.nodes[i].name;
+            let actor = format!("{SPAWNED_BY}{creator}");
+            let reason = format!("spawned by an attempt of `{creator}` that did not succeed");
+            let transitions: Vec<Transition> = children
+                .iter()
+                .map(|&child| Transition {
+                    run_id: &self.run_id,
+                    task: Some(&self.nodes[child].name),
+                    attempt: 0,
+                    state: TaskState::Skipped.as_str(),
+                    reason: Some(&reason),
+                    actor: &actor,
+                    output: None,
+                })
+                .collect();
+            self.store
+                .record_all(&self.run_id, &transitions, &self.lease.owner)?;
+            for child in children {
+                self.nodes[child].withdrawn = true;
+                self.slots[child] = Slot::Finished(TaskState::Skipped);
+            }
+            self.nodes[i].spawns = false;
+        }
+        Ok(())
+    }
+
+    /// Brings back what the tasks of the run spawned in earlier executions,
+    /// in the order they did.
+    fn restore_spawned(&mut self, history: &[HistoryEntry]) -> Result<(), Error> {
+        for entry in history {
+            let (Some(task), Some(creator)) =
+                (entry.task.as_deref(), entry.actor.strip_prefix(SPAWNED_BY))
+            else {
+                continue;
+            };
+            if entry.state == TaskState::Skipped.as_str() {
+                if let Some(&child) = self.plan.index.get(task) {
+                    self.nodes[child].withdrawn = true;
+                }
+                continue;
+            }
+            // The other row it makes is the one that opens the spawned task.
+            let Some(hash) = entry.output.as_deref() else {
+                continue;
+            };
+            let group = task
+                .rsplit_once('[')
+                .and_then(|(group, _)| self.plan.index.get(group).copied());
+            let creator = self.plan.index.get(creator).copied();
+            let (Some(group), Some(creator)) = (group, creator) else {
+                return Err(Error::InvalidFlow(format!(
+                    "run {} has spawned task `{task}`, not in the flow",
+                    self.run_id
+                )));
+            };
+            let input = self.store.get_blob(&self.run_id, hash)?;
+            let child = NewInstance {
+                group,
+                name: task.to_owned(),
+                input,
+                hash: hash.to_owned(),
+            };
+            self.add_spawned(creator, vec![child]);
+        }
+        for i in 0..self.nodes.len() {
+            if let Some(creator) = self.nodes[i].spawned_by
+                && !self.nodes[i].withdrawn
+            {
+                self.nodes[creator].spawns = true;
+            }
+        }
+        Ok(())
     }
 
     /// Brings back the instances that an earlier execution of the run made,
@@ -958,11 +1241,23 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// Ends mapped task `i` once all its instances ended, with the list of
-    /// their outputs, unless more of them failed than it tolerates.
+    /// Ends task `i` once all its instances ended, with the list of their
+    /// outputs, unless more of them failed than it tolerates.
     fn settle(&mut self, i: usize, attempt: u32) -> Result<(), Error> {
         let task = self.nodes[i].task;
-        let instances = self.nodes[i].instances.clone().unwrap_or_default();
+        let instances = self.instances_of(i);
+        // The tasks that spawn it may still add instances while they run.
+        let mut failed_dep = None;
+        for &d in self.plan.deps[i]
+            .iter()
+            .filter(|&&d| d < self.flow.tasks.len())
+        {
+            match self.slots[d] {
+                Slot::Finished(state) if state.succeeded() => {}
+                Slot::Finished(state) => failed_dep = failed_dep.or(Some((d, state))),
+                _ => return Ok(()),
+            }
+        }
         let mut outputs = Vec::with_capacity(instances.len());
         let mut unsuccessful = Vec::new();
         for &instance in &instances {
@@ -971,6 +1266,10 @@ impl<'f> Exec<'f> {
                 Slot::Finished(state) => unsuccessful.push((instance, state)),
                 _ => return Ok(()),
             }
+        }
+        if let Some((d, state)) = failed_dep {
+            let reason = format!("needs `{}`, which is {state}", self.nodes[d].name);
+            return self.end_mapped(i, attempt, TaskState::Skipped, &reason);
         }
         for &instance in &instances {
             outputs.extend(self.outputs[instance].clone());
@@ -983,9 +1282,8 @@ impl<'f> Exec<'f> {
                 self.nodes[*first].name
             )
         });
-        let tolerated = task.map.as_ref().map_or(0, |map| map.tolerate as usize);
         if let Some(summary) = &summary
-            && unsuccessful.len() > tolerated
+            && unsuccessful.len() > task.tolerated()
         {
             let only_cancelled = unsuccessful
                 .iter()
@@ -1019,7 +1317,7 @@ impl<'f> Exec<'f> {
         )
     }
 
-    /// Ends mapped task `i` without an output.
+    /// Ends mapped or spawned task `i` without an output.
     fn end_mapped(
         &mut self,
         i: usize,
@@ -1027,34 +1325,32 @@ impl<'f> Exec<'f> {
         state: TaskState,
         reason: &str,
     ) -> Result<(), Error> {
-        tracing::error!(run = %self.run_id, task = %self.nodes[i].name, error = %reason, "mapped task {state}");
+        tracing::error!(run = %self.run_id, task = %self.nodes[i].name, error = %reason, "task with instances {state}");
         self.mapped_failed = true;
         self.slots[i] = Slot::Finished(state);
         self.record_task(i, attempt, state, Some(reason), SCHEDULER, None)
     }
 
     /// Outputs of the dependencies of task `i`, `null` for those that did not
-    /// succeed. An instance has its element in place of the list.
+    /// succeed. An instance has its element in place of the list or of the task
+    /// that spawned it.
     fn inputs_of(&self, i: usize) -> BTreeMap<String, Value> {
         let node = &self.nodes[i];
-        let element = match (&node.task.map, &node.instance_of) {
-            (Some(map), Some((_, element))) => Some((map, element)),
-            _ => None,
-        };
-        self.plan.deps[i]
-            .iter()
-            .map(|&d| {
-                if let Some((map, element)) = element
-                    && self.nodes[d].name == map.over
-                {
-                    return (map.item.clone(), element.clone());
-                }
-                (
-                    self.nodes[d].name.clone(),
-                    self.outputs[d].clone().unwrap_or(Value::Null),
-                )
-            })
-            .collect()
+        let mut inputs = BTreeMap::new();
+        for &d in &self.plan.deps[i] {
+            let name = &self.nodes[d].name;
+            let is_list = node.task.map.as_ref().is_some_and(|map| &map.over == name);
+            let only_spawns = node.task.spawned.is_some() && !node.task.after.contains(name);
+            if node.instance_of.is_some() && (is_list || only_spawns) {
+                continue;
+            }
+            let output = self.outputs[d].clone().unwrap_or(Value::Null);
+            inputs.insert(name.clone(), output);
+        }
+        if let (Some(item), Some((_, element))) = (node.task.item(), &node.instance_of) {
+            inputs.insert(item.to_owned(), element.clone());
+        }
+        inputs
     }
 
     /// The key task `i` is cached under, or `None` when it is not cached.
@@ -1156,6 +1452,7 @@ impl<'f> Exec<'f> {
         };
 
         let cancel = CancellationToken::new();
+        let spawner = self.spawner_for(i);
         let mut ctx = TaskCtx {
             run_id: self.run_id.clone(),
             task: self.nodes[i].name.clone(),
@@ -1172,6 +1469,7 @@ impl<'f> Exec<'f> {
                 attempt: next_attempt,
                 secrets: Vec::new(),
             },
+            spawner: spawner.clone(),
             run_key: Arc::clone(&self.run_key),
         };
         let secrets = Arc::new(OnceLock::new());
@@ -1219,8 +1517,23 @@ impl<'f> Exec<'f> {
             cancel,
             stop: None,
             secrets,
+            spawner: Some(spawner),
         };
         self.record_task(i, next_attempt, TaskState::Running, None, SCHEDULER, None)
+    }
+
+    /// What the next attempt of task `i` spawns its tasks with.
+    fn spawner_for(&self, i: usize) -> Spawner {
+        let task = self.nodes[i].task;
+        let allowed = self.flow.tasks.iter().filter(|other| task.may_spawn(other));
+        let so_far = self.nodes.len() - self.flow.tasks.len();
+        Spawner {
+            task: self.nodes[i].name.clone(),
+            allowed: Arc::new(allowed.map(|other| other.name.clone()).collect()),
+            room: self.flow.max_instances.saturating_sub(so_far),
+            limit: self.flow.max_instances,
+            asked: Arc::new(Mutex::new(Some(Vec::new()))),
+        }
     }
 
     /// Runs the verifiers of task `i` on its stored output, one after another
@@ -1294,6 +1607,7 @@ impl<'f> Exec<'f> {
             cancel,
             stop: None,
             secrets: Arc::default(),
+            spawner: None,
         };
     }
 
@@ -1320,6 +1634,7 @@ impl<'f> Exec<'f> {
             checking,
             stop,
             secrets,
+            spawner,
             ..
         } = std::mem::replace(&mut self.slots[i], Slot::Finished(TaskState::Failed))
         else {
@@ -1333,6 +1648,12 @@ impl<'f> Exec<'f> {
             .into_iter()
             .flatten()
             .map(Arc::as_ref)
+            .collect();
+        let spawned: Vec<Request> = spawner
+            .map(|spawner| spawner.take())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(task, input)| (task, redact_value(input, &secrets)))
             .collect();
         let outcome = match outcome {
             Outcome::Ok(value) => Outcome::Ok(redact_value(value, &secrets)),
@@ -1351,8 +1672,19 @@ impl<'f> Exec<'f> {
             },
             other => other,
         };
+        // Another task may have used up the room it had when it started.
+        let instances = self.nodes.len() - self.flow.tasks.len() + spawned.len();
+        let outcome = match outcome {
+            Outcome::Ok(_) if !spawned.is_empty() && instances > self.flow.max_instances => {
+                Outcome::Err {
+                    message: too_many(self.flow.max_instances).to_string(),
+                    retry: false,
+                }
+            }
+            other => other,
+        };
         match outcome {
-            Outcome::Ok(value) => self.store_output(i, attempt, tries, value)?,
+            Outcome::Ok(value) => self.store_output(i, attempt, tries, value, spawned)?,
             Outcome::Checked(verdicts) => {
                 let hash = checking
                     .ok_or_else(|| Error::Corrupt("verdicts for an unchecked output".into()))?;
@@ -1436,15 +1768,18 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// Stores what the body returned. Without verifiers the task is finished,
-    /// with them it waits for their verdicts.
+    /// Stores what the body returned and spawned. Without verifiers the task is
+    /// finished, with them it waits for their verdicts.
     fn store_output(
         &mut self,
         i: usize,
         attempt: u32,
         tries: Tries,
         value: Value,
+        spawned: Vec<Request>,
     ) -> Result<(), Error> {
+        let children = self.new_instances(spawned)?;
+        self.nodes[i].spawns = !children.is_empty();
         let (hash, size) = self.store.put_blob(&self.run_id, &value)?;
         // A large output still succeeds, but the note in the history and the
         // log says why the store is growing.
@@ -1464,14 +1799,7 @@ impl<'f> Exec<'f> {
             self.cache_output(i, &hash)?;
             self.slots[i] = Slot::Finished(TaskState::Done);
         }
-        self.record_task(
-            i,
-            attempt,
-            TaskState::Done,
-            note.as_deref(),
-            SCHEDULER,
-            Some(&hash),
-        )
+        self.record_spawned(i, attempt, note.as_deref(), &hash, children)
     }
 
     /// The cached output for `key`, copied into this run under its own key,
@@ -1491,7 +1819,12 @@ impl<'f> Exec<'f> {
         Ok(Some((value, copy)))
     }
 
+    /// Keeps the output for later runs, unless the task spawned others, which
+    /// reusing the output alone would leave out.
     fn cache_output(&self, i: usize, hash: &str) -> Result<(), Error> {
+        if self.nodes[i].spawns {
+            return Ok(());
+        }
         let inputs = self.inputs_of(i);
         let dep_failures = self.failures_of(i)?;
         if let Some(key) = self.cache_key(i, &inputs, &dep_failures) {
@@ -1658,7 +1991,7 @@ impl<'f> Exec<'f> {
         )?;
         if task.on_reject == OnReject::Abort {
             let why = format!("run aborted, `{}` was rejected", self.nodes[i].name);
-            // The mapped task of a rejected instance fails with it, whatever it
+            // The task of a rejected instance fails with it, whatever it
             // tolerates, so that the run ends as failed.
             if let Some((group, _)) = self.nodes[i].instance_of
                 && let Slot::Mapped { attempt } = self.slots[group]

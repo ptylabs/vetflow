@@ -12,6 +12,7 @@ mod process;
 mod schedule;
 mod schema;
 mod secret;
+mod spawn;
 mod state;
 mod store;
 mod verify;
@@ -20,7 +21,7 @@ mod wake;
 pub use chain::Break;
 pub use daemon::Daemon;
 pub use engine::{Engine, RunReport};
-pub use flow::{Flow, Map, RunIf, Task, TaskCtx, TaskError};
+pub use flow::{Flow, Map, RunIf, Spawned, Task, TaskCtx, TaskError};
 pub use keys::KeyLocation;
 pub use location::{default_store, older_default_stores};
 pub use logs::{LogEntry, Logger};
@@ -28,6 +29,7 @@ pub use process::Process;
 pub use schedule::{Overlap, Schedule};
 pub use schema::STORE_FORMAT;
 pub use secret::{Secret, SecretRef};
+pub use spawn::Spawner;
 pub use state::{RunState, TaskState};
 pub use store::{
     Content, Control, HistoryEntry, ProjectProcess, Pruned, RegisteredProject, RunFilter, RunInfo,
