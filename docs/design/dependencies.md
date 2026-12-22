@@ -32,9 +32,10 @@ def plan(goal: str, ctx: vf.Context) -> None:
         ctx.spawn(do_step, step)
 ```
 
-A simpler form, one task instance per element of a list, is tracked in
-[#57](https://github.com/ptylabs/vetflow/issues/57), and retries per element
-inside one task in [#24](https://github.com/ptylabs/vetflow/issues/24).
+A simpler form works today, a task that runs
+[once per element of a list](../tasks.md#one-task-per-element-of-a-list). What
+is left of retries per element, for items too small to be tasks, is tracked in
+[#24](https://github.com/ptylabs/vetflow/issues/24).
 
 ## Types checked before the run
 

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -134,6 +135,85 @@ pub enum RunIf {
     AnyFailed,
 }
 
+pub(crate) type KeyFn = Arc<dyn Fn(&Value) -> Result<String, TaskError> + Send + Sync>;
+
+/// Makes a task run once per element of a list that an earlier task returns.
+#[derive(Clone)]
+pub struct Map {
+    /// The task that returns the list.
+    pub(crate) over: String,
+    /// The input name each instance reads its element under.
+    pub(crate) item: String,
+    pub(crate) key: Option<KeyFn>,
+    pub(crate) tolerate: u32,
+}
+
+impl Map {
+    /// One instance per element of the output of `task`, which each instance
+    /// reads as the input `item` in place of the whole list.
+    pub fn over(task: impl Into<String>, item: impl Into<String>) -> Self {
+        Self {
+            over: task.into(),
+            item: item.into(),
+            key: None,
+            tolerate: 0,
+        }
+    }
+
+    /// Names each instance after its element, as in `fetch[madrid]`, instead
+    /// of its position. Two elements with the same key fail the task.
+    /// Limit: names are metadata, readable without the master key, so a key
+    /// must not hold private data.
+    pub fn key<F>(mut self, key: F) -> Self
+    where
+        F: Fn(&Value) -> Result<String, TaskError> + Send + Sync + 'static,
+    {
+        self.key = Some(Arc::new(key));
+        self
+    }
+
+    /// How many instances may fail or be cancelled without failing the task.
+    /// Their outputs are left out of its list.
+    pub fn tolerate(mut self, failures: u32) -> Self {
+        self.tolerate = failures;
+        self
+    }
+
+    /// The name of each instance of the mapped task `task`, in order.
+    pub(crate) fn names(&self, task: &str, elements: &[Value]) -> Result<Vec<String>, TaskError> {
+        let mut names = Vec::with_capacity(elements.len());
+        let mut seen = HashSet::with_capacity(elements.len());
+        for (position, element) in elements.iter().enumerate() {
+            let key = match &self.key {
+                Some(key) => std::panic::catch_unwind(AssertUnwindSafe(|| key(element)))
+                    .unwrap_or_else(|panic| {
+                        Err(TaskError::msg(format!(
+                            "panicked: {}",
+                            panic_message(panic)
+                        )))
+                    })
+                    .map_err(|err| {
+                        TaskError::fatal(format!("the key of element {position} failed: {err}"))
+                    })?,
+                None => position.to_string(),
+            };
+            if !seen.insert(key.clone()) {
+                return Err(TaskError::fatal(format!(
+                    "two elements have the key `{key}`"
+                )));
+            }
+            names.push(format!("{task}[{key}]"));
+        }
+        Ok(names)
+    }
+}
+
+/// Whether `name` is how an instance of the mapped task `task` is called.
+pub(crate) fn is_instance(name: &str, task: &str) -> bool {
+    name.strip_prefix(task)
+        .is_some_and(|rest| rest.starts_with('[') && rest.ends_with(']'))
+}
+
 /// One unit of work: a body plus the options that control how it is run.
 #[derive(Clone)]
 pub struct Task {
@@ -150,6 +230,7 @@ pub struct Task {
     pub(crate) on_reject: OnReject,
     /// Who has to approve its outputs, if anyone.
     pub(crate) approval: Option<String>,
+    pub(crate) map: Option<Map>,
     pub(crate) body: TaskFn,
 }
 
@@ -172,6 +253,7 @@ impl Task {
             verifiers: Vec::new(),
             on_reject: OnReject::default(),
             approval: None,
+            map: None,
             body: Arc::new(move |ctx| Box::pin(body(ctx))),
         }
     }
@@ -262,6 +344,15 @@ impl Task {
         self
     }
 
+    /// Runs the task once per element of an earlier task's list. Each element
+    /// is an instance with its own state, attempts, verifiers and cache
+    /// entry, and the output of the task is the list of their outputs.
+    pub fn map(mut self, map: Map) -> Self {
+        self.after.push(map.over.clone());
+        self.map = Some(map);
+        self
+    }
+
     /// Part of the cache key.
     /// Limit: Rust task code is not hashed, so bump the version when the body changes.
     pub fn version(mut self, version: impl Into<String>) -> Self {
@@ -276,6 +367,7 @@ pub struct Flow {
     pub(crate) project: String,
     pub(crate) name: String,
     pub(crate) max_parallel: usize,
+    pub(crate) max_instances: usize,
     pub(crate) tasks: Vec<Task>,
 }
 
@@ -286,6 +378,7 @@ impl Flow {
             project: program_name(),
             name: name.into(),
             max_parallel: 4,
+            max_instances: 10_000,
             tasks: Vec::new(),
         }
     }
@@ -307,6 +400,13 @@ impl Flow {
     /// Maximum number of tasks running at the same time.
     pub fn max_parallel(mut self, n: usize) -> Self {
         self.max_parallel = n;
+        self
+    }
+
+    /// Maximum number of instances the mapped tasks of one run can have
+    /// together, 10,000 by default. A list that would pass it fails its task.
+    pub fn max_instances(mut self, n: usize) -> Self {
+        self.max_instances = n;
         self
     }
 
@@ -383,6 +483,27 @@ impl Flow {
                 }
             }
         }
+        for task in &self.tasks {
+            let Some(map) = &task.map else { continue };
+            let name = &task.name;
+            if task.after.contains(&map.item) && map.item != map.over {
+                return invalid(format!(
+                    "task `{name}` reads its element as `{}`, which is also a task it depends on",
+                    map.item
+                ));
+            }
+            // Its instances exist because the list does, so there is nothing
+            // to run when the task before it fails.
+            if task.run_if != RunIf::AllSucceeded {
+                return invalid(format!("mapped task `{name}` cannot have a run_if rule"));
+            }
+            if let Some(taken) = self.tasks.iter().find(|t| is_instance(&t.name, name)) {
+                return invalid(format!(
+                    "task `{}` is named like an instance of mapped task `{name}`",
+                    taken.name
+                ));
+            }
+        }
         let mut deps = vec![Vec::new(); self.tasks.len()];
         let mut dependents = vec![Vec::new(); self.tasks.len()];
         for (i, task) in self.tasks.iter().enumerate() {
@@ -440,6 +561,31 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
+    /// Adds instances of the mapped task `group` to the graph, between the
+    /// dependencies it was declared with and the task itself. Returns their
+    /// positions.
+    pub fn add_instances(&mut self, group: usize, names: &[String]) -> Vec<usize> {
+        let first = self.deps.len();
+        let instances: Vec<usize> = (first..first + names.len()).collect();
+        let before = self.deps[group].clone();
+        for (&i, name) in instances.iter().zip(names) {
+            self.deps.push(before.clone());
+            self.dependents.push(vec![group]);
+            self.index.insert(name.clone(), i);
+        }
+        for dep in before {
+            self.dependents[dep].extend(&instances);
+        }
+        self.deps[group].extend(&instances);
+        let at = self
+            .order
+            .iter()
+            .position(|&i| i == group)
+            .unwrap_or(self.order.len());
+        self.order.splice(at..at, instances.iter().copied());
+        instances
+    }
+
     /// Every task reachable from `start` through dependents, excluding `start`.
     pub fn downstream(&self, start: usize) -> Vec<usize> {
         let mut seen = vec![false; self.deps.len()];

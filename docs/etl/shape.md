@@ -66,7 +66,9 @@ details.
 
 ## Fan out with a factory
 
-When a flow does the same thing for several sources, such as four feeds or
+When the list of sources comes from another task,
+[one task per element of it](../tasks.md#one-task-per-element-of-a-list) is the
+way. When you know the sources as you write the flow, such as four feeds or
 three regions, write the function once and make one task per source. Each
 source then fails, retries and shows up in the history on its own.
 

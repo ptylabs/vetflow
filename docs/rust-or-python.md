@@ -12,6 +12,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | | Rust | Python |
 | --- | --- | --- |
 | Flows, dependencies, parallel tasks | Yes | Yes |
+| One instance of a task per element of a list | `Task::map` | `map` on the task |
 | Cache, retries with their delay, timeouts | Yes | Yes |
 | Resume after a crash | Yes | Yes |
 | Daemon with cron schedules | Yes | Yes, `vf.serve` |
