@@ -81,15 +81,16 @@ right after a bump, and the Python package takes the same version from it.
 
 | Channel | Tag | Created |
 | --- | --- | --- |
-| canary | `vX.Y.Z-canary.N` | Automatically, on every update of `main` |
 | alpha | `vX.Y.Z-alpha.N` | Manually, from the `Tag` workflow |
 | beta | `vX.Y.Z-beta.N` | Manually, from the `Tag` workflow |
 | release | `vX.Y.Z` | Automatically, by the `Release` workflow, when a new version reaches `main` |
 
 A release starts with a pull request that bumps the workspace version, opened
 by `scripts/bump_version.py`. Merging it publishes the version to PyPI and
-crates.io. Until the next bump, canaries carry the next patch version, so they
-never sort before a version that is already out. The steps of a release are in
+crates.io. Until the next bump, alpha and beta tags carry the next patch
+version, so they never sort before a version that is already out. Older
+`canary` tags come from a time when every update of `main` was tagged, and no
+new ones are made. The steps of a release are in
 [docs/releasing.md](docs/releasing.md).
 
 ## Changing the store

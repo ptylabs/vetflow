@@ -1,8 +1,7 @@
 name: Tag
 
+# Pre-release tags are only made by hand, when a commit is worth pointing at.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       channel:
@@ -22,8 +21,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
-      # canary on every push, alpha or beta when run by hand.
-      CHANNEL: ${{ inputs.channel || 'canary' }}
+      CHANNEL: ${{ inputs.channel }}
     steps:
       - uses: actions/checkout@v7
         with:
