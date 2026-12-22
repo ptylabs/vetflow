@@ -427,6 +427,29 @@ task error with `?`, and `TaskError::msg` builds one from a message.
 `Engine::run` returns a `RunReport` with the same fields as the Python report,
 and `Engine::resume` continues a run.
 
+A task can also declare the JSON Schema of what it returns and of what it
+reads. With [schemars](https://docs.rs/schemars) both come from the Rust types.
+
+```rust
+let flow = Flow::new("etl")
+    .task(Task::new("extract", extract).returns(schema_for!(Vec<Row>)))
+    .task(
+        Task::new("load", load)
+            .after(["extract"])
+            .reads("extract", schema_for!(Vec<Row>)),
+    );
+```
+
+A flow where the two cannot match is refused before anything runs, with a
+message such as ``task `load` cannot read what `extract` gives it, which at
+`[].id` is a string where it needs an integer``. Reading only some fields of a
+larger object is fine. Each thing the first task may return has to be
+readable, so an output that can be null needs an `Option` on the other side,
+and so does the output of a task that may not have succeeded, as with
+`after_any` or a `run_if`. An input that no task declares is not checked. The
+output itself is not compared with its schema while the flow runs, unless the
+task uses [`Task::schema`](verification.md).
+
 A task body must not block. While it runs synchronous work without reaching
 an `await`, it holds a runtime thread, the other tasks of the run wait, and the
 reservation that marks the run as alive is renewed late. Heavy synchronous
