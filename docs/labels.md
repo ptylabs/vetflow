@@ -8,6 +8,22 @@ one of them would send it where it must not go.
 
 ## Labels and policies
 
+```python
+@vf.task(labels="pii")
+def customers() -> list[Customer]:
+    return read_customers()
+
+
+@vf.task(sends_to="openai")
+def summary(customers: list[Customer]) -> str:
+    return write_summary(customers)
+
+
+flow = vf.Flow("crm", [customers, summary], policies=[vf.deny("pii", to="openai")])
+```
+
+The same flow in Rust.
+
 ```rust
 let flow = Flow::new("crm")
     .task(Task::new("customers", read_customers).labels(["pii"]))
@@ -18,12 +34,11 @@ let flow = Flow::new("crm")
 `labels` goes on the task that brings the data in, and any text works as a
 label. From there it reaches every task that runs after that one, and those
 after them, without repeating it. `sends_to` says where the body of a task
-sends what it handles, with names of your own choice, and `policy` says where
-a label must not go. `Policy::deny("pii")` without `to` denies every
-destination.
+sends what it handles, with names of your own choice, and the policy says
+where a label must not go. Without `to` it denies every destination.
 
-This flow does not start. Neither `run`, `check` nor the daemon accept it, and
-the error says why.
+This flow does not start, neither by hand nor on a schedule, and the error
+says why. From Python it is a `ValueError`.
 
 ```text
 invalid flow crm: task `summary` sends to `openai` what it reads from
@@ -43,6 +58,12 @@ the one that such a flow brings with it holds inside it.
 A task that anonymises what it reads declares it with `removes`, and the tasks
 after it no longer handle that label.
 
+```python
+@vf.task(removes="pii", sends_to=[], verify=[vf.check(no_names_left)])
+def anonymise(customers: list[Customer]) -> list[Purchase]:
+    return strip_names(customers)
+```
+
 ```rust
 Task::new("anonymise", strip_names)
     .after(["customers"])
@@ -58,9 +79,12 @@ check never saw keeps it, and that is what the task spawns others with, and
 the reasons it fails with, which a task with `run_if` or one after a tolerated
 failure can read.
 
-The verifiers of a task look at its output and at what it read, so a judge
-sends them to its model. `verifiers_send_to(["anthropic"])` declares that, and
-policies treat it like any other destination.
+A [judge](verification.md#judges) sends the output to its model, so policies
+treat that model as one more destination of the task. `vf.judge` declares it
+by itself, as `anthropic`, as `openai`, or as the host of the `base_url` when
+the model runs on another server, such as `localhost`. A judge written in Rust
+declares it with `verifiers_send_to(["anthropic"])` on its task. Neither
+speaks for the body, which still needs its own `sends_to`.
 
 ## Seeing them
 
@@ -77,5 +101,6 @@ vetflow checks what tasks declare. A task that sends data somewhere and does
 not say so is not stopped, because its body can reach the network like the
 rest of your program. The labels are about whole outputs, so a task counts as
 reading everything of the tasks it runs after, even if it only uses a
-harmless field. The parameters of a run have no labels. If they hold personal
-data, put the label on the tasks that read them.
+harmless field or waits for them with `depends_on`. The parameters of a run
+have no labels. If they hold personal data, put the label on the tasks that
+read them.

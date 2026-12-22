@@ -20,7 +20,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Resume after a crash | Yes | Yes |
 | Daemon with cron schedules | Yes | Yes, `vf.serve` |
 | Secrets from the environment, a file or the OS keyring | Yes | Yes |
-| [Labels on data](labels.md) and policies on where it may go | `labels`, `removes`, `sends_to`, `Flow::policy` | Not yet |
+| [Labels on data](labels.md) and policies on where it may go | `labels`, `removes`, `sends_to`, `Flow::policy` | The same options on the task, `policies` with `vf.deny` |
 | Task logs | `ctx.log` | `vf.log` |
 | Programs as tasks, with the `process` runner | `Task::process` | Not yet |
 | Cooperative cancellation (`ctx.cancel`) | Yes | Not yet |
