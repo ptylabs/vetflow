@@ -369,24 +369,40 @@ async task while it runs, so that kind of work belongs in a plain task.
 ## A flow inside another one
 
 A flow that is useful by itself, such as one that cleans some sales and writes
-a report, can be a task of a larger one. `Task::flow` takes the flow and the
-name of the task inside it whose output is the output of the whole.
+a report, can be a task of a larger one. `as_task` takes the task inside it
+whose output is the output of the whole.
 
-```rust
-let weekly = Flow::new("weekly")
-    .task(sales)
-    .task(
-        Task::flow("report", report, "write")
-            .after(["sales"])
-            .params(|inputs, _| Ok(json!({ "rows": inputs["sales"] }))),
-    )
-    .task(send.after(["report"]));
+```python
+@vf.task
+def clean(sales: list[Sale], least: float = 0) -> list[Sale]: ...
+
+
+@vf.task
+def write(clean: list[Sale], title: str) -> str: ...
+
+
+report = vf.Flow("report", [clean, write])
+
+
+@vf.task
+def send(report: str) -> None: ...
+
+
+weekly = vf.Flow("weekly", [sales, report.as_task(output=write), send])
+vf.run(weekly, title="Week 1")
 ```
 
-`params` makes the params of the inner flow from the outputs of the tasks
-before it and the params of the run. Without it the inner flow gets the params
-of the run. The same flow can be added more than once under different names,
-such as one report per shop, and it can have flows inside too.
+The run parameters of the inner flow are found by name, like those of a task.
+`sales` is a task of `weekly`, so `clean` gets its output, and `title` is not,
+so it comes from `vf.run`. `params` gives them something else, which is how one
+flow serves several times. A task stands for its output, and anything else is
+the value itself.
+
+```python
+madrid = report.as_task(
+    output=write, name="madrid", params={"sales": madrid_sales, "title": "Madrid"}
+)
+```
 
 The inner tasks join the same run as `report/clean` and `report/write`. They
 start once `report` could, and `report` ends when all of them have. It fails if
@@ -403,9 +419,21 @@ share it with the runs of the inner flow by itself, as long as they are in the
 same project.
 
 A flow used as a task takes dependencies and
-[conditions](conditions.md), but no `run_if`. Retries, timeouts, the cache,
-secrets and verifiers go on the tasks inside it. Its schedules are not used. It
-cannot be mapped over a list either.
+[conditions](conditions.md) in `depends_on`, but no `run_if`. Retries, timeouts,
+the cache, secrets and verifiers go on the tasks inside it. Its schedules are
+not used. It cannot be mapped over a list either.
+
+In Rust the same thing is `Task::flow`, whose `params` takes a function that
+makes the params of the inner flow from the outputs of the tasks before it and
+the params of the run. Without it the inner flow gets the params of the run.
+
+```rust
+Task::flow("report", report, "write")
+    .after(["sales"])
+    .params(|inputs, params| {
+        Ok(json!({ "sales": inputs["sales"], "title": params["title"] }))
+    })
+```
 
 ## Running a flow
 
