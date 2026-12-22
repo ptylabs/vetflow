@@ -84,6 +84,10 @@ rejection that `vf.repair` can act on, as
 [Checking outputs](verification.md)
 shows. Without hints, a task takes and returns plain JSON values.
 
+A hint can ask for more than a type with `Annotated`, as pydantic does. A
+parameter `amount: Annotated[int, pydantic.Field(gt=0)]` fails the task when it
+gets 0.
+
 The hints are also compared with each other before the run starts, so that two
 tasks that disagree do not find out after an hour of work. If `extract`
 returns `list[Row] | None` and `clean` takes `list[Row]`, the run is refused
