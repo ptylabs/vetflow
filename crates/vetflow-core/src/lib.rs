@@ -20,7 +20,7 @@ mod wake;
 pub use chain::Break;
 pub use daemon::Daemon;
 pub use engine::{Engine, RunReport};
-pub use flow::{Flow, RunIf, Task, TaskCtx, TaskError};
+pub use flow::{Flow, Map, RunIf, Task, TaskCtx, TaskError};
 pub use keys::KeyLocation;
 pub use location::{default_store, older_default_stores};
 pub use logs::{LogEntry, Logger};

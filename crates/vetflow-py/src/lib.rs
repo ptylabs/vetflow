@@ -13,8 +13,8 @@ use pyo3::types::{PyCFunction, PyDict, PyTuple};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Error, Flow, Logger, OnReject, Overlap, RunIf, RunReport,
-    Schedule, SecretRef, Task, TaskCtx, TaskError, Usage, Verdict, VerifyCtx,
+    CancellationToken, Daemon, Engine, Error, Flow, Logger, Map, OnReject, Overlap, RunIf,
+    RunReport, Schedule, SecretRef, Task, TaskCtx, TaskError, Usage, Verdict, VerifyCtx,
 };
 
 /// A flow as declared in Python, read from the attributes of `vetflow.Flow`.
@@ -23,6 +23,7 @@ struct FlowSpec {
     project: String,
     name: String,
     max_parallel: usize,
+    max_instances: usize,
     #[pyo3(attribute("_specs"))]
     tasks: Vec<TaskSpec>,
     #[pyo3(attribute("_schedules"))]
@@ -47,8 +48,20 @@ struct TaskSpec {
     verifiers: Vec<String>,
     on_reject: (String, u32),
     approval: Option<String>,
+    map: Option<MapSpec>,
+    instance_key: Py<PyAny>,
     call: Py<PyAny>,
     verify: Py<PyAny>,
+}
+
+/// How a task maps over a list, added with `Task.map`. When it is `keyed`,
+/// `instance_key` of the task takes an element as JSON text and returns its key.
+#[derive(FromPyObject)]
+struct MapSpec {
+    over: String,
+    item: String,
+    tolerate: u32,
+    keyed: bool,
 }
 
 /// Where a secret comes from, read from `vetflow.secret.SecretRef`.
@@ -247,7 +260,8 @@ fn store_or_default(store: Option<PathBuf>) -> PyResult<PathBuf> {
 fn build_flow(spec: FlowSpec) -> PyResult<Flow> {
     let mut flow = Flow::new(spec.name)
         .in_project(spec.project)
-        .max_parallel(spec.max_parallel);
+        .max_parallel(spec.max_parallel)
+        .max_instances(spec.max_instances);
     for task_spec in spec.tasks {
         flow = flow.task(task(task_spec)?);
     }
@@ -323,6 +337,21 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
     };
     if let Some(by) = spec.approval {
         task = task.approve(by);
+    }
+    if let Some(spec_map) = spec.map {
+        let mut map = Map::over(spec_map.over, spec_map.item).tolerate(spec_map.tolerate);
+        if spec_map.keyed {
+            let instance_key = spec.instance_key;
+            map = map.key(move |element| {
+                Python::attach(|py| {
+                    instance_key
+                        .call1(py, (element.to_string(),))?
+                        .extract::<String>(py)
+                })
+                .map_err(|err: PyErr| TaskError::msg(err.to_string()))
+            });
+        }
+        task = task.map(map);
     }
     Ok(task.on_reject(on_reject))
 }

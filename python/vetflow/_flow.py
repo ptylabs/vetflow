@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
+import copy
 import hashlib
 import inspect
 import json
@@ -55,6 +56,16 @@ class Failures(dict[str, str]):
     """
 
     __module__ = "vetflow"
+
+
+@dataclass(frozen=True)
+class _Map:
+    """How a task maps over a list, as ``Task.map`` was called."""
+
+    over: str
+    item: str | None
+    key: Callable[[Any], str] | None
+    tolerate: int
 
 
 class Task:
@@ -120,6 +131,39 @@ class Task:
                     f"{self.name} declares the secret {name} but has no parameter"
                     " with that name"
                 )
+        self.mapping: _Map | None = None
+
+    def map(
+        self,
+        over: Task | str,
+        *,
+        item: str | None = None,
+        key: Callable[[Any], str] | None = None,
+        tolerate: int = 0,
+    ) -> Task:
+        """This task run once per element of the list that ``over`` returns.
+
+        Each element is an instance with its own state, retries, timeout,
+        verifiers and cache entry, named ``fetch[0]``, ``fetch[1]`` and so on.
+        A later task with a parameter named like this one gets the list of
+        their outputs, in order.
+
+        ``item`` is the parameter that receives the element, and is only
+        needed when the function has more than one that could be it. ``key``
+        takes an element and returns the name of its instance, as in
+        ``fetch[madrid]``. Names can be read without the master key of the
+        store, so a key must not hold private data. ``tolerate`` is how many
+        instances may fail without failing the task, and their outputs are
+        left out of the list.
+        """
+        if not isinstance(tolerate, int) or tolerate < 0:
+            raise ValueError(f"tolerate must be 0 or more, not {tolerate!r}")
+        if item is not None and item not in self.parameters:
+            raise TypeError(f"{self.name} has no parameter {item} for the element")
+        mapped = copy.copy(self)
+        name = over.name if isinstance(over, Task) else over
+        mapped.mapping = _Map(name, item, key, tolerate)
+        return mapped
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.fn(*args, **kwargs)
@@ -194,7 +238,8 @@ def task(
 
 @dataclass(frozen=True)
 class Report:
-    """How a run ended. ``outputs`` holds the JSON output of each finished task."""
+    """How a run ended. ``outputs`` holds the JSON output of each finished task.
+    The instances of a mapped task are in it too, as ``fetch[0]``."""
 
     run_id: str
     state: str
@@ -248,10 +293,10 @@ class RunFailed(Exception):
         waiting = [name for name, state in report.tasks.items() if state == "waiting"]
         message = f"run {report.run_id} {report.state}"
         if failed:
-            message += f" at {', '.join(failed)}"
+            message += f" at {_some(failed)}"
         if waiting:
             message += (
-                f" for a person to decide on {', '.join(waiting)} with"
+                f" for a person to decide on {_some(waiting)} with"
                 " `vetflow approve` or `vetflow reject`"
             )
         if report.state == "paused":
@@ -260,8 +305,17 @@ class RunFailed(Exception):
         super().__init__(message)
 
 
+def _some(names: list[str]) -> str:
+    """The names in one line, only the first ten when a mapped task has more."""
+    more = len(names) - 10
+    return ", ".join(names[:10]) + (f" and {more} more" if more > 0 else "")
+
+
 class Flow:
     """A named set of tasks, up to ``max_parallel`` running at once.
+
+    ``max_instances`` limits how many instances the mapped tasks of one run can
+    have together. A list that would pass it fails its task.
 
     ``project`` defaults to the name in the nearest ``pyproject.toml``, and two
     projects never share cached outputs.
@@ -273,16 +327,20 @@ class Flow:
         tasks: Iterable[Task],
         *,
         max_parallel: int = 4,
+        max_instances: int = 10_000,
         project: str | None = None,
     ) -> None:
         if not isinstance(max_parallel, int) or max_parallel < 1:
             raise ValueError(f"max_parallel must be at least 1, not {max_parallel!r}")
+        if not isinstance(max_instances, int) or max_instances < 1:
+            raise ValueError(f"max_instances must be at least 1, not {max_instances!r}")
         if project is None:
             project = _default_project(_caller_folder())
         self.project = project
         self.name = name
         self.tasks = list(tasks)
         self.max_parallel = max_parallel
+        self.max_instances = max_instances
         for t in self.tasks:
             if not isinstance(t, Task):
                 raise TypeError(f"{t!r} is not a task, decorate it with @vf.task")
@@ -458,6 +516,16 @@ class _Schedule:
     overlap: str
 
 
+@dataclass(frozen=True)
+class _MapSpec:
+    """What the Rust side reads from ``Task.map``."""
+
+    over: str
+    item: str
+    tolerate: int
+    keyed: bool
+
+
 class _Spec:
     """What the Rust side reads from a task."""
 
@@ -498,12 +566,17 @@ class _Spec:
             for p in task.parameters
             if p not in self.from_tasks and p not in task.secrets and p not in special
         ]
+        self.map = self._mapping(task.mapping) if task.mapping else None
         self.after = self.from_tasks + [
             d for d in task.depends_on if d not in self.from_tasks
         ]
+        # A mapped task has one element of the list in place of the list.
+        visible = [d for d in self.after if self.map is None or d != self.map.over]
+        if self.map is not None:
+            visible.append(self.map.item)
         for verifier in task.verifiers:
             for seen in verifier.sees:
-                if seen not in self.after:
+                if seen not in visible:
                     raise TypeError(
                         f"{task.name}: verifier `{verifier.name}` sees `{seen}`,"
                         " which the task does not run after"
@@ -517,6 +590,48 @@ class _Spec:
         # With vf.schema an output that breaks the hint is a rejection instead
         # of an error.
         self.checks_output = not any(v.schema for v in task.verifiers)
+
+    def _mapping(self, mapping: _Map) -> _MapSpec:
+        """Finds the parameter that takes the element and leaves it out of
+        the ones read from tasks and from the run."""
+        name, over = self.task.name, mapping.over
+        item = mapping.item
+        if item is None:
+            if over in self.from_tasks:
+                raise TypeError(
+                    f"{name} maps over {over}, so each instance gets one element and"
+                    f" never the list. Rename the parameter {over}, or pass"
+                    f" item={over!r} when it is the one for the element"
+                )
+            if len(self.from_params) != 1:
+                found = ", ".join(self.from_params) or "none"
+                raise TypeError(
+                    f"{name} maps over {over} and needs to know which parameter gets"
+                    f" the element. Pass item=, since the ones it could be are {found}"
+                )
+            (item,) = self.from_params
+        elif item not in self.from_params and item != over:
+            raise TypeError(
+                f"{name}: {item} cannot get the element, since it already gets"
+                " something else"
+            )
+        self.from_params = [p for p in self.from_params if p != item]
+        self.from_tasks = [p for p in self.from_tasks if p != item]
+        return _MapSpec(over, item, mapping.tolerate, mapping.key is not None)
+
+    # The engine calls this from one of its own threads, like ``call``.
+    def instance_key(self, element: str) -> str:  # pragma: no cover
+        """The key of an element, given as JSON text. Called by the engine."""
+        assert self.map is not None
+        assert self.task.mapping is not None and self.task.mapping.key is not None
+        value = json.loads(element)
+        adapter = self.inputs[self.map.item]
+        if adapter is not None:
+            value = adapter.validate_python(value)
+        key = self.task.mapping.key(value)
+        if not isinstance(key, str):
+            raise TypeError(f"it returned {type(key).__name__} and not str")
+        return key
 
     # The engine calls this from one of its own threads, which coverage
     # cannot trace, so it only hands the work to threads that it can.

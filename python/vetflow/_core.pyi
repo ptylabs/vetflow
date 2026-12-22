@@ -17,6 +17,16 @@ class _SecretRef(Protocol):
     account: str | None
     version: str | None
 
+class _MapSpec(Protocol):
+    @property
+    def over(self) -> str: ...
+    @property
+    def item(self) -> str: ...
+    @property
+    def tolerate(self) -> int: ...
+    @property
+    def keyed(self) -> bool: ...
+
 class _TaskSpec(Protocol):
     name: str
     after: list[str]
@@ -29,6 +39,8 @@ class _TaskSpec(Protocol):
     run_if: str
     verifiers: list[str]
     on_reject: tuple[str, int]
+    map: _MapSpec | None
+    def instance_key(self, element: str) -> str: ...
     def call(
         self,
         inputs: str,
@@ -52,6 +64,7 @@ class _FlowSpec(Protocol):
     project: str
     name: str
     max_parallel: int
+    max_instances: int
     _specs: list[_TaskSpec]
     _schedules: list[_ScheduleSpec]
 
