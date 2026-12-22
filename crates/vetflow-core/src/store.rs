@@ -1070,13 +1070,26 @@ impl Store {
     /// keeps a process that stalled past its lease from writing over the one
     /// that took the run, which could otherwise reopen a finished task.
     pub(crate) fn record(&self, t: &Transition<'_>, owner: &str) -> Result<(), Error> {
-        let key = self.run_key(t.run_id)?;
+        self.record_all(t.run_id, std::slice::from_ref(t), owner)
+    }
+
+    /// Like [`Store::record`], for several transitions of `run_id` that a
+    /// crash must not separate.
+    pub(crate) fn record_all(
+        &self,
+        run_id: &str,
+        transitions: &[Transition<'_>],
+        owner: &str,
+    ) -> Result<(), Error> {
+        let key = self.run_key(run_id)?;
         let tx = rusqlite::Transaction::new_unchecked(
             &self.conn,
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        ensure_owner(&tx, t.run_id, owner)?;
-        append(&tx, &key, t, &[])?;
+        ensure_owner(&tx, run_id, owner)?;
+        for t in transitions {
+            append(&tx, &key, t, &[])?;
+        }
         tx.commit()?;
         Ok(())
     }

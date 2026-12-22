@@ -1,7 +1,7 @@
 //! `vetflow watch`: follows a run live until it ends, drawing a line per task
 //! in a terminal and printing each change as a line otherwise.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -71,19 +71,30 @@ fn live(store: &Store, run_id: &str, info: &RunInfo) -> Result<RunState> {
             output::or_dash(run.state),
             output::or_dash(run.duration_ms.map(output::duration)),
         ));
-        let tasks = view::tasks(&history, now);
+        let tasks = view::fold(view::tasks(&history, now));
         let width = tasks
             .iter()
             .map(|t| t.task.chars().count())
             .max()
             .unwrap_or(0);
+        let listed: HashSet<&str> = tasks.iter().map(|t| t.task.as_str()).collect();
+        bars.retain(|task, bar| {
+            let keep = listed.contains(task.as_str());
+            if !keep {
+                lines.remove(bar);
+            }
+            keep
+        });
+        // Instances appear while the run goes on, each after the one before.
+        let mut above = header.clone();
         for task in &tasks {
             let bar = bars.entry(task.task.clone()).or_insert_with(|| {
-                let bar = lines.add(ProgressBar::new_spinner());
+                let bar = lines.insert_after(&above, ProgressBar::new_spinner());
                 bar.enable_steady_tick(POLL);
                 bar
             });
             draw(bar, task, width);
+            above = bar.clone();
         }
         if let Some(state) = done {
             for bar in bars.values() {
@@ -106,6 +117,9 @@ fn draw(bar: &ProgressBar, task: &TaskRow, width: usize) {
     let mut text = format!("{:<width$}  {:<9}", task.task, task.state);
     if let Some(ms) = task.attempt_ms {
         text.push_str(&format!("  {}", output::duration(ms)));
+    }
+    if let Some(instances) = task.instances {
+        text.push_str(&format!("  {} of {}", instances.succeeded, instances.total));
     }
     if task.attempt > 1 {
         text.push_str(&format!("  attempt {}", task.attempt));

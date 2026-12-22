@@ -1,6 +1,6 @@
 //! Turns the history of a run into current and previous states and timings.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
 use vetflow_core::{HistoryEntry, RunState, TaskState, VerdictEntry};
@@ -27,6 +27,16 @@ pub struct TaskRow {
     pub cached: bool,
     /// Why the last transition happened, such as the error that failed it.
     pub reason: Option<String>,
+    /// For an instance of a mapped task, the name of that task.
+    pub instance_of: Option<String>,
+    /// For a mapped task whose list is known, its instances.
+    pub instances: Option<Instances>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+pub struct Instances {
+    pub total: usize,
+    pub succeeded: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -39,7 +49,8 @@ pub struct RunRow {
 }
 
 /// Task rows in order of first appearance, which is topological order since
-/// the engine records every task as pending when a run starts.
+/// the engine records every task as pending when a run starts. The instances
+/// of a mapped task, which appear later, come right after it.
 pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
     let mut rows: Vec<TaskRow> = Vec::new();
     let mut index: HashMap<&str, usize> = HashMap::new();
@@ -61,6 +72,8 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
                 attempt_ms: None,
                 cached: false,
                 reason: None,
+                instance_of: None,
+                instances: None,
             });
             attempts.push((None, None));
             rows.len() - 1
@@ -73,6 +86,10 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
         row.reason = entry.reason.clone();
         row.attempt = row.attempt.max(entry.attempt);
         let state = entry.state.parse::<TaskState>().ok();
+        // Only a mapped task has an output while it runs, the list it maps.
+        if state == Some(TaskState::Running) && entry.output.is_some() {
+            row.instances = Some(Instances::default());
+        }
         if state == Some(TaskState::Running) {
             row.started_at.get_or_insert(entry.at);
             attempts[i] = (Some(entry.at), None);
@@ -91,7 +108,63 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
             .map(|first| row.finished_at.unwrap_or(now) - first);
         row.attempt_ms = start.map(|start| end.unwrap_or(now) - start);
     }
-    rows
+    group_instances(rows, &index)
+}
+
+/// Links each instance with its mapped task and places it after it.
+fn group_instances(mut rows: Vec<TaskRow>, index: &HashMap<&str, usize>) -> Vec<TaskRow> {
+    let mut places: Vec<usize> = (0..rows.len()).collect();
+    for i in 0..rows.len() {
+        let Some(mapped) = mapped_task(&rows, index, &rows[i].task) else {
+            continue;
+        };
+        places[i] = mapped;
+        rows[i].instance_of = Some(rows[mapped].task.clone());
+        let succeeded = rows[i]
+            .state
+            .parse::<TaskState>()
+            .is_ok_and(TaskState::succeeded);
+        if let Some(instances) = &mut rows[mapped].instances {
+            instances.total += 1;
+            instances.succeeded += usize::from(succeeded);
+        }
+    }
+    let mut placed: Vec<(usize, TaskRow)> = places.into_iter().zip(rows).collect();
+    // The sort is stable and a mapped task is recorded before its instances.
+    placed.sort_by_key(|(place, _)| *place);
+    placed.into_iter().map(|(_, row)| row).collect()
+}
+
+/// The position of the mapped task that `name`, such as `fetch[3]`, is an
+/// instance of.
+fn mapped_task(rows: &[TaskRow], index: &HashMap<&str, usize>, name: &str) -> Option<usize> {
+    let name = name.strip_suffix(']')?;
+    name.match_indices('[').find_map(|(at, _)| {
+        let mapped = *index.get(&name[..at])?;
+        rows[mapped].instances.is_some().then_some(mapped)
+    })
+}
+
+/// How many instances of a mapped task are listed one by one.
+const LISTED_INSTANCES: usize = 20;
+
+/// Leaves out the instances with nothing to tell, those that succeeded or
+/// have not started, of the mapped tasks with more than twenty.
+pub fn fold(rows: Vec<TaskRow>) -> Vec<TaskRow> {
+    let large: HashSet<String> = rows
+        .iter()
+        .filter(|row| row.instances.is_some_and(|i| i.total > LISTED_INSTANCES))
+        .map(|row| row.task.clone())
+        .collect();
+    rows.into_iter()
+        .filter(|row| {
+            let of_large = row
+                .instance_of
+                .as_ref()
+                .is_some_and(|mapped| large.contains(mapped));
+            !(of_large && matches!(row.state.as_str(), "done" | "verified" | "pending"))
+        })
+        .collect()
 }
 
 pub fn run(history: &[HistoryEntry], now: i64) -> RunRow {
@@ -169,6 +242,56 @@ mod tests {
             output: None,
             at,
         }
+    }
+
+    /// `load` over a list, with `instances` of them, before `report`.
+    fn mapped_history(instances: usize) -> Vec<HistoryEntry> {
+        let mut history = vec![
+            entry(1, Some("load"), 0, "pending", 0),
+            entry(2, Some("report"), 0, "pending", 0),
+            // A task that only looks like an instance.
+            entry(3, Some("report[x]"), 0, "pending", 0),
+            entry(4, Some("load"), 1, "running", 0),
+        ];
+        history[3].output = Some("list".into());
+        for i in 0..instances {
+            let name = format!("load[{i}]");
+            history.push(entry(5, Some(&name), 0, "pending", 0));
+        }
+        history
+    }
+
+    #[test]
+    fn places_instances_after_their_mapped_task() {
+        let mut history = mapped_history(2);
+        history.push(entry(6, Some("load[1]"), 1, "running", 0));
+        history.push(entry(7, Some("load[1]"), 1, "done", 0));
+        let rows = tasks(&history, 0);
+        let names: Vec<_> = rows.iter().map(|r| r.task.as_str()).collect();
+        assert_eq!(names, ["load", "load[0]", "load[1]", "report", "report[x]"]);
+        assert_eq!(
+            rows[0].instances,
+            Some(Instances {
+                total: 2,
+                succeeded: 1
+            })
+        );
+        assert_eq!(rows[1].instance_of.as_deref(), Some("load"));
+        assert_eq!(rows[4].instance_of, None);
+        assert_eq!(fold(rows.clone()), rows, "two instances are few enough");
+    }
+
+    #[test]
+    fn folds_many_instances_down_to_those_with_something_to_tell() {
+        let mut history = mapped_history(21);
+        history.push(entry(6, Some("load[3]"), 1, "running", 0));
+        history.push(entry(7, Some("load[4]"), 1, "failed", 0));
+        history.push(entry(8, Some("load[5]"), 1, "done", 0));
+        let names: Vec<_> = fold(tasks(&history, 0))
+            .into_iter()
+            .map(|r| r.task)
+            .collect();
+        assert_eq!(names, ["load", "load[3]", "load[4]", "report", "report[x]"]);
     }
 
     #[test]
