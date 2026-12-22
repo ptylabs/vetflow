@@ -372,7 +372,7 @@ detail.
 | `verified` | Done, and every verifier passed |
 | `waiting` | Done, and waiting for a person to approve or reject the output |
 | `failed` | Its last attempt failed or was rejected, and it has no attempts left |
-| `skipped` | A task it needs did not finish |
+| `skipped` | A task it needs did not finish, or it runs [only sometimes](conditions.md) and this was not one of them |
 | `cancelled` | Stopped by a user |
 
 A run is `running`, `paused`, `waiting`, `succeeded`, `failed` or
