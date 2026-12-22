@@ -20,21 +20,12 @@ depends only on it. Tasks that run after their dependencies fail, for clean-up
 or alerts, are discussed in
 [#58](https://github.com/ptylabs/vetflow/issues/58).
 
-## Dynamic tasks
+## Retries inside a task
 
-A task can emit new tasks while it runs. They are stored, cached, verified and
-replayed like static ones.
-
-```python
-@vf.task
-def plan(goal: str, ctx: vf.Context) -> None:
-    for step in agent.plan(goal):
-        ctx.spawn(do_step, step)
-```
-
-A simpler form works today, a task that runs
-[once per element of a list](../tasks.md#one-task-per-element-of-a-list). What
-is left of retries per element, for items too small to be tasks, is tracked in
+Tasks made while the run goes on work today, [one per element of a
+list](../tasks.md#one-task-per-element-of-a-list) or [added by another
+task](../tasks.md#tasks-that-add-tasks). What is left is retries per element
+for items too small to be tasks, tracked in
 [#24](https://github.com/ptylabs/vetflow/issues/24).
 
 ## Types checked before the run
