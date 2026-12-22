@@ -64,6 +64,7 @@ class Verifier:
         own_type: bool = False,
         sees: Iterable[str] = (),
         approval: str | None = None,
+        sends_to: str | None = None,
     ) -> None:
         self.name = name
         # Returns the feedback of a rejection, or None when the output passes.
@@ -80,6 +81,8 @@ class Verifier:
         # Who has to approve the output, for ``vf.approve``, which the engine
         # handles itself instead of calling ``fn``.
         self.approval = approval
+        # Where it sends what it looks at, for policies on labelled data.
+        self.sends_to = sends_to
 
     def __repr__(self) -> str:
         return f"<vetflow verifier {self.name}>"

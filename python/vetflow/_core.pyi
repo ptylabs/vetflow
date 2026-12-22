@@ -66,6 +66,10 @@ class _TaskSpec(Protocol):
     run_if: str
     verifiers: list[str]
     on_reject: tuple[str, int]
+    labels: list[str]
+    removes: list[str]
+    sends_to: list[str] | None
+    verifiers_send_to: list[str]
     map: _MapSpec | None
     spawned: _SpawnedSpec | None
     inner: _InnerSpec | None
@@ -85,6 +89,12 @@ class _TaskSpec(Protocol):
         self, index: int, output: str, inputs: str
     ) -> Future[tuple[str | None, tuple[int, int, float | None] | None]]: ...
 
+class _PolicySpec(Protocol):
+    @property
+    def label(self) -> str: ...
+    @property
+    def to(self) -> tuple[str, ...] | None: ...
+
 class _ScheduleSpec(Protocol):
     cron: str
     tz: str
@@ -96,6 +106,7 @@ class _FlowSpec(Protocol):
     name: str
     max_parallel: int
     max_instances: int
+    policies: list[_PolicySpec]
     _specs: list[_TaskSpec]
     _schedules: list[_ScheduleSpec]
 

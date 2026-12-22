@@ -25,6 +25,7 @@ from pydantic_core import to_jsonable_python
 
 from vetflow import _core, _shape
 from vetflow._conditions import Condition
+from vetflow._labels import Policy, names
 from vetflow._verify import Feedback, OnReject, Verifier, _Check, _code_hash
 from vetflow.secret import SecretRef
 
@@ -114,6 +115,9 @@ class Task:
         spawned_by: Task | str | Iterable[Task | str] = (),
         item: str | None = None,
         tolerate: int = 0,
+        labels: str | Iterable[str] = (),
+        removes: str | Iterable[str] = (),
+        sends_to: str | Iterable[str] | None = None,
     ) -> None:
         self.fn = fn
         self.is_async = inspect.iscoroutinefunction(fn)
@@ -180,6 +184,10 @@ class Task:
         self._check_instances(item, tolerate)
         self.item = item
         self.tolerate = tolerate
+        self.labels = names(labels)
+        self.removes = names(removes)
+        # None when the task does not say.
+        self.sends_to = None if sends_to is None else names(sends_to)
 
     def _check_instances(self, item: str | None, tolerate: int) -> None:
         if not isinstance(tolerate, int) or tolerate < 0:
@@ -244,6 +252,9 @@ def task(
     spawned_by: Task | str | Iterable[Task | str] = (),
     item: str | None = None,
     tolerate: int = 0,
+    labels: str | Iterable[str] = (),
+    removes: str | Iterable[str] = (),
+    sends_to: str | Iterable[str] | None = None,
 ) -> Any:
     """Turns a function into a task, with ``@vf.task`` or ``@vf.task(...)``.
 
@@ -280,6 +291,14 @@ def task(
     function has more than one that could be it. ``tolerate`` is how many
     instances may fail without failing the task, and their outputs are left
     out of the list.
+
+    ``labels`` says what kind of data the output has, such as ``"pii"``, and
+    every task after this one handles data with that label. ``removes`` says
+    which labels the output no longer has because the task takes that data
+    out, which needs something in ``verify`` to vouch for it. ``sends_to``
+    names where the function sends what it handles, such as ``"openai"``, or
+    is empty for nowhere. A task that reads data with a label that has a
+    ``vf.deny`` policy is refused without it.
     """
 
     def wrap(fn: Callable[..., Any]) -> Task:
@@ -299,6 +318,9 @@ def task(
             spawned_by=spawned_by,
             item=item,
             tolerate=tolerate,
+            labels=labels,
+            removes=removes,
+            sends_to=sends_to,
         )
 
     if fn is not None:
@@ -390,6 +412,9 @@ class Flow:
 
     ``project`` defaults to the name in the nearest ``pyproject.toml``, and two
     projects never share cached outputs.
+
+    ``policies``, made with ``vf.deny``, say where data with some label may not
+    go. The flow does not start if a task would send it there.
     """
 
     def __init__(
@@ -400,6 +425,7 @@ class Flow:
         max_parallel: int = 4,
         max_instances: int = 10_000,
         project: str | None = None,
+        policies: Iterable[Policy] = (),
     ) -> None:
         if not isinstance(max_parallel, int) or max_parallel < 1:
             raise ValueError(f"max_parallel must be at least 1, not {max_parallel!r}")
@@ -412,6 +438,10 @@ class Flow:
         self.tasks = list(tasks)
         self.max_parallel = max_parallel
         self.max_instances = max_instances
+        self.policies = list(policies)
+        for policy in self.policies:
+            if not isinstance(policy, Policy):
+                raise TypeError(f"policies takes vf.deny(...), not {policy!r}")
         for t in self.tasks:
             if not isinstance(t, Task):
                 raise TypeError(f"{t!r} is not a task, decorate it with @vf.task")
@@ -707,6 +737,12 @@ class _Spec:
         self.verifiers = [verifier.name for verifier in task.verifiers]
         self.on_reject = (task.on_reject.policy, task.on_reject.times)
         self.approval = task.approval
+        self.labels = task.labels
+        self.removes = task.removes
+        self.sends_to = task.sends_to
+        self.verifiers_send_to = [
+            v.sends_to for v in task.verifiers if v.sends_to is not None
+        ]
         # The parameters, if any, that receive the failed dependencies, the
         # feedback of earlier rejections and the run.
         types = typing.get_type_hints(task.fn)
