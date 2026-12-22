@@ -234,6 +234,9 @@ pub struct RunSummary {
     pub created_at: i64,
     /// `None` before the run's first transition.
     pub state: Option<RunState>,
+    /// How many instances failed in a run that succeeded, because their task
+    /// tolerated it.
+    pub tolerated_failures: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -786,7 +789,14 @@ impl Store {
     /// Up to `limit` runs that pass `filter`, newest first.
     pub fn runs(&self, limit: u32, filter: RunFilter<'_>) -> Result<Vec<RunSummary>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, project, flow, created_at, state FROM (
+            "SELECT id, project, flow, created_at, state,
+                    CASE state WHEN 'succeeded' THEN
+                        (SELECT COUNT(*) FROM transitions t
+                         WHERE t.run_id = id AND t.state = 'failed'
+                           AND t.seq = (SELECT MAX(seq) FROM transitions
+                                        WHERE run_id = t.run_id AND task = t.task))
+                    ELSE 0 END
+             FROM (
                  SELECT r.id, r.project, r.flow, r.created_at,
                         (SELECT state FROM transitions t WHERE t.run_id = r.id AND t.task IS NULL
                          ORDER BY seq DESC LIMIT 1) AS state
@@ -806,16 +816,18 @@ impl Store {
                 r.get(2)?,
                 r.get(3)?,
                 r.get::<_, Option<String>>(4)?,
+                r.get(5)?,
             ))
         })?;
         rows.map(|row| {
-            let (id, project, flow, created_at, state) = row?;
+            let (id, project, flow, created_at, state, tolerated_failures) = row?;
             Ok(RunSummary {
                 id,
                 project,
                 flow,
                 created_at,
                 state: state.as_deref().map(parse).transpose()?,
+                tolerated_failures,
             })
         })
         .collect()

@@ -481,6 +481,56 @@ async fn every_instance_reads_the_same_sources() {
     assert_eq!(report.outputs["load"], json!([each, each, each]));
 }
 
+/// The mapped source ends with a tolerated failure while the task runs, which
+/// is no part of what the task was told either.
+#[tokio::test]
+async fn failures_tolerated_after_the_task_started_are_not_told() {
+    let store = TempStore::new();
+    let release = Arc::new(Notify::new());
+    let path = store.0.clone();
+    let ready = Arc::clone(&release);
+    let read = Task::new("read", move |ctx| {
+        ready.notify_one();
+        let path = path.clone();
+        async move {
+            loop {
+                let states = Store::open(&path).unwrap().task_states(&ctx.run_id);
+                let mut states = states.unwrap().into_iter();
+                if states.any(|t| t.task == "rows" && t.state == TaskState::Done) {
+                    return Ok(json!(ctx.failures));
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    });
+    let rows = Task::new("rows", move |_| {
+        let release = Arc::clone(&release);
+        async move {
+            release.notified().await;
+            Err(TaskError::msg("no row"))
+        }
+    });
+    let flow = Flow::new("f")
+        .task(source("list", &holding(json!([1]))))
+        .task(source("fast", &holding(json!("fast"))))
+        .task(rows.map(Map::over("list", "row").tolerate(1)))
+        .task(read.after_any(["rows", "fast"]).cache(true));
+    let first = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(first.outputs["rows"], json!([]));
+    assert_eq!(first.outputs["read"], json!({}));
+
+    let only_fast = Flow::new("f")
+        .task(source("rows", &holding(Value::Null)))
+        .task(source("fast", &holding(json!("fast"))))
+        .task(
+            Task::new("read", |_| async { Err(TaskError::msg("not cached")) })
+                .after_any(["rows", "fast"])
+                .cache(true),
+        );
+    let second = engine(&store).run(&only_fast, json!({})).await.unwrap();
+    assert_eq!(second.tasks["read"], TaskState::Done);
+}
+
 #[tokio::test]
 async fn a_source_that_fails_does_not_fail_the_mapped_task() {
     let store = TempStore::new();

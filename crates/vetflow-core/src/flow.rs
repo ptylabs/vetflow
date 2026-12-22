@@ -60,8 +60,10 @@ pub struct TaskCtx {
     pub attempt: u32,
     pub params: Arc<Value>,
     pub inputs: BTreeMap<String, Value>,
-    /// Dependencies that did not succeed, with their state and reason. Only
-    /// filled under [`RunIf::AllDone`] or [`RunIf::AnyFailed`].
+    /// What did not succeed among the dependencies, with its state and reason.
+    /// These are the instances that a mapped or spawned task tolerated, as
+    /// `fetch[3]`, and whole tasks under [`RunIf::AllDone`] or
+    /// [`RunIf::AnyFailed`].
     pub failures: BTreeMap<String, String>,
     /// Under [`OnReject::Repair`], why each earlier output of this task was
     /// rejected, oldest first, as `<verifier>: <feedback>`.

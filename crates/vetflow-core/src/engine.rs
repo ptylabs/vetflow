@@ -226,6 +226,11 @@ impl Engine {
                 }
             }
         }
+        for i in 0..exec.flow.tasks.len() {
+            if exec.succeeded(i) {
+                exec.nodes[i].tolerated = exec.explain(&exec.unsuccessful(i), &history);
+            }
+        }
         if run_state == Some(RunState::Paused) {
             exec.paused = true;
         } else if run_state == Some(RunState::Waiting) {
@@ -315,6 +320,8 @@ struct Node<'f> {
     instances: Option<Vec<usize>>,
     /// The task that spawned it.
     spawned_by: Option<usize>,
+    /// The instances that did not succeed when the task did, and why.
+    tolerated: BTreeMap<String, String>,
     /// Whether the output it has now came with spawned tasks.
     spawns: bool,
     /// Whether its conditions held, so that they are not asked again when an
@@ -338,6 +345,7 @@ impl<'f> Node<'f> {
             instance_of: None,
             instances: None,
             spawned_by: None,
+            tolerated: BTreeMap::new(),
             spawns: false,
             admitted: false,
             had: Vec::new(),
@@ -777,39 +785,56 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// Dependencies of task `i` that did not succeed, with state and last reason.
+    /// What did not succeed among the dependencies of task `i`, with state and
+    /// last reason, the tolerated instances of a mapped one included.
     fn failures_of(&self, i: usize) -> Result<BTreeMap<String, String>, Error> {
         let mut failures = BTreeMap::new();
+        for &d in &self.plan.deps[i] {
+            if self.reads(i, d) {
+                failures.extend(self.nodes[d].tolerated.clone());
+            }
+        }
         // Only a task that runs after any of several gets here with one, and
         // it may fail at any moment, so it is no part of what the task read.
         if self.nodes[i].task.run_if == RunIf::AllSucceeded {
             return Ok(failures);
         }
-        let ended_badly: Vec<(usize, TaskState)> = self.plan.deps[i]
-            .iter()
-            .filter_map(|&d| match self.slots[d] {
-                Slot::Finished(state) if !state.succeeded() => Some((d, state)),
-                _ => None,
-            })
-            .collect();
-        if ended_badly.is_empty() {
-            return Ok(failures);
-        }
-        let history = self.store.history(&self.run_id)?;
-        for (d, state) in ended_badly {
-            let name = &self.nodes[d].name;
-            let reason = history
-                .iter()
-                .rev()
-                .find(|entry| entry.task.as_deref() == Some(name.as_str()))
-                .and_then(|entry| entry.reason.clone());
-            let why = match reason {
-                Some(reason) => format!("{state}: {reason}"),
-                None => state.to_string(),
-            };
-            failures.insert(name.clone(), why);
+        let mut ended_badly = self.plan.deps[i].clone();
+        ended_badly.retain(|&d| self.ended_badly(d));
+        if !ended_badly.is_empty() {
+            let history = self.store.history(&self.run_id)?;
+            failures.extend(self.explain(&ended_badly, &history));
         }
         Ok(failures)
+    }
+
+    fn ended_badly(&self, i: usize) -> bool {
+        matches!(self.slots[i], Slot::Finished(state) if !state.succeeded())
+    }
+
+    /// The instances of task `i` that ended without succeeding.
+    fn unsuccessful(&self, i: usize) -> Vec<usize> {
+        let mut instances = self.instances_of(i);
+        instances.retain(|&instance| self.ended_badly(instance));
+        instances
+    }
+
+    /// The name of each of `tasks` with its last state and reason.
+    fn explain(&self, tasks: &[usize], history: &[HistoryEntry]) -> BTreeMap<String, String> {
+        let names: HashSet<&str> = tasks.iter().map(|&i| self.nodes[i].name.as_str()).collect();
+        let mut why = BTreeMap::new();
+        for entry in history {
+            let Some(name) = entry.task.as_deref().filter(|name| names.contains(name)) else {
+                continue;
+            };
+            let state = &entry.state;
+            let text = match &entry.reason {
+                Some(reason) => format!("{state}: {reason}"),
+                None => state.clone(),
+            };
+            why.insert(name.to_owned(), text);
+        }
+        why
     }
 
     /// Marks as skipped every pending task with a dependency that finished
@@ -914,6 +939,13 @@ impl<'f> Exec<'f> {
     fn is_optional(&self, i: usize, d: usize) -> bool {
         let in_group = self.plan.any_of[i].iter().any(|group| group.contains(&d));
         in_group && !self.nodes[i].task.after.contains(&self.nodes[d].name)
+    }
+
+    /// Whether task `i` counts with dependency `d`, which it does not when it
+    /// started without waiting for it.
+    fn reads(&self, i: usize, d: usize) -> bool {
+        let group = self.nodes[i].instance_of.as_ref().map(|(group, _)| *group);
+        !self.is_optional(i, d) || self.nodes[group.unwrap_or(i)].had.contains(&d)
     }
 
     fn succeeded(&self, i: usize) -> bool {
@@ -1442,6 +1474,10 @@ impl<'f> Exec<'f> {
             };
             return self.end_mapped(i, attempt, state, summary);
         }
+        if summary.is_some() {
+            let history = self.store.history(&self.run_id)?;
+            self.nodes[i].tolerated = self.explain(&self.unsuccessful(i), &history);
+        }
         let output = Value::Array(outputs);
         if too_deep(&output) {
             return self.end_mapped(i, attempt, TaskState::Failed, &too_deep_note());
@@ -1483,8 +1519,6 @@ impl<'f> Exec<'f> {
     /// that spawned it.
     fn inputs_of(&self, i: usize) -> BTreeMap<String, Value> {
         let node = &self.nodes[i];
-        let reader = node.instance_of.as_ref().map_or(i, |&(group, _)| group);
-        let had = &self.nodes[reader].had;
         let mut inputs = BTreeMap::new();
         for &d in &self.plan.deps[i] {
             let name = &self.nodes[d].name;
@@ -1493,8 +1527,7 @@ impl<'f> Exec<'f> {
             if node.instance_of.is_some() && (is_list || only_spawns) {
                 continue;
             }
-            let read = !self.is_optional(i, d) || had.contains(&d);
-            let output = self.outputs[d].clone().filter(|_| read);
+            let output = self.outputs[d].clone().filter(|_| self.reads(i, d));
             inputs.insert(name.clone(), output.unwrap_or(Value::Null));
         }
         if let (Some(item), Some((_, element))) = (node.task.item(), &node.instance_of) {
