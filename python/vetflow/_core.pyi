@@ -38,6 +38,16 @@ class _SpawnedSpec(Protocol):
     @property
     def tolerate(self) -> int: ...
 
+class _InnerSpec(Protocol):
+    @property
+    def flow(self) -> _FlowSpec: ...
+    @property
+    def result(self) -> str: ...
+    @property
+    def sources(self) -> list[tuple[str, str]]: ...
+    @property
+    def constants(self) -> str: ...
+
 class _TaskSpec(Protocol):
     name: str
     after: list[str]
@@ -58,6 +68,7 @@ class _TaskSpec(Protocol):
     on_reject: tuple[str, int]
     map: _MapSpec | None
     spawned: _SpawnedSpec | None
+    inner: _InnerSpec | None
     def holds(self, index: int, inputs: str) -> bool: ...
     def instance_key(self, element: str) -> str: ...
     def call(
