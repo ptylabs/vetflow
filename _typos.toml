@@ -4,3 +4,5 @@ extend-exclude = ["examples/summaries/*.json"]
 
 [default.extend-words]
 ratatui = "ratatui"
+# A method of pydantic.
+ser = "ser"

@@ -23,7 +23,7 @@ from typing import Any, Literal
 import pydantic
 from pydantic_core import to_jsonable_python
 
-from vetflow import _core
+from vetflow import _core, _shape
 from vetflow._conditions import Condition
 from vetflow._verify import Feedback, OnReject, Verifier, _Check, _code_hash
 from vetflow.secret import SecretRef
@@ -685,6 +685,9 @@ class _Spec:
             for test, adapters in zip(self.tests, self.test_inputs, strict=True):
                 self._check_takes_none(f"condition `{test.name}`", d, adapters)
         self.output = _adapter(hints.get("return"))
+        own_type = any(v.own_type for v in task.verifiers)
+        self.returns = None if own_type else _shape.returned(self.output)
+        self.reads = self._reads()
         # With vf.schema an output that breaks the hint is a rejection instead
         # of an error.
         self.checks_output = not any(v.schema for v in task.verifiers)
@@ -711,6 +714,22 @@ class _Spec:
             else:
                 adapters[p] = self.inputs[p] if p in self.from_tasks else None
         return adapters
+
+    def _reads(self) -> list[tuple[str, str]]:
+        """What the body and the ``vf.when`` functions expect from each task,
+        for the inputs with a type hint that says it."""
+        inputs = [(p, self.inputs[p]) for p in self.from_tasks]
+        if self.map is not None:
+            inputs.append((self.map.item, self.inputs[self.map.item]))
+        for adapters in self.test_inputs:
+            # The name stands for the element there, and here for the list.
+            inputs += [
+                (p, adapter)
+                for p, adapter in adapters.items()
+                if self.map is None or p != self.map.item
+            ]
+        schemas = [(p, _shape.read(adapter)) for p, adapter in inputs]
+        return [(p, schema) for p, schema in schemas if schema is not None]
 
     @staticmethod
     def _check_takes_none(
