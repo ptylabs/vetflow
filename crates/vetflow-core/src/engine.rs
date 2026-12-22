@@ -12,6 +12,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::channel::RunKey;
+use crate::flow::{Inner, Planned};
 use crate::flow::{Plan, RunIf, TaskCtx, TaskError, is_instance, panic_message};
 use crate::logs::{LogLine, Logger};
 use crate::secret::{redact_text, redact_value};
@@ -78,7 +79,7 @@ impl Engine {
         &self,
         store: Store,
         flow: &'f Flow,
-        plan: Plan,
+        plan: Plan<'f>,
         run_id: &str,
         params: Value,
     ) -> Result<Exec<'f>, Error> {
@@ -150,6 +151,7 @@ impl Engine {
             exec.begin()?;
             return exec.drive(shutdown).await;
         }
+        exec.restore_inner_flows(&history)?;
         exec.restore_instances(&history)?;
         exec.restore_spawned(&history)?;
         exec.restore_admitted(&history);
@@ -199,8 +201,8 @@ impl Engine {
                 TaskState::Failed | TaskState::Skipped | TaskState::Cancelled => {
                     exec.slots[i] = Slot::Finished(snap.state);
                 }
-                // Its instances go on by themselves.
-                TaskState::Running if exec.nodes[i].instances.is_some() => {
+                // Its instances or its flow go on by themselves.
+                TaskState::Running if exec.nodes[i].has_started_others() => {
                     exec.slots[i] = Slot::Mapped {
                         attempt: snap.attempt,
                     };
@@ -226,7 +228,7 @@ impl Engine {
                 }
             }
         }
-        for i in 0..exec.flow.tasks.len() {
+        for i in 0..exec.plan.tasks.len() {
             if exec.succeeded(i) {
                 exec.nodes[i].tolerated = exec.explain(&exec.unsuccessful(i), &history);
             }
@@ -302,18 +304,26 @@ enum Slot {
         /// What the body spawns, `None` while verifiers run.
         spawner: Option<Spawner>,
     },
-    /// A mapped or spawned task whose instances have not all ended.
+    /// A mapped or spawned task whose instances have not all ended, or a flow
+    /// whose tasks have not.
     Mapped {
         attempt: u32,
     },
     Finished(TaskState),
 }
 
-/// One node of the run's graph, a task of the flow or an instance of a
-/// mapped or spawned one.
+/// One node of the run's graph, a task of the flow or of one inside it, or an
+/// instance of a mapped or spawned one.
 struct Node<'f> {
+    /// Its name in the run, as `report/fetch[3]`.
     name: String,
     task: &'f Task,
+    /// The flow that declares the task.
+    flow: &'f Flow,
+    /// For a task of an inner flow, the task that stands for that flow.
+    parent: Option<usize>,
+    /// For a task that is a flow, the params it started its tasks with.
+    inner_params: Option<Arc<Value>>,
     /// For an instance, the task it belongs to and its element.
     instance_of: Option<(usize, Value)>,
     /// For a mapped or spawned task, its instances, once it has any.
@@ -338,10 +348,13 @@ struct Node<'f> {
 }
 
 impl<'f> Node<'f> {
-    fn new(name: String, task: &'f Task) -> Self {
+    fn new(planned: &Planned<'f>) -> Self {
         Self {
-            name,
-            task,
+            name: planned.name.clone(),
+            task: planned.task,
+            flow: planned.flow,
+            parent: planned.parent,
+            inner_params: None,
             instance_of: None,
             instances: None,
             spawned_by: None,
@@ -351,6 +364,11 @@ impl<'f> Node<'f> {
             had: Vec::new(),
             withdrawn: false,
         }
+    }
+
+    /// Whether it has instances or a flow that go on by themselves.
+    fn has_started_others(&self) -> bool {
+        self.instances.is_some() || self.inner_params.is_some()
     }
 
     /// Whether it is a spawned task itself, and not an instance of one.
@@ -421,8 +439,9 @@ struct Lease {
 struct Exec<'f> {
     store: Store,
     flow: &'f Flow,
-    plan: Plan,
-    /// The tasks of the flow, in its order, followed by the instances.
+    /// Its `tasks` are the first nodes.
+    plan: Plan<'f>,
+    /// The tasks of the flow and of those inside it, followed by the instances.
     nodes: Vec<Node<'f>>,
     run_id: String,
     params: Arc<Value>,
@@ -461,24 +480,20 @@ impl<'f> Exec<'f> {
     fn new(
         store: Store,
         flow: &'f Flow,
-        plan: Plan,
+        plan: Plan<'f>,
         run_id: String,
         params: Value,
         poll: Duration,
         lease: Lease,
     ) -> Self {
-        let n = flow.tasks.len();
+        let n = plan.tasks.len();
         let (log_sender, log_receiver) = channel();
         let doorbell = store.path().and_then(|path| Doorbell::open(path, &run_id));
         Self {
             store,
             flow,
+            nodes: plan.tasks.iter().map(Node::new).collect(),
             plan,
-            nodes: flow
-                .tasks
-                .iter()
-                .map(|task| Node::new(task.name.clone(), task))
-                .collect(),
             run_id,
             params: Arc::new(params),
             slots: (0..n).map(|_| Slot::fresh()).collect(),
@@ -627,7 +642,7 @@ impl<'f> Exec<'f> {
                     self.cancel_task(i, &actor, "cancelled")?;
                     if action == Control::CancelDownstream {
                         let reason = format!("downstream of `{}`", self.nodes[i].name);
-                        for d in self.plan.downstream(i) {
+                        for d in self.plan.downstream(&[i]) {
                             self.cancel_task(d, &actor, &reason)?;
                         }
                     }
@@ -694,8 +709,8 @@ impl<'f> Exec<'f> {
                 let attempt = *attempt;
                 self.slots[i] = Slot::Finished(TaskState::Cancelled);
                 self.record_task(i, attempt, TaskState::Cancelled, Some(reason), actor, None)?;
-                for instance in self.nodes[i].instances.clone().unwrap_or_default() {
-                    self.cancel_task(instance, actor, reason)?;
+                for child in self.children_of(i) {
+                    self.cancel_task(child, actor, reason)?;
                 }
             }
             Slot::Finished(_) => {}
@@ -705,7 +720,7 @@ impl<'f> Exec<'f> {
 
     /// Puts a failed or cancelled task back to pending with every task skipped
     /// because of it. Attempts keep counting from the last one. Retrying a
-    /// mapped task retries its instances that did not succeed.
+    /// mapped task or a flow retries what did not succeed inside it.
     /// Limit: an instance whose failure was tolerated stays failed once its
     /// mapped task succeeded, since other tasks may have read the list.
     fn retry_task(&mut self, i: usize, actor: &str) -> Result<(), Error> {
@@ -713,9 +728,10 @@ impl<'f> Exec<'f> {
             self.slots[i],
             Slot::Finished(TaskState::Failed | TaskState::Cancelled)
         );
-        let settled = self.nodes[i].instance_of.as_ref().is_some_and(
-            |(group, _)| matches!(self.slots[*group], Slot::Finished(state) if state.succeeded()),
-        );
+        let settled = self.nodes[i]
+            .instance_of
+            .as_ref()
+            .is_some_and(|(group, _)| self.succeeded(*group));
         if !retryable || settled || self.run_cancelled {
             return Ok(());
         }
@@ -725,47 +741,40 @@ impl<'f> Exec<'f> {
             .into_iter()
             .map(|t| (t.task, t.attempt))
             .collect();
-        let last_attempt = |task: usize| {
-            let name = &self.nodes[task].name;
-            last_attempts.get(name).copied().unwrap_or(0)
-        };
 
-        let mut reopened = vec![(i, last_attempt(i), "retried".to_string())];
-        let reason = format!("retry of `{}`", self.nodes[i].name);
-        for instance in self.instances_of(i) {
-            if matches!(self.slots[instance], Slot::Finished(state) if !state.succeeded()) {
-                reopened.push((instance, last_attempt(instance), reason.clone()));
-            }
-        }
-        for d in self.plan.downstream(i) {
-            if self.nodes[d].withdrawn {
+        let mut reopened = self.with_unsuccessful_inside(i);
+        let mut seen: HashSet<usize> = reopened.iter().copied().collect();
+        let owners = self.owners_of(i);
+        for d in self.plan.downstream(&reopened) {
+            if self.nodes[d].withdrawn || !matches!(self.slots[d], Slot::Finished(_)) {
                 continue;
             }
             // Skipped tasks run again, and so do tasks that ran because of
             // how their dependencies ended, since that is about to change.
             let skipped = matches!(self.slots[d], Slot::Finished(TaskState::Skipped));
-            let has_rule = self.nodes[d].task.run_if != RunIf::AllSucceeded
-                && matches!(self.slots[d], Slot::Finished(_));
-            let its_mapped_task = matches!(self.nodes[i].instance_of, Some((group, _)) if group == d)
-                && matches!(self.slots[d], Slot::Finished(_));
-            if skipped || has_rule || its_mapped_task {
-                reopened.push((d, last_attempt(d), reason.clone()));
+            let has_rule = self.nodes[d].task.run_if != RunIf::AllSucceeded;
+            if !(skipped || has_rule || owners.contains(&d)) || !seen.insert(d) {
+                continue;
+            }
+            reopened.push(d);
+            // The tasks of a flow that never started were skipped with it.
+            if self.nodes[d].task.inner.is_some() && self.nodes[d].inner_params.is_none() {
+                let inside = self.with_unsuccessful_inside(d);
+                reopened.extend(inside.into_iter().filter(|&task| seen.insert(task)));
             }
         }
-        for (task, attempt, reason) in reopened {
+        let because = format!("retry of `{}`", self.nodes[i].name);
+        for task in reopened {
+            let last = last_attempts.get(&self.nodes[task].name);
+            let attempt = last.copied().unwrap_or(0);
+            let reason = if task == i { "retried" } else { &because };
             self.nodes[task].admitted = false;
-            // It has its list already, so it goes back to its instances.
-            if self.nodes[task].instances.is_some() {
+            // It has its list or its params already, so it goes back to what
+            // it started.
+            if self.nodes[task].has_started_others() {
                 let attempt = attempt + 1;
                 self.slots[task] = Slot::Mapped { attempt };
-                self.record_task(
-                    task,
-                    attempt,
-                    TaskState::Running,
-                    Some(&reason),
-                    actor,
-                    None,
-                )?;
+                self.record_task(task, attempt, TaskState::Running, Some(reason), actor, None)?;
                 continue;
             }
             self.slots[task] = Slot::Pending {
@@ -773,16 +782,115 @@ impl<'f> Exec<'f> {
                 tries: Tries::default(),
                 not_before: None,
             };
-            self.record_task(
-                task,
-                attempt,
-                TaskState::Pending,
-                Some(&reason),
-                actor,
-                None,
-            )?;
+            self.record_task(task, attempt, TaskState::Pending, Some(reason), actor, None)?;
         }
         Ok(())
+    }
+
+    /// Task `i` and every instance or task inside it that did not succeed.
+    fn with_unsuccessful_inside(&self, i: usize) -> Vec<usize> {
+        let mut found = vec![i];
+        let mut next = 0;
+        while let Some(&task) = found.get(next) {
+            let children = self.children_of(task).into_iter();
+            found.extend(children.filter(|&child| self.ended_badly(child)));
+            next += 1;
+        }
+        found
+    }
+
+    /// The instances of task `i`, or the tasks of the flow it stands for.
+    fn children_of(&self, i: usize) -> Vec<usize> {
+        if self.nodes[i].task.inner.is_none() {
+            return self.instances_of(i);
+        }
+        (0..self.plan.tasks.len())
+            .filter(|&task| self.nodes[task].parent == Some(i))
+            .collect()
+    }
+
+    /// The tasks that contain `i`, from the closest one out: the mapped or
+    /// spawned task it is an instance of, and the flows around it.
+    fn owners_of(&self, i: usize) -> Vec<usize> {
+        let group = self.nodes[i].instance_of.as_ref().map(|(group, _)| *group);
+        let mut owners: Vec<usize> = group.into_iter().collect();
+        owners.extend(self.flows_around(i));
+        owners
+    }
+
+    /// The tasks that stand for the flows around `i`, the closest one first.
+    fn flows_around(&self, i: usize) -> impl Iterator<Item = usize> {
+        std::iter::successors(self.nodes[i].parent, |&flow| self.nodes[flow].parent)
+    }
+
+    /// The position of the task called `name` in the flow of task `i`.
+    fn sibling(&self, i: usize, name: &str) -> Option<usize> {
+        let found = match self.nodes[i].parent {
+            Some(flow) => {
+                let name = format!("{}/{name}", self.nodes[flow].name);
+                self.plan.index.get(&name)
+            }
+            None => self.plan.index.get(name),
+        };
+        found.copied()
+    }
+
+    /// What the other tasks of its flow call task `i`.
+    fn local_name(&self, i: usize) -> &str {
+        let node = &self.nodes[i];
+        match node.parent {
+            Some(flow) => &node.name[self.nodes[flow].name.len() + 1..],
+            None => &node.name,
+        }
+    }
+
+    /// The params that task `i` reads, those of the run or of its inner flow.
+    fn params_of(&self, i: usize) -> Arc<Value> {
+        let flow = self.nodes[i].parent;
+        let inner = flow.and_then(|flow| self.nodes[flow].inner_params.as_ref());
+        Arc::clone(inner.unwrap_or(&self.params))
+    }
+
+    /// Whether the flow around task `i` is running, for one inside another.
+    fn flow_started(&self, i: usize) -> bool {
+        self.nodes[i]
+            .parent
+            .is_none_or(|flow| matches!(self.slots[flow], Slot::Mapped { .. }))
+    }
+
+    /// Whether the inner flows around task `i` allow one more running task.
+    /// The limit of the outermost flow is checked for the run as a whole.
+    fn within_inner_limits(&self, i: usize) -> bool {
+        self.flows_around(i).all(|flow| {
+            let limit = self.nodes[flow].task.inner.as_ref();
+            let running = self
+                .ids
+                .values()
+                .filter(|&&other| self.is_inside(other, flow));
+            limit.is_none_or(|inner| running.count() < inner.flow.max_parallel)
+        })
+    }
+
+    fn is_inside(&self, i: usize, flow: usize) -> bool {
+        self.flows_around(i).any(|around| around == flow)
+    }
+
+    /// How many instances can still join the flow of task `i`, and the limit
+    /// that says so, which may be the one of a flow around it.
+    fn room_for_instances(&self, i: usize) -> (usize, usize) {
+        let instances = self.plan.tasks.len()..self.nodes.len();
+        let limit = self.flow.max_instances;
+        let mut tightest = (limit.saturating_sub(instances.len()), limit);
+        for flow in self.flows_around(i) {
+            let Some(inner) = &self.nodes[flow].task.inner else {
+                continue;
+            };
+            let inside = instances.clone().filter(|&n| self.is_inside(n, flow));
+            let limit = inner.flow.max_instances;
+            let room = limit.saturating_sub(inside.count());
+            tightest = tightest.min((room, limit));
+        }
+        tightest
     }
 
     /// What did not succeed among the dependencies of task `i`, with state and
@@ -819,12 +927,16 @@ impl<'f> Exec<'f> {
         instances
     }
 
-    /// The name of each of `tasks` with its last state and reason.
+    /// What the tasks next to them call each of `tasks`, with its last state
+    /// and reason.
     fn explain(&self, tasks: &[usize], history: &[HistoryEntry]) -> BTreeMap<String, String> {
-        let names: HashSet<&str> = tasks.iter().map(|&i| self.nodes[i].name.as_str()).collect();
+        let names: HashMap<&str, &str> = tasks
+            .iter()
+            .map(|&i| (self.nodes[i].name.as_str(), self.local_name(i)))
+            .collect();
         let mut why = BTreeMap::new();
         for entry in history {
-            let Some(name) = entry.task.as_deref().filter(|name| names.contains(name)) else {
+            let Some(&name) = entry.task.as_deref().and_then(|name| names.get(name)) else {
                 continue;
             };
             let state = &entry.state;
@@ -845,6 +957,15 @@ impl<'f> Exec<'f> {
             let Slot::Pending { next_attempt, .. } = self.slots[i] else {
                 continue;
             };
+            if let Some(flow) = self.nodes[i].parent
+                && !self.flow_started(i)
+            {
+                if let Slot::Finished(state) = self.slots[flow] {
+                    let reason = format!("needs `{}`, which is {state}", self.nodes[flow].name);
+                    self.skip(i, next_attempt, &reason)?;
+                }
+                continue;
+            }
             let deps = &self.plan.deps[i];
             let ended_badly = |d: usize| match self.slots[d] {
                 Slot::Finished(state) if !state.succeeded() => Some((d, state)),
@@ -874,18 +995,23 @@ impl<'f> Exec<'f> {
                     .then(|| "every dependency succeeded".to_string()),
             };
             if let Some(reason) = skip {
-                self.slots[i] = Slot::Finished(TaskState::Skipped);
-                self.record_task(
-                    i,
-                    next_attempt.saturating_sub(1),
-                    TaskState::Skipped,
-                    Some(&reason),
-                    SCHEDULER,
-                    None,
-                )?;
+                self.skip(i, next_attempt, &reason)?;
             }
         }
         Ok(())
+    }
+
+    fn skip(&mut self, i: usize, next_attempt: u32, reason: &str) -> Result<(), Error> {
+        self.slots[i] = Slot::Finished(TaskState::Skipped);
+        let attempt = next_attempt.saturating_sub(1);
+        self.record_task(
+            i,
+            attempt,
+            TaskState::Skipped,
+            Some(reason),
+            SCHEDULER,
+            None,
+        )
     }
 
     fn launch_ready(&mut self) -> Result<(), Error> {
@@ -920,15 +1046,35 @@ impl<'f> Exec<'f> {
                 continue;
             }
             pos += 1;
+            if let (Some(inner), Slot::Pending { next_attempt, .. }) = (&task.inner, &self.slots[i])
+            {
+                let attempt = *next_attempt;
+                if self.deps_ready(i) && self.admit(i, attempt)? {
+                    self.start_flow(i, attempt, inner)?;
+                }
+                continue;
+            }
             match self.slots[i] {
                 Slot::Pending {
                     next_attempt,
                     tries,
                     not_before,
-                } => self.launch_body(i, next_attempt, tries, not_before)?,
-                Slot::Unchecked { attempt, tries, .. } => self.launch_verifiers(i, attempt, tries),
-                Slot::Mapped { attempt } => self.settle(i, attempt)?,
-                Slot::Waiting { .. } | Slot::Running { .. } | Slot::Finished(_) => {}
+                } if self.within_inner_limits(i) => {
+                    self.launch_body(i, next_attempt, tries, not_before)?;
+                }
+                Slot::Unchecked { attempt, tries, .. } if self.within_inner_limits(i) => {
+                    self.launch_verifiers(i, attempt, tries);
+                }
+                Slot::Mapped { attempt } => match &task.inner {
+                    Some(inner) => self.settle_flow(i, attempt, inner)?,
+                    None => self.settle(i, attempt)?,
+                },
+                _ => continue,
+            }
+            // The flow around it comes earlier in the order, so it only sees
+            // this in another pass.
+            if self.nodes[i].parent.is_some() && matches!(self.slots[i], Slot::Finished(_)) {
+                self.ended_early = true;
             }
         }
         Ok(())
@@ -938,7 +1084,8 @@ impl<'f> Exec<'f> {
     /// one of the same group succeeds.
     fn is_optional(&self, i: usize, d: usize) -> bool {
         let in_group = self.plan.any_of[i].iter().any(|group| group.contains(&d));
-        in_group && !self.nodes[i].task.after.contains(&self.nodes[d].name)
+        let name = self.local_name(d);
+        in_group && !self.nodes[i].task.after.iter().any(|dep| dep == name)
     }
 
     /// Whether task `i` counts with dependency `d`, which it does not when it
@@ -970,7 +1117,11 @@ impl<'f> Exec<'f> {
         let task = self.nodes[i].task;
         let mut ended = None;
         for dep in &task.after_changed {
-            if !self.succeeded(self.plan.index[dep]) {
+            let Some(d) = self.sibling(i, dep) else {
+                continue;
+            };
+            let dep = &self.nodes[d].name;
+            if !self.succeeded(d) {
                 ended = Some((
                     TaskState::Skipped,
                     format!("`{dep}` has no output to compare"),
@@ -1040,9 +1191,9 @@ impl<'f> Exec<'f> {
             match state {
                 TaskState::Running => {
                     self.nodes[i].admitted = true;
-                    // A mapped task that is retried keeps its list, and this
-                    // entry carries none.
-                    if self.nodes[i].instances.is_some() && entry.output.is_none() {
+                    // A mapped task that is retried keeps its list, and a flow
+                    // its params, and this entry carries none.
+                    if self.nodes[i].has_started_others() && entry.output.is_none() {
                         continue;
                     }
                     let deps = self.plan.deps[i].iter().copied();
@@ -1058,6 +1209,9 @@ impl<'f> Exec<'f> {
 
     /// Whether the dependencies of task `i` ended in a way that lets it run.
     fn deps_ready(&self, i: usize) -> bool {
+        if !self.flow_started(i) {
+            return false;
+        }
         let one_of_each = self.plan.any_of[i]
             .iter()
             .all(|group| group.iter().any(|&d| self.succeeded(d)));
@@ -1080,10 +1234,8 @@ impl<'f> Exec<'f> {
     /// from.
     fn expand(&mut self, i: usize, attempt: u32, map: &Map) -> Result<(), Error> {
         let list = self
-            .plan
-            .index
-            .get(&map.over)
-            .and_then(|&over| self.outputs[over].clone())
+            .sibling(i, &map.over)
+            .and_then(|over| self.outputs[over].clone())
             .unwrap_or(Value::Null);
         let expanded = self
             .elements_of(i, map, &list)
@@ -1133,13 +1285,12 @@ impl<'f> Exec<'f> {
                 kind_of(list)
             )));
         };
-        let so_far = self.nodes.len() - self.flow.tasks.len();
-        if so_far + elements.len() > self.flow.max_instances {
+        let (room, limit) = self.room_for_instances(i);
+        if elements.len() > room {
             return Err(TaskError::fatal(format!(
-                "`{}` returned {} elements, and with them the run would have more than {} instances, the limit of the flow",
+                "`{}` returned {} elements, and with them the run would have more than {limit} instances, the limit of the flow",
                 map.over,
-                elements.len(),
-                self.flow.max_instances
+                elements.len()
             )));
         }
         tracing::debug!(run = %self.run_id, task = %self.nodes[i].name, instances = elements.len(), "mapped");
@@ -1156,10 +1307,10 @@ impl<'f> Exec<'f> {
     }
 
     fn push_instance(&mut self, group: usize, name: String, element: Value) {
-        self.nodes.push(Node {
-            instance_of: Some((group, element)),
-            ..Node::new(name, self.nodes[group].task)
-        });
+        let mut node = Node::new(&self.plan.tasks[group]);
+        node.name = name;
+        node.instance_of = Some((group, element));
+        self.nodes.push(node);
         self.slots.push(Slot::fresh());
         self.outputs.push(None);
     }
@@ -1170,8 +1321,8 @@ impl<'f> Exec<'f> {
         instances.filter(|&n| !self.nodes[n].withdrawn).collect()
     }
 
-    /// Names and stores what the attempt of a task spawned.
-    fn new_instances(&self, spawned: Vec<Request>) -> Result<Vec<NewInstance>, Error> {
+    /// Names and stores what an attempt of task `i` spawned.
+    fn new_instances(&self, i: usize, spawned: Vec<Request>) -> Result<Vec<NewInstance>, Error> {
         if spawned.is_empty() {
             return Ok(Vec::new());
         }
@@ -1181,16 +1332,14 @@ impl<'f> Exec<'f> {
         let mut added: HashMap<usize, usize> = HashMap::new();
         let mut children = Vec::with_capacity(spawned.len());
         for ((task, input), hash) in spawned.into_iter().zip(hashes) {
-            let group = *self
-                .plan
-                .index
-                .get(&task)
+            let group = self
+                .sibling(i, &task)
                 .ok_or_else(|| Error::Corrupt(format!("spawned unknown task `{task}`")))?;
             let so_far = self.nodes[group].instances.as_ref().map_or(0, Vec::len);
             let added = added.entry(group).or_default();
             children.push(NewInstance {
                 group,
-                name: format!("{task}[{}]", so_far + *added),
+                name: format!("{}[{}]", self.nodes[group].name, so_far + *added),
                 input,
                 hash,
             });
@@ -1209,8 +1358,9 @@ impl<'f> Exec<'f> {
         for (group, children) in by_group {
             let mut before = vec![creator];
             for dep in &self.nodes[group].task.after {
-                let dep = self.plan.index[dep];
-                if !before.contains(&dep) {
+                if let Some(dep) = self.sibling(group, dep)
+                    && !before.contains(&dep)
+                {
                     before.push(dep);
                 }
             }
@@ -1386,9 +1536,9 @@ impl<'f> Exec<'f> {
     /// Brings back the instances that an earlier execution of the run made,
     /// from the list and the names it recorded.
     fn restore_instances(&mut self, history: &[HistoryEntry]) -> Result<(), Error> {
-        for group in 0..self.flow.tasks.len() {
+        for group in 0..self.plan.tasks.len() {
             let mapped = &self.nodes[group].name;
-            if self.flow.tasks[group].map.is_none() {
+            if self.nodes[group].task.map.is_none() {
                 continue;
             }
             let Some(list) = history.iter().find_map(|entry| {
@@ -1429,7 +1579,7 @@ impl<'f> Exec<'f> {
         let mut failed_dep = None;
         for &d in self.plan.deps[i]
             .iter()
-            .filter(|&&d| d < self.flow.tasks.len() && !self.is_optional(i, d))
+            .filter(|&&d| d < self.plan.tasks.len() && !self.is_optional(i, d))
         {
             match self.slots[d] {
                 Slot::Finished(state) if state.succeeded() => {}
@@ -1500,7 +1650,81 @@ impl<'f> Exec<'f> {
         )
     }
 
-    /// Ends mapped or spawned task `i` without an output.
+    /// Starts the flow that task `i` stands for, whose tasks were waiting for
+    /// this. The task is `running` from then on, with the params of the flow as
+    /// its output, so a resume finds the same ones.
+    fn start_flow(&mut self, i: usize, attempt: u32, inner: &Inner) -> Result<(), Error> {
+        self.nodes[i].had = self.succeeded_of(i);
+        let outer = self.params_of(i);
+        let made = self.nodes[i]
+            .task
+            .params_for_inner(&self.inputs_of(i), &outer);
+        let params = match made {
+            Ok(params) if too_deep(&params) => {
+                return self.end_mapped(i, attempt, TaskState::Failed, &too_deep_note());
+            }
+            Ok(params) => params,
+            Err(err) => {
+                return self.end_mapped(i, attempt, TaskState::Failed, &err.to_string());
+            }
+        };
+        tracing::debug!(run = %self.run_id, task = %self.nodes[i].name, flow = %inner.flow.name, "started a flow");
+        let (hash, _) = self.store.put_blob(&self.run_id, &params)?;
+        self.nodes[i].inner_params = Some(Arc::new(params));
+        self.slots[i] = Slot::Mapped { attempt };
+        self.record_task(i, attempt, TaskState::Running, None, SCHEDULER, Some(&hash))
+    }
+
+    /// Ends task `i` once every task of its flow ended, as that flow would
+    /// have ended by itself, with the output of the task that gives it one.
+    fn settle_flow(&mut self, i: usize, attempt: u32, inner: &Inner) -> Result<(), Error> {
+        let mut ended = Vec::new();
+        for task in self.children_of(i) {
+            match self.slots[task] {
+                Slot::Finished(state) => ended.push((task, state)),
+                _ => return Ok(()),
+            }
+        }
+        let result = ended
+            .iter()
+            .find(|(task, _)| self.nodes[*task].task.name == inner.result)
+            .copied()
+            .ok_or_else(|| Error::Corrupt("the flow lost its result".into()))?;
+        let first = |wanted| ended.iter().copied().find(|(_, state)| *state == wanted);
+        let (task, state) = first(TaskState::Failed)
+            .or_else(|| first(TaskState::Cancelled))
+            .unwrap_or(result);
+        if !state.succeeded() {
+            let reason = format!("needs `{}`, which is {state}", self.nodes[task].name);
+            return self.end_mapped(i, attempt, state, &reason);
+        }
+        let output = self.outputs[task].clone().unwrap_or(Value::Null);
+        let (hash, _) = self.store.put_blob(&self.run_id, &output)?;
+        self.outputs[i] = Some(output);
+        self.slots[i] = Slot::Finished(state);
+        self.record_task(i, attempt, state, None, SCHEDULER, Some(&hash))
+    }
+
+    /// Brings back the params that each inner flow started with.
+    fn restore_inner_flows(&mut self, history: &[HistoryEntry]) -> Result<(), Error> {
+        for entry in history {
+            let task = entry
+                .task
+                .as_ref()
+                .and_then(|name| self.plan.index.get(name));
+            let (Some(&i), Some(hash)) = (task, &entry.output) else {
+                continue;
+            };
+            let started = entry.state == TaskState::Running.as_str();
+            if started && self.nodes[i].task.inner.is_some() {
+                let params = self.store.get_blob(&self.run_id, hash)?;
+                self.nodes[i].inner_params = Some(Arc::new(params));
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends task `i`, which has instances or is a flow, without an output.
     fn end_mapped(
         &mut self,
         i: usize,
@@ -1508,7 +1732,7 @@ impl<'f> Exec<'f> {
         state: TaskState,
         reason: &str,
     ) -> Result<(), Error> {
-        tracing::error!(run = %self.run_id, task = %self.nodes[i].name, error = %reason, "task with instances {state}");
+        tracing::error!(run = %self.run_id, task = %self.nodes[i].name, error = %reason, "task {state}");
         self.ended_early = true;
         self.slots[i] = Slot::Finished(state);
         self.record_task(i, attempt, state, Some(reason), SCHEDULER, None)
@@ -1521,14 +1745,15 @@ impl<'f> Exec<'f> {
         let node = &self.nodes[i];
         let mut inputs = BTreeMap::new();
         for &d in &self.plan.deps[i] {
-            let name = &self.nodes[d].name;
-            let is_list = node.task.map.as_ref().is_some_and(|map| &map.over == name);
-            let only_spawns = node.task.spawned.is_some() && !node.task.after.contains(name);
+            let name = self.local_name(d);
+            let is_list = node.task.map.as_ref().is_some_and(|map| map.over == name);
+            let only_spawns =
+                node.task.spawned.is_some() && !node.task.after.iter().any(|dep| dep == name);
             if node.instance_of.is_some() && (is_list || only_spawns) {
                 continue;
             }
             let output = self.outputs[d].clone().filter(|_| self.reads(i, d));
-            inputs.insert(name.clone(), output.unwrap_or(Value::Null));
+            inputs.insert(name.to_owned(), output.unwrap_or(Value::Null));
         }
         if let (Some(item), Some((_, element))) = (node.task.item(), &node.instance_of) {
             inputs.insert(item.to_owned(), element.clone());
@@ -1543,7 +1768,8 @@ impl<'f> Exec<'f> {
         inputs: &BTreeMap<String, Value>,
         dep_failures: &BTreeMap<String, String>,
     ) -> Option<String> {
-        let flow = self.flow;
+        // The same key as when the flow runs by itself in this project.
+        let flow = self.nodes[i].flow;
         let task = self.nodes[i].task;
         if !task.cache {
             return None;
@@ -1554,12 +1780,12 @@ impl<'f> Exec<'f> {
             .map(|(name, source)| (name.as_str(), source.cache_material()))
             .collect();
         let mut parts = vec![
-            json!(flow.project),
+            json!(self.flow.project),
             json!(flow.name),
             json!(task.name),
             json!(task.version),
             json!(inputs),
-            (*self.params).clone(),
+            (*self.params_of(i)).clone(),
             json!(secret_refs),
         ];
         // Only tasks that run after a failure have any, and leaving the empty
@@ -1646,7 +1872,7 @@ impl<'f> Exec<'f> {
             run_id: self.run_id.clone(),
             task: self.nodes[i].name.clone(),
             attempt: next_attempt,
-            params: Arc::clone(&self.params),
+            params: self.params_of(i),
             inputs,
             failures: dep_failures,
             feedback,
@@ -1714,13 +1940,14 @@ impl<'f> Exec<'f> {
     /// What the next attempt of task `i` spawns its tasks with.
     fn spawner_for(&self, i: usize) -> Spawner {
         let task = self.nodes[i].task;
-        let allowed = self.flow.tasks.iter().filter(|other| task.may_spawn(other));
-        let so_far = self.nodes.len() - self.flow.tasks.len();
+        let siblings = self.nodes[i].flow.tasks.iter();
+        let allowed = siblings.filter(|other| task.may_spawn(other));
+        let (room, limit) = self.room_for_instances(i);
         Spawner {
             task: self.nodes[i].name.clone(),
             allowed: Arc::new(allowed.map(|other| other.name.clone()).collect()),
-            room: self.flow.max_instances.saturating_sub(so_far),
-            limit: self.flow.max_instances,
+            room,
+            limit,
             asked: Arc::new(Mutex::new(Some(Vec::new()))),
         }
     }
@@ -1741,7 +1968,7 @@ impl<'f> Exec<'f> {
         let (run_id, name, params) = (
             self.run_id.clone(),
             self.nodes[i].name.clone(),
-            Arc::clone(&self.params),
+            self.params_of(i),
         );
         let cancel = CancellationToken::new();
         let token = cancel.clone();
@@ -1862,12 +2089,16 @@ impl<'f> Exec<'f> {
             other => other,
         };
         // Another task may have used up the room it had when it started.
-        let instances = self.nodes.len() - self.flow.tasks.len() + spawned.len();
         let outcome = match outcome {
-            Outcome::Ok(_) if !spawned.is_empty() && instances > self.flow.max_instances => {
-                Outcome::Err {
-                    message: too_many(self.flow.max_instances).to_string(),
-                    retry: false,
+            Outcome::Ok(_) if !spawned.is_empty() => {
+                let (room, limit) = self.room_for_instances(i);
+                if spawned.len() > room {
+                    Outcome::Err {
+                        message: too_many(limit).to_string(),
+                        retry: false,
+                    }
+                } else {
+                    outcome
                 }
             }
             other => other,
@@ -1967,7 +2198,7 @@ impl<'f> Exec<'f> {
         value: Value,
         spawned: Vec<Request>,
     ) -> Result<(), Error> {
-        let children = self.new_instances(spawned)?;
+        let children = self.new_instances(i, spawned)?;
         self.nodes[i].spawns = !children.is_empty();
         let (hash, size) = self.store.put_blob(&self.run_id, &value)?;
         // A large output still succeeds, but the note in the history and the
@@ -2181,11 +2412,12 @@ impl<'f> Exec<'f> {
         if task.on_reject == OnReject::Abort {
             let why = format!("run aborted, `{}` was rejected", self.nodes[i].name);
             // The task of a rejected instance fails with it, whatever it
-            // tolerates, so that the run ends as failed.
-            if let Some((group, _)) = self.nodes[i].instance_of
-                && let Slot::Mapped { attempt } = self.slots[group]
-            {
-                self.end_mapped(group, attempt, TaskState::Failed, &why)?;
+            // tolerates, so that the run ends as failed, and so do the flows
+            // around it.
+            for owner in self.owners_of(i) {
+                if let Slot::Mapped { attempt } = self.slots[owner] {
+                    self.end_mapped(owner, attempt, TaskState::Failed, &why)?;
+                }
             }
             for other in 0..self.slots.len() {
                 self.cancel_task(other, VERIFIER, &why)?;
@@ -2197,24 +2429,20 @@ impl<'f> Exec<'f> {
     /// Whether the run can only go on after a person decides: some task
     /// waits, and every other unfinished one waits for it.
     fn only_waiting(&self) -> bool {
-        // Topological order, so a task's dependencies are settled before it.
         let mut stuck = vec![false; self.slots.len()];
-        for &i in &self.plan.order {
-            stuck[i] = match self.slots[i] {
-                Slot::Waiting { .. } => true,
-                Slot::Pending { .. } | Slot::Mapped { .. } => {
-                    let mut required = self.plan.deps[i]
-                        .iter()
-                        .filter(|&&d| !self.is_optional(i, d));
-                    let mut groups = self.plan.any_of[i].iter();
-                    required.any(|&d| stuck[d])
-                        || groups.any(|group| {
-                            group.iter().any(|&d| stuck[d])
-                                && !group.iter().any(|&d| self.succeeded(d))
-                        })
+        // Topological order, so one pass is enough unless there are inner
+        // flows, which come before their own tasks.
+        loop {
+            let mut changed = false;
+            for &i in &self.plan.order {
+                if !stuck[i] && self.is_stuck(i, &stuck) {
+                    stuck[i] = true;
+                    changed = true;
                 }
-                _ => false,
-            };
+            }
+            if !changed {
+                break;
+            }
         }
         let any_waiting = self.slots.iter().any(|s| matches!(s, Slot::Waiting { .. }));
         let rest_idle = self
@@ -2223,6 +2451,30 @@ impl<'f> Exec<'f> {
             .zip(&stuck)
             .all(|(slot, &stuck)| stuck || matches!(slot, Slot::Finished(_)));
         any_waiting && rest_idle
+    }
+
+    /// Whether task `i` waits for a person, or for one of the `stuck` tasks.
+    fn is_stuck(&self, i: usize, stuck: &[bool]) -> bool {
+        match self.slots[i] {
+            Slot::Waiting { .. } => true,
+            Slot::Mapped { .. } if self.nodes[i].task.inner.is_some() => {
+                self.children_of(i).iter().any(|&task| stuck[task])
+            }
+            Slot::Pending { .. } | Slot::Mapped { .. } => {
+                let flow = self.nodes[i].parent;
+                let flow_is_stuck = flow.is_some_and(|flow| stuck[flow] && !self.flow_started(i));
+                let mut required = self.plan.deps[i]
+                    .iter()
+                    .filter(|&&d| !self.is_optional(i, d));
+                let mut groups = self.plan.any_of[i].iter();
+                flow_is_stuck
+                    || required.any(|&d| stuck[d])
+                    || groups.any(|group| {
+                        group.iter().any(|&d| stuck[d]) && !group.iter().any(|&d| self.succeeded(d))
+                    })
+            }
+            _ => false,
+        }
     }
 
     /// Leaves the run to whoever has to decide, free for the process that
@@ -2275,7 +2527,7 @@ impl<'f> Exec<'f> {
 
     fn close(&mut self) -> Result<RunReport, Error> {
         // Instances count through their mapped task, which may tolerate
-        // some failures.
+        // some failures, and the tasks of an inner flow through that flow.
         let mut states = self.task_states();
         states.truncate(self.flow.tasks.len());
         let state = if self.run_cancelled {

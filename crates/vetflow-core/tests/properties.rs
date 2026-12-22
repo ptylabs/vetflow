@@ -5,7 +5,8 @@
 //! on any. Without
 //! interruptions the result of every task is known in advance. With the run
 //! dropped at random moments and resumed, the history must still keep the
-//! invariants of the model. `PROPTEST_CASES` runs more cases.
+//! invariants of the model. The same has to hold when the flow is a task of
+//! another one. `PROPTEST_CASES` runs more cases.
 
 mod common;
 
@@ -170,6 +171,46 @@ fn flow(plans: &[Plan], max_parallel: usize) -> Flow {
     flow
 }
 
+/// The flow itself, or another one with it as the task `part`.
+fn maybe_inside(flow: Flow, inside: bool) -> Flow {
+    if inside {
+        Flow::new("outer").task(Task::flow("part", flow, name(0)))
+    } else {
+        flow
+    }
+}
+
+/// The history of the generated tasks and of the run, with the names the
+/// tasks have by themselves, after checking how `part` ended.
+fn without_outer(history: Vec<HistoryEntry>) -> Vec<HistoryEntry> {
+    let last = |task: &str| {
+        let mut entries = history.iter().rev();
+        let last = entries.find(|entry| entry.task.as_deref() == Some(task))?;
+        Some(last.state.parse::<TaskState>().unwrap())
+    };
+    let inner = history.iter().filter_map(|entry| entry.task.as_deref());
+    let inner: Vec<TaskState> = inner
+        .filter(|task| task.starts_with("part/"))
+        .filter_map(last)
+        .collect();
+    if let Some(part) = last("part") {
+        let expected = match run_state_of(&inner) {
+            RunState::Succeeded => last("part/t0"),
+            RunState::Failed => Some(TaskState::Failed),
+            _ => Some(TaskState::Cancelled),
+        };
+        assert_eq!(Some(part), expected, "the state of the flow");
+    }
+    history
+        .into_iter()
+        .filter(|entry| entry.task.as_deref() != Some("part"))
+        .map(|mut entry| {
+            entry.task = entry.task.map(|task| task.replace("part/", ""));
+            entry
+        })
+        .collect()
+}
+
 /// What an uninterrupted run does with a task: its final state, how many
 /// attempts it starts, and whether its rejection aborts the run.
 struct Expected {
@@ -280,7 +321,8 @@ impl People<'_> {
             if snapshot.state != TaskState::Waiting {
                 continue;
             }
-            let i = snapshot.task[1..].parse::<usize>().unwrap();
+            let task = snapshot.task.trim_start_matches("part/");
+            let i = task[1..].parse::<usize>().unwrap();
             self.sent[i] += 1;
             let (action, reason) = if self.sent[i] <= self.plans[i].person_rejects {
                 (Control::Reject, Some("not yet"))
@@ -467,11 +509,15 @@ proptest! {
     /// Without interruptions every task ends as worked out in advance and
     /// starts exactly as many attempts as it needs.
     #[test]
-    fn an_uninterrupted_run_ends_as_predicted(plans in plans(), max_parallel in 1..4usize) {
+    fn an_uninterrupted_run_ends_as_predicted(
+        plans in plans(),
+        max_parallel in 1..4usize,
+        inside in any::<bool>(),
+    ) {
         let store = TempStore::new();
-        let flow = flow(&plans, max_parallel);
+        let flow = maybe_inside(flow(&plans, max_parallel), inside);
         let run_id = runtime().block_on(run_with_stops(&store, &flow, &plans, &[]));
-        let history = Store::open(&store.0).unwrap().history(&run_id).unwrap();
+        let history = without_outer(Store::open(&store.0).unwrap().history(&run_id).unwrap());
         let finals = check_history(&plans, &history);
 
         let expected = expected(&plans);
@@ -499,13 +545,14 @@ proptest! {
     fn an_interrupted_run_keeps_the_invariants(
         plans in plans(),
         max_parallel in 1..4usize,
+        inside in any::<bool>(),
         stops in proptest::collection::vec(0..25u64, 1..5),
     ) {
         let store = TempStore::new();
-        let flow = flow(&plans, max_parallel);
+        let flow = maybe_inside(flow(&plans, max_parallel), inside);
         let run_id = runtime().block_on(run_with_stops(&store, &flow, &plans, &stops));
         let store = Store::open(&store.0).unwrap();
-        check_history(&plans, &store.history(&run_id).unwrap());
+        check_history(&plans, &without_outer(store.history(&run_id).unwrap()));
         prop_assert_eq!(store.verify(&run_id).unwrap(), None);
     }
 }

@@ -286,6 +286,23 @@ pub(crate) fn is_instance(name: &str, task: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('[') && rest.ends_with(']'))
 }
 
+type ParamsFn =
+    Arc<dyn Fn(&BTreeMap<String, Value>, &Value) -> Result<Value, TaskError> + Send + Sync>;
+
+/// The flow that a task stands for.
+#[derive(Clone)]
+pub(crate) struct Inner {
+    pub(crate) flow: Flow,
+    /// The task of the flow whose output is the output of the whole.
+    pub(crate) result: String,
+}
+
+impl Inner {
+    fn result_task(&self) -> Option<&Task> {
+        self.flow.tasks.iter().find(|task| task.name == self.result)
+    }
+}
+
 /// One unit of work: a body plus the options that control how it is run.
 #[derive(Clone)]
 pub struct Task {
@@ -312,6 +329,9 @@ pub struct Task {
     pub(crate) approval: Option<String>,
     pub(crate) map: Option<Map>,
     pub(crate) spawned: Option<Spawned>,
+    /// The flow it runs in place of a body.
+    pub(crate) inner: Option<Inner>,
+    inner_params: Option<ParamsFn>,
     pub(crate) body: TaskFn,
 }
 
@@ -342,8 +362,43 @@ impl Task {
             approval: None,
             map: None,
             spawned: None,
+            inner: None,
+            inner_params: None,
             body: Arc::new(move |ctx| Box::pin(body(ctx))),
         }
+    }
+
+    /// Runs `flow` as one task, whose output is the one of its task `result`.
+    /// Its tasks join the run as `<name>/<task>`, each with its own state,
+    /// attempts and cache entry, so a cancel, a pause or a retry reaches them
+    /// like any other. They start once this task could, and it ends when they
+    /// all have. The `max_parallel` and `max_instances` of `flow` limit its own
+    /// tasks, which also count for the flow around it.
+    ///
+    /// It takes dependencies and conditions, but no `run_if` rule, and what
+    /// is about an attempt or an output, such as retries or verifiers, goes on
+    /// the tasks of `flow`.
+    pub fn flow(name: impl Into<String>, flow: Flow, result: impl Into<String>) -> Self {
+        let mut task = Self::new(name, |_| async {
+            Err(TaskError::fatal("a flow has no body of its own"))
+        });
+        task.inner = Some(Inner {
+            flow,
+            result: result.into(),
+        });
+        task
+    }
+
+    /// Makes the params of a [`Task::flow`] from the outputs of the tasks it
+    /// runs after and the params of the run, in that order. Without it the
+    /// flow gets the params of the run as they are.
+    /// Limit: it runs on the scheduler, so it must not do slow work.
+    pub fn params<F>(mut self, params: F) -> Self
+    where
+        F: Fn(&BTreeMap<String, Value>, &Value) -> Result<Value, TaskError> + Send + Sync + 'static,
+    {
+        self.inner_params = Some(Arc::new(params));
+        self
     }
 
     /// Tasks that must be `done` first. Their outputs become this task's inputs.
@@ -502,6 +557,9 @@ impl Task {
     /// Whether its outputs are checked, by verifiers or by a person, before
     /// they count.
     pub(crate) fn checked(&self) -> bool {
+        if let Some(inner) = &self.inner {
+            return inner.result_task().is_some_and(Task::checked);
+        }
         !self.verifiers.is_empty() || self.approval.is_some()
     }
 
@@ -553,6 +611,65 @@ impl Task {
         let mapped = self.map.as_ref().map(|map| map.tolerate);
         let spawned = self.spawned.as_ref().map(|spawned| spawned.tolerate);
         mapped.or(spawned).unwrap_or(0) as usize
+    }
+
+    /// What the flow it stands for gets as params.
+    pub(crate) fn params_for_inner(
+        &self,
+        inputs: &BTreeMap<String, Value>,
+        params: &Value,
+    ) -> Result<Value, TaskError> {
+        let Some(make) = &self.inner_params else {
+            return Ok(params.clone());
+        };
+        std::panic::catch_unwind(AssertUnwindSafe(|| make(inputs, params)))
+            .unwrap_or_else(|panic| {
+                let message = panic_message(panic);
+                Err(TaskError::msg(format!("panicked: {message}")))
+            })
+            .map_err(|err| TaskError::msg(format!("the params of the flow: {err}")))
+    }
+
+    /// The schema of what the tasks after it read, if it is known.
+    fn output_schema(&self) -> Option<Value> {
+        let returns = match (&self.returns, &self.inner) {
+            (None, Some(inner)) => inner.result_task()?.output_schema(),
+            (returns, _) => returns.clone(),
+        };
+        // The task after a mapped or spawned one gets a list of outputs.
+        if self.item().is_some() {
+            Some(shape::list_of(returns.as_ref()))
+        } else {
+            returns
+        }
+    }
+
+    /// Why a flow cannot run as this task, if it is one.
+    fn unfit_for_flow(&self) -> Option<String> {
+        let name = &self.name;
+        let Some(inner) = &self.inner else {
+            let has_params = self.inner_params.is_some();
+            return has_params
+                .then(|| format!("task `{name}` makes params for a flow and is not one"));
+        };
+        if inner.result_task().is_none() {
+            return Some(format!(
+                "task `{name}` gives the output of `{}`, which is not a task of its flow",
+                inner.result
+            ));
+        }
+        let options = [
+            (self.retries > 0, "retries"),
+            (self.timeout.is_some(), "a timeout"),
+            (self.cache, "a cache entry"),
+            (!self.secrets.is_empty(), "secrets"),
+            (!self.verifiers.is_empty(), "verifiers"),
+            (self.approval.is_some(), "an approval"),
+            (self.run_if != RunIf::AllSucceeded, "a run_if rule"),
+            (self.item().is_some(), "instances"),
+        ];
+        let (_, what) = options.into_iter().find(|(is_set, _)| *is_set)?;
+        Some(format!("task `{name}` is a flow, so it cannot have {what}"))
     }
 
     /// Whether its running instances or attempts may spawn `other`.
@@ -669,7 +786,50 @@ impl Flow {
         self.plan().map(|_| ())
     }
 
-    pub(crate) fn plan(&self) -> Result<Plan, Error> {
+    pub(crate) fn plan(&self) -> Result<Plan<'_>, Error> {
+        let mut plan = Plan::default();
+        self.add_to(&mut plan, None)?;
+        Ok(plan)
+    }
+
+    /// Adds its tasks to `plan`, and after each flow among them the tasks of
+    /// that flow. `parent` is the task that stands for this flow.
+    fn add_to<'f>(&'f self, plan: &mut Plan<'f>, parent: Option<usize>) -> Result<(), Error> {
+        let graph = self.graph()?;
+        let first = plan.tasks.len();
+        let shifted = |tasks: Vec<usize>| tasks.into_iter().map(|i| first + i).collect();
+        for task in &self.tasks {
+            let name = match parent {
+                Some(parent) => format!("{}/{}", plan.tasks[parent].name, task.name),
+                None => task.name.clone(),
+            };
+            plan.index.insert(name.clone(), plan.tasks.len());
+            plan.tasks.push(Planned {
+                name,
+                task,
+                flow: self,
+                parent,
+            });
+        }
+        plan.deps.extend(graph.deps.into_iter().map(shifted));
+        for mut dependents in graph.dependents.into_iter().map(shifted) {
+            dependents.extend(parent);
+            plan.dependents.push(dependents);
+        }
+        let any_of = graph.any_of.into_iter();
+        plan.any_of
+            .extend(any_of.map(|groups| groups.into_iter().map(shifted).collect()));
+        for i in graph.order {
+            plan.order.push(first + i);
+            if let Some(inner) = &self.tasks[i].inner {
+                inner.flow.add_to(plan, Some(first + i))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the flow and orders its tasks, by their position in it.
+    fn graph(&self) -> Result<Graph, Error> {
         let invalid = |msg: String| Err(Error::InvalidFlow(format!("{}: {msg}", self.name)));
         if self.project.is_empty() {
             return invalid("the project name is empty".into());
@@ -718,6 +878,21 @@ impl Flow {
             }
         }
         for task in &self.tasks {
+            if let Some(why) = task.unfit_for_flow() {
+                return invalid(why);
+            }
+            let inside = |other: &&Task| {
+                let rest = other.name.strip_prefix(&task.name);
+                task.inner.is_some() && rest.is_some_and(|rest| rest.starts_with('/'))
+            };
+            if let Some(taken) = self.tasks.iter().find(inside) {
+                return invalid(format!(
+                    "task `{}` is named like a task of the flow `{}`",
+                    taken.name, task.name
+                ));
+            }
+        }
+        for task in &self.tasks {
             let Some(item) = task.item() else { continue };
             let name = &task.name;
             let kind = if task.map.is_some() {
@@ -760,6 +935,16 @@ impl Flow {
             }
             if spawned.by.is_empty() {
                 return invalid(format!("no task spawns `{name}`"));
+            }
+            let is_flow = |by: &&String| {
+                index
+                    .get(by.as_str())
+                    .is_some_and(|&i| self.tasks[i].inner.is_some())
+            };
+            if let Some(by) = spawned.by.iter().find(is_flow) {
+                return invalid(format!(
+                    "task `{name}` cannot be spawned by `{by}`, which is a flow"
+                ));
             }
             if spawned.by.contains(name) {
                 return invalid(format!(
@@ -816,16 +1001,11 @@ impl Flow {
                     .collect()
             })
             .collect();
-        let index = index
-            .into_iter()
-            .map(|(name, i)| (name.to_owned(), i))
-            .collect();
-        Ok(Plan {
+        Ok(Graph {
             order,
             deps,
             dependents,
             any_of,
-            index,
         })
     }
 }
@@ -848,13 +1028,7 @@ impl Flow {
                 ));
             }
             let source = &self.tasks[index[from.as_str()]];
-            // The task after a mapped or spawned one gets a list of outputs.
-            let returned = if source.item().is_some() {
-                Some(shape::list_of(source.returns.as_ref()))
-            } else {
-                source.returns.clone()
-            };
-            let Some(mut returned) = returned else {
+            let Some(mut returned) = source.output_schema() else {
                 continue;
             };
             let may_be_missing = task.run_if != RunIf::AllSucceeded || !task.after.contains(from);
@@ -876,11 +1050,36 @@ impl Flow {
     }
 }
 
-/// Validated graph, by task position in `Flow::tasks`.
-pub(crate) struct Plan {
-    /// Topological order: every task after its dependencies.
+/// How the tasks of one flow depend on each other, by position in
+/// `Flow::tasks`. The fields are those of [`Plan`].
+struct Graph {
+    order: Vec<usize>,
+    deps: Vec<Vec<usize>>,
+    dependents: Vec<Vec<usize>>,
+    any_of: Vec<Vec<Vec<usize>>>,
+}
+
+/// A task of the flow or of one inside it.
+pub(crate) struct Planned<'f> {
+    /// Its name in the run, as `report/clean` for one of the flow `report`.
+    pub name: String,
+    pub task: &'f Task,
+    /// The flow that declares it.
+    pub flow: &'f Flow,
+    /// The task that stands for that flow, if it is inside another.
+    pub parent: Option<usize>,
+}
+
+/// Validated graph of a run, by position in `tasks`, with the instances that
+/// join during the run after them.
+#[derive(Default)]
+pub(crate) struct Plan<'f> {
+    pub tasks: Vec<Planned<'f>>,
+    /// Topological order: every task after its dependencies, and the tasks of
+    /// an inner flow right after the one that stands for it.
     pub order: Vec<usize>,
     pub deps: Vec<Vec<usize>>,
+    /// The tasks of an inner flow have the one that stands for it here.
     pub dependents: Vec<Vec<usize>>,
     /// For each task, the groups of which one has to succeed. Their members
     /// are in `deps` too.
@@ -888,7 +1087,7 @@ pub(crate) struct Plan {
     pub index: HashMap<String, usize>,
 }
 
-impl Plan {
+impl Plan<'_> {
     /// Adds instances of the task `group` to the graph, between the tasks in
     /// `before` and the task itself. Returns their positions.
     pub fn add_instances(
@@ -918,10 +1117,15 @@ impl Plan {
         instances
     }
 
-    /// Every task reachable from `start` through dependents, excluding `start`.
-    pub fn downstream(&self, start: usize) -> Vec<usize> {
+    /// Every task reachable from `start` through dependents, excluding `start`
+    /// unless another one of them leads to it.
+    pub fn downstream(&self, start: &[usize]) -> Vec<usize> {
         let mut seen = vec![false; self.deps.len()];
-        let mut stack = self.dependents[start].clone();
+        let mut stack: Vec<usize> = start
+            .iter()
+            .flat_map(|&i| &self.dependents[i])
+            .copied()
+            .collect();
         let mut out = Vec::new();
         while let Some(i) = stack.pop() {
             if !std::mem::replace(&mut seen[i], true) {
@@ -1061,7 +1265,7 @@ mod tests {
             .task(noop("c").after(["b"]))
             .task(noop("d"));
         let plan = flow.plan().unwrap();
-        let mut down = plan.downstream(0);
+        let mut down = plan.downstream(&[0]);
         down.sort();
         assert_eq!(down, vec![1, 2]);
     }
