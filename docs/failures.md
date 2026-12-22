@@ -103,7 +103,9 @@ An input from a dependency that did not succeed is `None`, so its type has to
 allow it. A parameter annotated with `vf.Failures` receives the dependencies
 that did not succeed, each with its state and the reason, such as
 `{"load": "failed: OSError: disk full"}`, and it is empty when they all
-succeeded. In Rust the task reads the same map in `ctx.failures`.
+succeeded. In Rust the task reads the same map in `ctx.failures`. Without a
+`run_if` it only has the failures that a
+[mapped task tolerated](tasks.md#one-task-per-element-of-a-list).
 
 The run still ends as `failed` or `cancelled` when a dependency did, even if
 the cleanup succeeds. When `vetflow retry` runs a failed task again, the

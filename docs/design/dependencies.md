@@ -3,16 +3,10 @@
 > Not built yet. Tracked in milestone 3 of the
 > [roadmap](../architecture.md#roadmap).
 
-Tasks that run [only sometimes](../conditions.md) work today. These designs
-are what is left.
-
-## Retries inside a task
-
-Tasks made while the run goes on work today, [one per element of a
-list](../tasks.md#one-task-per-element-of-a-list) or [added by another
-task](../tasks.md#tasks-that-add-tasks). What is left is retries per element
-for items too small to be tasks, tracked in
-[#24](https://github.com/ptylabs/vetflow/issues/24).
+Tasks that run [only sometimes](../conditions.md) and tasks made while the run
+goes on, [one per element of a list](../tasks.md#one-task-per-element-of-a-list)
+or [added by another task](../tasks.md#tasks-that-add-tasks), work today. This
+is what is left.
 
 ## Types checked before the run
 
