@@ -1307,6 +1307,58 @@ impl Store {
         Ok((hash, data.len()))
     }
 
+    /// The last run of the same flow and params that succeeded before
+    /// `run_id`, when `task` had the same output there as it has in `run_id`.
+    /// Limit: params are encrypted, so it opens those of each earlier run
+    /// until some match, which is slow after thousands of runs with others.
+    pub(crate) fn same_output_before(
+        &self,
+        run_id: &str,
+        task: &str,
+    ) -> Result<Option<String>, Error> {
+        let params = self.params(run_id)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT r.id FROM runs r JOIN runs this ON this.id = ?1
+             WHERE r.project = this.project AND r.flow = this.flow AND r.id < this.id
+               AND (SELECT state FROM transitions
+                    WHERE run_id = r.id AND task IS NULL ORDER BY seq DESC LIMIT 1) = ?2
+             ORDER BY r.id DESC",
+        )?;
+        let earlier = stmt.query_map([run_id, RunState::Succeeded.as_str()], |r| {
+            r.get::<_, String>(0)
+        })?;
+        for id in earlier {
+            let id = id?;
+            match self.params(&id) {
+                Ok(other) if other == params => {
+                    let same = self.last_output(&id, task)? == self.last_output(run_id, task)?;
+                    return Ok(same.then_some(id));
+                }
+                Ok(_) | Err(Error::RunKeyGone(_) | Error::Decrypt) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(None)
+    }
+
+    /// The id of the output of `task`, `None` unless it succeeded.
+    fn last_output(&self, run_id: &str, task: &str) -> Result<Option<String>, Error> {
+        let last: Option<(String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT state, output FROM transitions
+                 WHERE run_id = ?1 AND task = ?2 ORDER BY seq DESC LIMIT 1",
+                [run_id, task],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((state, output)) = last else {
+            return Ok(None);
+        };
+        let succeeded = parse::<TaskState>(&state)?.succeeded();
+        Ok(output.filter(|_| succeeded))
+    }
+
     /// Stores many values at once, in one transaction, and gives their ids.
     pub(crate) fn put_blobs<'v>(
         &self,

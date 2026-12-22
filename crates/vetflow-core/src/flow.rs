@@ -153,6 +153,26 @@ pub enum RunIf {
 
 pub(crate) type KeyFn = Arc<dyn Fn(&Value) -> Result<String, TaskError> + Send + Sync>;
 
+type HoldsFn = Arc<dyn Fn(&BTreeMap<String, Value>) -> Result<bool, TaskError> + Send + Sync>;
+
+/// A test on the inputs of a task that decides whether it runs.
+#[derive(Clone)]
+pub(crate) struct Condition {
+    pub name: String,
+    holds: HoldsFn,
+}
+
+impl Condition {
+    pub fn holds(&self, inputs: &BTreeMap<String, Value>) -> Result<bool, TaskError> {
+        std::panic::catch_unwind(AssertUnwindSafe(|| (self.holds)(inputs)))
+            .unwrap_or_else(|panic| {
+                let message = panic_message(panic);
+                Err(TaskError::msg(format!("panicked: {message}")))
+            })
+            .map_err(|err| TaskError::msg(format!("condition `{}`: {err}", self.name)))
+    }
+}
+
 /// Makes a task run once per element of a list that an earlier task returns.
 #[derive(Clone)]
 pub struct Map {
@@ -269,6 +289,12 @@ pub(crate) fn is_instance(name: &str, task: &str) -> bool {
 pub struct Task {
     pub(crate) name: String,
     pub(crate) after: Vec<String>,
+    /// Groups of tasks of which one has to succeed.
+    pub(crate) after_any: Vec<Vec<String>>,
+    /// Tasks whose outputs have to differ from the last time.
+    pub(crate) after_changed: Vec<String>,
+    after_verified: Vec<String>,
+    pub(crate) conditions: Vec<Condition>,
     pub(crate) retries: u32,
     pub(crate) retry_delay: Duration,
     pub(crate) timeout: Option<Duration>,
@@ -294,6 +320,10 @@ impl Task {
         Self {
             name: name.into(),
             after: Vec::new(),
+            after_any: Vec::new(),
+            after_changed: Vec::new(),
+            after_verified: Vec::new(),
+            conditions: Vec::new(),
             retries: 0,
             retry_delay: Duration::from_millis(200),
             timeout: None,
@@ -317,6 +347,66 @@ impl Task {
         S: Into<String>,
     {
         self.after.extend(tasks.into_iter().map(Into::into));
+        self
+    }
+
+    /// Starts the task as soon as one of `tasks` succeeds, and skips it when
+    /// none does. Those that have not succeeded by then give `null` as input
+    /// and go on by themselves.
+    pub fn after_any<I, S>(mut self, tasks: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let group = tasks.into_iter().map(Into::into).collect();
+        self.after_any.push(group);
+        self
+    }
+
+    /// Like [`Task::after`], and skips the task when the output of one of them
+    /// is the same as in the last run of the flow that succeeded with the
+    /// same params. Without such a run it counts as changed.
+    pub fn after_changed<I, S>(mut self, tasks: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for task in tasks {
+            let task = task.into();
+            self.after.push(task.clone());
+            self.after_changed.push(task);
+        }
+        self
+    }
+
+    /// Like [`Task::after`], and refuses the flow unless each of them has a
+    /// verifier or an approval.
+    pub fn after_verified<I, S>(mut self, tasks: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for task in tasks {
+            let task = task.into();
+            self.after.push(task.clone());
+            self.after_verified.push(task);
+        }
+        self
+    }
+
+    /// Skips the task unless `holds` is true of its inputs, once its
+    /// dependencies ended. With several conditions they all have to hold. The
+    /// history shows `name` when it does not, and an error in it fails the
+    /// task.
+    /// Limit: it runs on the scheduler, so it must not do slow work.
+    pub fn when<F>(mut self, name: impl Into<String>, holds: F) -> Self
+    where
+        F: Fn(&BTreeMap<String, Value>) -> Result<bool, TaskError> + Send + Sync + 'static,
+    {
+        self.conditions.push(Condition {
+            name: name.into(),
+            holds: Arc::new(holds),
+        });
         self
     }
 
@@ -416,8 +506,9 @@ impl Task {
     /// Every task this one runs after, once each.
     fn dependencies(&self) -> Vec<&str> {
         let creators = self.spawned.iter().flat_map(|spawned| &spawned.by);
+        let any = self.after_any.iter().flatten();
         let mut names: Vec<&str> = Vec::new();
-        for name in self.after.iter().chain(creators) {
+        for name in self.after.iter().chain(any).chain(creators) {
             if !names.contains(&name.as_str()) {
                 names.push(name);
             }
@@ -579,6 +670,29 @@ impl Flow {
             }
         }
         for task in &self.tasks {
+            let name = &task.name;
+            if task.after_any.iter().any(Vec::is_empty) {
+                return invalid(format!("task `{name}` runs after any of no tasks"));
+            }
+            // These rules wait for every dependency, which is what running
+            // after the first one avoids.
+            if !task.after_any.is_empty() && task.run_if != RunIf::AllSucceeded {
+                return invalid(format!(
+                    "task `{name}` cannot run after any of several tasks and have a run_if rule"
+                ));
+            }
+            let unchecked = task.after_verified.iter().find(|dep| {
+                index
+                    .get(dep.as_str())
+                    .is_some_and(|&i| !self.tasks[i].checked())
+            });
+            if let Some(dep) = unchecked {
+                return invalid(format!(
+                    "task `{name}` needs `{dep}` to be verified, which has no verifier or approval"
+                ));
+            }
+        }
+        for task in &self.tasks {
             let Some(item) = task.item() else { continue };
             let name = &task.name;
             let kind = if task.map.is_some() {
@@ -587,7 +701,8 @@ impl Flow {
                 "spawned"
             };
             let the_list = task.map.as_ref().is_some_and(|map| map.over == item);
-            if task.after.iter().any(|dep| dep == item) && !the_list {
+            let any = task.after_any.iter().flatten();
+            if task.after.iter().chain(any).any(|dep| dep == item) && !the_list {
                 return invalid(format!(
                     "task `{name}` reads its element as `{item}`, which is also a task it depends on"
                 ));
@@ -608,6 +723,15 @@ impl Flow {
             };
             if task.map.is_some() {
                 return invalid(format!("task `{name}` cannot be both mapped and spawned"));
+            }
+            // Its instances may start before the task itself could decide.
+            if !(task.after_any.is_empty()
+                && task.after_changed.is_empty()
+                && task.conditions.is_empty())
+            {
+                return invalid(format!(
+                    "spawned task `{name}` cannot have conditions, put them on the tasks that spawn it"
+                ));
             }
             if spawned.by.is_empty() {
                 return invalid(format!("no task spawns `{name}`"));
@@ -652,6 +776,16 @@ impl Flow {
                 .collect();
             return invalid(format!("dependency cycle among {}", stuck.join(", ")));
         }
+        let any_of = self
+            .tasks
+            .iter()
+            .map(|task| {
+                let groups = task.after_any.iter();
+                groups
+                    .map(|group| group.iter().map(|dep| index[dep.as_str()]).collect())
+                    .collect()
+            })
+            .collect();
         let index = index
             .into_iter()
             .map(|(name, i)| (name.to_owned(), i))
@@ -660,6 +794,7 @@ impl Flow {
             order,
             deps,
             dependents,
+            any_of,
             index,
         })
     }
@@ -671,6 +806,9 @@ pub(crate) struct Plan {
     pub order: Vec<usize>,
     pub deps: Vec<Vec<usize>>,
     pub dependents: Vec<Vec<usize>>,
+    /// For each task, the groups of which one has to succeed. Their members
+    /// are in `deps` too.
+    pub any_of: Vec<Vec<Vec<usize>>>,
     pub index: HashMap<String, usize>,
 }
 
@@ -688,6 +826,7 @@ impl Plan {
         for (&i, name) in instances.iter().zip(names) {
             self.deps.push(before.to_vec());
             self.dependents.push(vec![group]);
+            self.any_of.push(self.any_of[group].clone());
             self.index.insert(name.clone(), i);
         }
         for &dep in before {

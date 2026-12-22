@@ -152,6 +152,7 @@ impl Engine {
         }
         exec.restore_instances(&history)?;
         exec.restore_spawned(&history)?;
+        exec.restore_admitted(&history);
         for snap in snapshot {
             let i = *exec.plan.index.get(&snap.task).ok_or_else(|| {
                 Error::InvalidFlow(format!(
@@ -316,6 +317,14 @@ struct Node<'f> {
     spawned_by: Option<usize>,
     /// Whether the output it has now came with spawned tasks.
     spawns: bool,
+    /// Whether its conditions held, so that they are not asked again when an
+    /// attempt fails or is interrupted.
+    admitted: bool,
+    /// For a task that runs after any of several, those that had succeeded
+    /// when its last attempt started. The others may succeed meanwhile, and
+    /// it has not read them. The instances of a mapped task all go by what
+    /// there was when it got its list.
+    had: Vec<usize>,
     /// Whether the task that spawned it did not succeed, so that it counts
     /// for nothing.
     withdrawn: bool,
@@ -330,6 +339,8 @@ impl<'f> Node<'f> {
             instances: None,
             spawned_by: None,
             spawns: false,
+            admitted: false,
+            had: Vec::new(),
             withdrawn: false,
         }
     }
@@ -413,9 +424,8 @@ struct Exec<'f> {
     /// Whether the run's last recorded state is `waiting`.
     waiting: bool,
     run_cancelled: bool,
-    /// Whether a mapped or spawned task ended without an output since the last
-    /// step.
-    mapped_failed: bool,
+    /// Whether a task ended without running since the last step.
+    ended_early: bool,
     running: JoinSet<Outcome>,
     ids: HashMap<Id, usize>,
     poll: Duration,
@@ -468,7 +478,7 @@ impl<'f> Exec<'f> {
             paused: false,
             waiting: false,
             run_cancelled: false,
-            mapped_failed: false,
+            ended_early: false,
             running: JoinSet::new(),
             ids: HashMap::new(),
             poll,
@@ -522,7 +532,7 @@ impl<'f> Exec<'f> {
             } else if !self.paused {
                 self.launch_ready()?;
                 // What depends on it can be decided now, without a wait.
-                if std::mem::take(&mut self.mapped_failed) {
+                if std::mem::take(&mut self.ended_early) {
                     continue;
                 }
                 if self.waiting && !self.running.is_empty() {
@@ -735,6 +745,7 @@ impl<'f> Exec<'f> {
             }
         }
         for (task, attempt, reason) in reopened {
+            self.nodes[task].admitted = false;
             // It has its list already, so it goes back to its instances.
             if self.nodes[task].instances.is_some() {
                 let attempt = attempt + 1;
@@ -769,6 +780,11 @@ impl<'f> Exec<'f> {
     /// Dependencies of task `i` that did not succeed, with state and last reason.
     fn failures_of(&self, i: usize) -> Result<BTreeMap<String, String>, Error> {
         let mut failures = BTreeMap::new();
+        // Only a task that runs after any of several gets here with one, and
+        // it may fail at any moment, so it is no part of what the task read.
+        if self.nodes[i].task.run_if == RunIf::AllSucceeded {
+            return Ok(failures);
+        }
         let ended_badly: Vec<(usize, TaskState)> = self.plan.deps[i]
             .iter()
             .filter_map(|&d| match self.slots[d] {
@@ -805,10 +821,17 @@ impl<'f> Exec<'f> {
                 continue;
             };
             let deps = &self.plan.deps[i];
-            let not_succeeded = deps.iter().find_map(|&d| match self.slots[d] {
+            let ended_badly = |d: usize| match self.slots[d] {
                 Slot::Finished(state) if !state.succeeded() => Some((d, state)),
                 _ => None,
-            });
+            };
+            let not_succeeded = deps
+                .iter()
+                .filter(|&&d| !self.is_optional(i, d))
+                .find_map(|&d| ended_badly(d));
+            let hopeless = self.plan.any_of[i]
+                .iter()
+                .find(|group| group.iter().all(|&d| ended_badly(d).is_some()));
             let all_ended = deps
                 .iter()
                 .all(|&d| matches!(self.slots[d], Slot::Finished(_)));
@@ -819,7 +842,8 @@ impl<'f> Exec<'f> {
             }
             let skip = match self.nodes[i].task.run_if {
                 RunIf::AllSucceeded => not_succeeded
-                    .map(|(d, state)| format!("needs `{}`, which is {state}", self.nodes[d].name)),
+                    .map(|(d, state)| format!("needs `{}`, which is {state}", self.nodes[d].name))
+                    .or_else(|| hopeless.map(|group| self.none_succeeded(group))),
                 RunIf::AllDone => None,
                 RunIf::AnyFailed => (all_ended && not_succeeded.is_none())
                     .then(|| "every dependency succeeded".to_string()),
@@ -848,7 +872,7 @@ impl<'f> Exec<'f> {
                 (&task.map, &self.nodes[i].instance_of, &self.slots[i])
             {
                 let attempt = *next_attempt;
-                if self.deps_ready(i) {
+                if self.deps_ready(i) && self.admit(i, attempt)? {
                     // The instances go in before it, so `pos` now points at
                     // the first one.
                     self.expand(i, attempt, map)?;
@@ -885,15 +909,137 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
+    /// Whether task `i` can run without its dependency `d`, as long as another
+    /// one of the same group succeeds.
+    fn is_optional(&self, i: usize, d: usize) -> bool {
+        let in_group = self.plan.any_of[i].iter().any(|group| group.contains(&d));
+        in_group && !self.nodes[i].task.after.contains(&self.nodes[d].name)
+    }
+
+    fn succeeded(&self, i: usize) -> bool {
+        matches!(self.slots[i], Slot::Finished(state) if state.succeeded())
+    }
+
+    fn none_succeeded(&self, group: &[usize]) -> String {
+        let names: Vec<String> = group
+            .iter()
+            .map(|&d| format!("`{}`", self.nodes[d].name))
+            .collect();
+        format!("needs one of {}, and none succeeded", names.join(", "))
+    }
+
+    /// Whether the conditions of task `i` let it run, now that its
+    /// dependencies do. Otherwise the task ends here, skipped or failed by an
+    /// error in a condition.
+    fn admit(&mut self, i: usize, attempt: u32) -> Result<bool, Error> {
+        if self.nodes[i].admitted || self.nodes[i].instance_of.is_some() {
+            return Ok(true);
+        }
+        let task = self.nodes[i].task;
+        let mut ended = None;
+        for dep in &task.after_changed {
+            if !self.succeeded(self.plan.index[dep]) {
+                ended = Some((
+                    TaskState::Skipped,
+                    format!("`{dep}` has no output to compare"),
+                ));
+                break;
+            }
+            if let Some(run) = self.store.same_output_before(&self.run_id, dep)? {
+                let reason = format!("`{dep}` did not change since run {run}");
+                ended = Some((TaskState::Skipped, reason));
+                break;
+            }
+        }
+        if ended.is_none() && !task.conditions.is_empty() {
+            self.nodes[i].had = self.succeeded_of(i);
+            let inputs = self.inputs_of(i);
+            ended = task
+                .conditions
+                .iter()
+                .find_map(|condition| match condition.holds(&inputs) {
+                    Ok(true) => None,
+                    Ok(false) => {
+                        Some((TaskState::Skipped, format!("`{}` is false", condition.name)))
+                    }
+                    Err(err) => Some((TaskState::Failed, err.to_string())),
+                });
+        }
+        let Some((state, reason)) = ended else {
+            self.nodes[i].admitted = true;
+            return Ok(true);
+        };
+        // A skipped task made no attempt, and a failed one counts as one.
+        let attempt = match state {
+            TaskState::Failed => {
+                tracing::error!(run = %self.run_id, task = %self.nodes[i].name, error = %reason, "task failed");
+                attempt
+            }
+            _ => attempt.saturating_sub(1),
+        };
+        self.ended_early = true;
+        self.slots[i] = Slot::Finished(state);
+        self.record_task(i, attempt, state, Some(&reason), SCHEDULER, None)?;
+        Ok(false)
+    }
+
+    /// The dependencies of task `i` that have succeeded so far.
+    fn succeeded_of(&self, i: usize) -> Vec<usize> {
+        let deps = self.plan.deps[i].iter().copied();
+        deps.filter(|&d| self.succeeded(d)).collect()
+    }
+
+    /// Finds in the history which tasks passed their conditions, and what the
+    /// last attempt of those that run after any of several could read.
+    fn restore_admitted(&mut self, history: &[HistoryEntry]) {
+        let mut succeeded = vec![false; self.nodes.len()];
+        for entry in history {
+            let Some(&i) = entry
+                .task
+                .as_ref()
+                .and_then(|task| self.plan.index.get(task))
+            else {
+                continue;
+            };
+            let Ok(state) = entry.state.parse::<TaskState>() else {
+                continue;
+            };
+            succeeded[i] = state.succeeded();
+            match state {
+                TaskState::Running => {
+                    self.nodes[i].admitted = true;
+                    // A mapped task that is retried keeps its list, and this
+                    // entry carries none.
+                    if self.nodes[i].instances.is_some() && entry.output.is_none() {
+                        continue;
+                    }
+                    let deps = self.plan.deps[i].iter().copied();
+                    self.nodes[i].had = deps.filter(|&d| succeeded[d]).collect();
+                }
+                TaskState::Failed | TaskState::Cancelled | TaskState::Skipped => {
+                    self.nodes[i].admitted = false;
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Whether the dependencies of task `i` ended in a way that lets it run.
     fn deps_ready(&self, i: usize) -> bool {
-        self.plan.deps[i]
+        let one_of_each = self.plan.any_of[i]
             .iter()
-            .all(|&d| match (self.nodes[i].task.run_if, &self.slots[d]) {
-                (RunIf::AllSucceeded, Slot::Finished(state)) => state.succeeded(),
-                (RunIf::AllDone | RunIf::AnyFailed, Slot::Finished(_)) => true,
-                _ => false,
-            })
+            .all(|group| group.iter().any(|&d| self.succeeded(d)));
+        let required = self.plan.deps[i]
+            .iter()
+            .filter(|&&d| !self.is_optional(i, d));
+        one_of_each
+            && required
+                .into_iter()
+                .all(|&d| match (self.nodes[i].task.run_if, &self.slots[d]) {
+                    (RunIf::AllSucceeded, Slot::Finished(state)) => state.succeeded(),
+                    (RunIf::AllDone | RunIf::AnyFailed, Slot::Finished(_)) => true,
+                    _ => false,
+                })
     }
 
     /// Creates the instances of mapped task `i`, one per element of its list.
@@ -917,6 +1063,7 @@ impl<'f> Exec<'f> {
                 return self.end_mapped(i, attempt, TaskState::Failed, &reason);
             }
         };
+        self.nodes[i].had = self.succeeded_of(i);
         let (hash, _) = self.store.put_blob(&self.run_id, &list)?;
         let transition = |name, attempt, state: TaskState, output| Transition {
             run_id: &self.run_id,
@@ -1250,7 +1397,7 @@ impl<'f> Exec<'f> {
         let mut failed_dep = None;
         for &d in self.plan.deps[i]
             .iter()
-            .filter(|&&d| d < self.flow.tasks.len())
+            .filter(|&&d| d < self.flow.tasks.len() && !self.is_optional(i, d))
         {
             match self.slots[d] {
                 Slot::Finished(state) if state.succeeded() => {}
@@ -1326,7 +1473,7 @@ impl<'f> Exec<'f> {
         reason: &str,
     ) -> Result<(), Error> {
         tracing::error!(run = %self.run_id, task = %self.nodes[i].name, error = %reason, "task with instances {state}");
-        self.mapped_failed = true;
+        self.ended_early = true;
         self.slots[i] = Slot::Finished(state);
         self.record_task(i, attempt, state, Some(reason), SCHEDULER, None)
     }
@@ -1336,6 +1483,8 @@ impl<'f> Exec<'f> {
     /// that spawned it.
     fn inputs_of(&self, i: usize) -> BTreeMap<String, Value> {
         let node = &self.nodes[i];
+        let reader = node.instance_of.as_ref().map_or(i, |&(group, _)| group);
+        let had = &self.nodes[reader].had;
         let mut inputs = BTreeMap::new();
         for &d in &self.plan.deps[i] {
             let name = &self.nodes[d].name;
@@ -1344,8 +1493,9 @@ impl<'f> Exec<'f> {
             if node.instance_of.is_some() && (is_list || only_spawns) {
                 continue;
             }
-            let output = self.outputs[d].clone().unwrap_or(Value::Null);
-            inputs.insert(name.clone(), output);
+            let read = !self.is_optional(i, d) || had.contains(&d);
+            let output = self.outputs[d].clone().filter(|_| read);
+            inputs.insert(name.clone(), output.unwrap_or(Value::Null));
         }
         if let (Some(item), Some((_, element))) = (node.task.item(), &node.instance_of) {
             inputs.insert(item.to_owned(), element.clone());
@@ -1420,6 +1570,12 @@ impl<'f> Exec<'f> {
         let task = self.nodes[i].task;
         if !self.deps_ready(i) || not_before.is_some_and(|t| t > Instant::now()) {
             return Ok(());
+        }
+        if !self.admit(i, next_attempt)? {
+            return Ok(());
+        }
+        if !task.after_any.is_empty() && self.nodes[i].instance_of.is_none() {
+            self.nodes[i].had = self.succeeded_of(i);
         }
         let dep_failures = self.failures_of(i)?;
         let inputs = self.inputs_of(i);
@@ -2014,7 +2170,15 @@ impl<'f> Exec<'f> {
             stuck[i] = match self.slots[i] {
                 Slot::Waiting { .. } => true,
                 Slot::Pending { .. } | Slot::Mapped { .. } => {
-                    self.plan.deps[i].iter().any(|&d| stuck[d])
+                    let mut required = self.plan.deps[i]
+                        .iter()
+                        .filter(|&&d| !self.is_optional(i, d));
+                    let mut groups = self.plan.any_of[i].iter();
+                    required.any(|&d| stuck[d])
+                        || groups.any(|group| {
+                            group.iter().any(|&d| stuck[d])
+                                && !group.iter().any(|&d| self.succeeded(d))
+                        })
                 }
                 _ => false,
             };
