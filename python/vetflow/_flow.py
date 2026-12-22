@@ -58,6 +58,29 @@ class Failures(dict[str, str]):
     __module__ = "vetflow"
 
 
+class Context:
+    """The run a task is part of. A parameter annotated with this type receives
+    it.
+    """
+
+    __module__ = "vetflow"
+
+    def __init__(self, spawner: _core.Spawner) -> None:
+        self._spawner = spawner
+
+    def spawn(self, task: Task | str, input: Any) -> None:
+        """Adds an instance of ``task`` to the run, which gets ``input``.
+
+        ``task`` has to be in the flow and name this one in ``spawned_by``,
+        except that a spawned task can always spawn more of itself. The
+        instance starts once this task succeeds, after its verifiers and its
+        approval if it has any. If this attempt fails or its output is
+        rejected, the instance never runs.
+        """
+        name = task.name if isinstance(task, Task) else task
+        self._spawner.spawn(name, _json_text(input, f"the input for {name}"))
+
+
 @dataclass(frozen=True)
 class _Map:
     """How a task maps over a list, as ``Task.map`` was called."""
@@ -86,6 +109,9 @@ class Task:
         run_if: RunIf = "all_succeeded",
         verify: Iterable[Verifier] = (),
         on_reject: OnReject | None = None,
+        spawned_by: Task | str | Iterable[Task | str] = (),
+        item: str | None = None,
+        tolerate: int = 0,
     ) -> None:
         self.fn = fn
         self.is_async = inspect.iscoroutinefunction(fn)
@@ -132,6 +158,20 @@ class Task:
                     " with that name"
                 )
         self.mapping: _Map | None = None
+        if isinstance(spawned_by, (Task, str)):
+            spawned_by = [spawned_by]
+        self.spawned_by = [t.name if isinstance(t, Task) else t for t in spawned_by]
+        if not self.spawned_by and (item is not None or tolerate != 0):
+            raise TypeError(f"{self.name}: item and tolerate need spawned_by")
+        self._check_instances(item, tolerate)
+        self.item = item
+        self.tolerate = tolerate
+
+    def _check_instances(self, item: str | None, tolerate: int) -> None:
+        if not isinstance(tolerate, int) or tolerate < 0:
+            raise ValueError(f"tolerate must be 0 or more, not {tolerate!r}")
+        if item is not None and item not in self.parameters:
+            raise TypeError(f"{self.name} has no parameter {item} for the element")
 
     def map(
         self,
@@ -156,10 +196,7 @@ class Task:
         instances may fail without failing the task, and their outputs are
         left out of the list.
         """
-        if not isinstance(tolerate, int) or tolerate < 0:
-            raise ValueError(f"tolerate must be 0 or more, not {tolerate!r}")
-        if item is not None and item not in self.parameters:
-            raise TypeError(f"{self.name} has no parameter {item} for the element")
+        self._check_instances(item, tolerate)
         mapped = copy.copy(self)
         name = over.name if isinstance(over, Task) else over
         mapped.mapping = _Map(name, item, key, tolerate)
@@ -186,6 +223,9 @@ def task(
     run_if: RunIf = "all_succeeded",
     verify: Iterable[Verifier] = (),
     on_reject: OnReject | None = None,
+    spawned_by: Task | str | Iterable[Task | str] = (),
+    item: str | None = None,
+    tolerate: int = 0,
 ) -> Any:
     """Turns a function into a task, with ``@vf.task`` or ``@vf.task(...)``.
 
@@ -213,6 +253,14 @@ def task(
     and without it the first rejection fails the task. Under ``vf.repair`` a
     parameter annotated with ``vf.Feedback`` receives why the earlier outputs
     were rejected.
+
+    ``spawned_by`` names the tasks that may add instances of this one to the
+    run with ``vf.Context.spawn``. A later task with a parameter named like
+    this one gets the list of their outputs. ``item`` is the parameter that
+    receives what the instance was spawned with, and is only needed when the
+    function has more than one that could be it. ``tolerate`` is how many
+    instances may fail without failing the task, and their outputs are left
+    out of the list.
     """
 
     def wrap(fn: Callable[..., Any]) -> Task:
@@ -229,6 +277,9 @@ def task(
             run_if=run_if,
             verify=verify,
             on_reject=on_reject,
+            spawned_by=spawned_by,
+            item=item,
+            tolerate=tolerate,
         )
 
     if fn is not None:
@@ -239,7 +290,7 @@ def task(
 @dataclass(frozen=True)
 class Report:
     """How a run ended. ``outputs`` holds the JSON output of each finished task.
-    The instances of a mapped task are in it too, as ``fetch[0]``."""
+    The instances of a mapped or spawned task are in it too, as ``fetch[0]``."""
 
     run_id: str
     state: str
@@ -314,8 +365,9 @@ def _some(names: list[str]) -> str:
 class Flow:
     """A named set of tasks, up to ``max_parallel`` running at once.
 
-    ``max_instances`` limits how many instances the mapped tasks of one run can
-    have together. A list that would pass it fails its task.
+    ``max_instances`` limits how many instances the mapped and spawned tasks of
+    one run can have together. A list that would pass it fails its task, and so
+    does a task that spawns too many.
 
     ``project`` defaults to the name in the nearest ``pyproject.toml``, and two
     projects never share cached outputs.
@@ -526,6 +578,15 @@ class _MapSpec:
     keyed: bool
 
 
+@dataclass(frozen=True)
+class _SpawnedSpec:
+    """What the Rust side reads from ``spawned_by``."""
+
+    by: list[str]
+    item: str
+    tolerate: int
+
+
 class _Spec:
     """What the Rust side reads from a task."""
 
@@ -544,15 +605,18 @@ class _Spec:
         self.on_reject = (task.on_reject.policy, task.on_reject.times)
         self.approval = task.approval
         hints = typing.get_type_hints(task.fn)
-        # The parameters, if any, that receive the failed dependencies and the
-        # feedback of earlier rejections.
+        # The parameters, if any, that receive the failed dependencies, the
+        # feedback of earlier rejections and the run.
         self.failures_param = next(
             (p for p in task.parameters if hints.get(p) is Failures), None
         )
         self.feedback_param = next(
             (p for p in task.parameters if hints.get(p) is Feedback), None
         )
-        special = {self.failures_param, self.feedback_param}
+        self.context_param = next(
+            (p for p in task.parameters if hints.get(p) is Context), None
+        )
+        special = {self.failures_param, self.feedback_param, self.context_param}
         self.from_tasks = [
             p
             for p in task.parameters
@@ -567,6 +631,7 @@ class _Spec:
             if p not in self.from_tasks and p not in task.secrets and p not in special
         ]
         self.map = self._mapping(task.mapping) if task.mapping else None
+        self.spawned = self._spawning(task) if task.spawned_by else None
         self.after = self.from_tasks + [
             d for d in task.depends_on if d not in self.from_tasks
         ]
@@ -574,6 +639,8 @@ class _Spec:
         visible = [d for d in self.after if self.map is None or d != self.map.over]
         if self.map is not None:
             visible.append(self.map.item)
+        if self.spawned is not None:
+            visible.append(self.spawned.item)
         for verifier in task.verifiers:
             for seen in verifier.sees:
                 if seen not in visible:
@@ -595,29 +662,40 @@ class _Spec:
         """Finds the parameter that takes the element and leaves it out of
         the ones read from tasks and from the run."""
         name, over = self.task.name, mapping.over
-        item = mapping.item
+        if mapping.item is None and over in self.from_tasks:
+            raise TypeError(
+                f"{name} maps over {over}, so each instance gets one element and"
+                f" never the list. Rename the parameter {over}, or pass"
+                f" item={over!r} when it is the one for the element"
+            )
+        item = self._item(mapping.item, [over], f"maps over {over}")
+        return _MapSpec(over, item, mapping.tolerate, mapping.key is not None)
+
+    def _spawning(self, task: Task) -> _SpawnedSpec:
+        by = task.spawned_by
+        item = self._item(task.item, [], f"is spawned by {', '.join(by)}")
+        return _SpawnedSpec(by, item, task.tolerate)
+
+    def _item(self, item: str | None, also: list[str], what: str) -> str:
+        """The parameter that takes the element, ``item`` or the only one it
+        could be, left out of the ones read from tasks and from the run."""
+        name = self.task.name
         if item is None:
-            if over in self.from_tasks:
-                raise TypeError(
-                    f"{name} maps over {over}, so each instance gets one element and"
-                    f" never the list. Rename the parameter {over}, or pass"
-                    f" item={over!r} when it is the one for the element"
-                )
             if len(self.from_params) != 1:
                 found = ", ".join(self.from_params) or "none"
                 raise TypeError(
-                    f"{name} maps over {over} and needs to know which parameter gets"
+                    f"{name} {what} and needs to know which parameter gets"
                     f" the element. Pass item=, since the ones it could be are {found}"
                 )
             (item,) = self.from_params
-        elif item not in self.from_params and item != over:
+        elif item not in self.from_params and item not in also:
             raise TypeError(
                 f"{name}: {item} cannot get the element, since it already gets"
                 " something else"
             )
         self.from_params = [p for p in self.from_params if p != item]
         self.from_tasks = [p for p in self.from_tasks if p != item]
-        return _MapSpec(over, item, mapping.tolerate, mapping.key is not None)
+        return item
 
     # The engine calls this from one of its own threads, like ``call``.
     def instance_key(self, element: str) -> str:  # pragma: no cover
@@ -643,6 +721,7 @@ class _Spec:
         failures: str,
         feedback: str,
         task_log: _core.TaskLog,
+        spawner: _core.Spawner,
     ) -> concurrent.futures.Future[str]:
         """Starts the body and returns its future. Called by the engine.
 
@@ -651,7 +730,15 @@ class _Spec:
         outlives its timeout neither blocks the engine nor keeps Python from
         exiting.
         """
-        arguments = (inputs, params, secrets, failures, feedback, task_log)
+        arguments = (
+            inputs,
+            params,
+            secrets,
+            failures,
+            feedback,
+            task_log,
+            spawner,
+        )
         if self.is_async:
             loop = _event_loop()
             return asyncio.run_coroutine_threadsafe(self._run_async(*arguments), loop)
@@ -672,11 +759,12 @@ class _Spec:
         failures: str,
         feedback: str,
         task_log: _core.TaskLog,
+        spawner: _core.Spawner,
     ) -> str:
         # Each asyncio task has its own copy of the context, so this reaches
         # only the coroutines of this attempt.
         _current_log.set(task_log)
-        kwargs = self._arguments(inputs, params, secrets, failures, feedback)
+        kwargs = self._arguments(inputs, params, secrets, failures, feedback, spawner)
         return self._output(await self.task.fn(**kwargs))
 
     def _run_plain(
@@ -688,12 +776,15 @@ class _Spec:
         failures: str,
         feedback: str,
         task_log: _core.TaskLog,
+        spawner: _core.Spawner,
     ) -> None:
         if not future.set_running_or_notify_cancel():
             return
         _current_log.set(task_log)
         try:
-            kwargs = self._arguments(inputs, params, secrets, failures, feedback)
+            kwargs = self._arguments(
+                inputs, params, secrets, failures, feedback, spawner
+            )
             future.set_result(self._output(self.task.fn(**kwargs)))
         except BaseException as err:
             future.set_exception(err)
@@ -738,6 +829,7 @@ class _Spec:
         secrets: dict[str, _core.Secret],
         failures: str,
         feedback: str,
+        spawner: _core.Spawner,
     ) -> dict[str, Any]:
         """The keyword arguments of the body, checked against its type hints."""
         values = {**json.loads(params), **json.loads(inputs)}
@@ -746,6 +838,8 @@ class _Spec:
             kwargs[self.failures_param] = Failures(json.loads(failures))
         if self.feedback_param:
             kwargs[self.feedback_param] = Feedback(json.loads(feedback))
+        if self.context_param:
+            kwargs[self.context_param] = Context(spawner)
         for p, adapter in self.inputs.items():
             if p not in values:
                 continue  # the function's default applies

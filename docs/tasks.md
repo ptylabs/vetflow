@@ -171,6 +171,82 @@ Task::new("fetch", |ctx| async move {
 )
 ```
 
+## Tasks that add tasks
+
+A list is enough when all the work is known at once. An agent decides its next
+steps while it works, so a task can also add others to the run with
+`ctx.spawn`, where `ctx` is a parameter annotated with `vf.Context`.
+
+```python
+@vf.task
+def plan(goal: str, ctx: vf.Context) -> None:
+    for step in agent.plan(goal):
+        ctx.spawn(do_step, step)
+
+
+@vf.task(spawned_by=plan)
+def do_step(step: str) -> str: ...
+
+
+@vf.task
+def report(do_step: list[str]) -> str: ...
+
+
+flow = vf.Flow("agent", [plan, do_step, report])
+```
+
+Each call makes an instance of `do_step`, named `do_step[0]`, `do_step[1]` and
+so on, that behaves like the instances of a mapped task. It has its own state,
+retries, verifiers and cache entry, and `report` gets the list of their
+outputs in the order they were spawned. When nothing is spawned the list is
+empty. The other tasks that `do_step` depends on arrive as usual, and `item`
+and `tolerate` mean the same as in `map`, given in `@vf.task(...)`.
+
+The instances start once `plan` has succeeded, after its verifiers and its
+approval if it has any. Until then they are only recorded, so whoever has to
+approve the plan can see its steps with `vetflow show` and what each one was
+given with `vetflow task`. If the plan is rejected its steps never run, and
+if an attempt of `plan` fails, the next one starts from nothing.
+
+A spawned task can always spawn more of itself, which is how an agent goes one
+step at a time and decides each one from what the last one found.
+
+```python
+@vf.task(spawned_by=plan)
+def do_step(step: str, ctx: vf.Context) -> str:
+    result = agent.act(step)
+    if result.next_step:
+        ctx.spawn(do_step, result.next_step)
+    return result.text
+```
+
+`spawned_by` also takes a list when several tasks spawn the same one. If one of
+them fails, those that others spawned still run, but `do_step` ends `skipped`
+until the failed one is retried.
+
+The instances count against the same limit of 10,000 per run as mapped ones,
+so a loop that never ends fails its task instead of filling the store. A task
+that spawned others is not kept in the cache, because its output alone would
+not bring them back, while their own outputs are cached as usual. A task
+cannot wait for what it spawns or read its result, and one that runs as an
+outside program cannot spawn.
+
+In Rust the task is declared with `Task::spawned`.
+
+```rust
+let plan = Task::new("plan", |ctx| async move {
+    for step in agent_plan(&ctx.params).await? {
+        ctx.spawn("do_step", step)?;
+    }
+    Ok(Value::Null)
+});
+let do_step = Task::new("do_step", |ctx| async move {
+    let step: String = ctx.input("step")?;
+    Ok(json!(act(&step).await?))
+})
+.spawned(Spawned::by(["plan"], "step").tolerate(2));
+```
+
 ## Flows
 
 ```python
