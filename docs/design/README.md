@@ -15,8 +15,6 @@ where it belongs.
   behind them, and the order in which the milestones are built.
 - [Security](../security.md) is the threat model and the layers of protection.
   Secrets and redaction work today, the rest is designed.
-- [Verification](verification.md) covers checks on task outputs and what
-  happens when they fail.
 - [Richer dependencies](dependencies.md) covers conditional dependencies and
   tasks created while a run executes.
 - [Agents and budgets](agents.md) covers limits on cost and time, the journal
