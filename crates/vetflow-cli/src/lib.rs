@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{CommandFactory, Parser, Subcommand};
-use vetflow_core::{Content, Control, RunFilter, RunState, Store};
+use vetflow_core::{Content, Control, HistoryEntry, RunFilter, RunState, Store};
 
 #[derive(Parser)]
 #[command(name = "vetflow", version, about = "Inspect and control vetflow runs")]
@@ -584,8 +584,10 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
         .filter_map(|t| {
             let count = t.instances?;
             Some(format!(
-                "{} has {} instances, {} succeeded",
-                t.task, count.total, count.succeeded
+                "{} has {}, {} succeeded",
+                t.task,
+                plural(count.total, "instance", "instances"),
+                count.succeeded
             ))
         })
         .collect();
@@ -663,6 +665,13 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
         .pop()
         .ok_or_else(|| format!("run {run_id} has no task `{name}`"))?;
     let content = store.content(&run_id)?;
+    // Only what a task spawned is pending with content, the input it was given.
+    let input = match history.iter().find(|e| e.state == "pending") {
+        Some(HistoryEntry {
+            output: Some(hash), ..
+        }) if content == Content::Readable => Some(store.get_blob(&run_id, hash)?),
+        _ => None,
+    };
     let output = match history.iter().rev().find_map(|e| e.output.as_deref()) {
         Some(hash)
             if content == Content::Readable && (row.state == "done" || row.state == "verified") =>
@@ -682,6 +691,7 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
             "task": row,
             "history": history,
             "verdicts": verdicts,
+            "input": input,
             "output": output,
             "content": content,
         });
@@ -735,6 +745,9 @@ verdicts"
             "{}",
             output::table(&["AT", "ATTEMPT", "VERIFIER", "VERDICT", "FEEDBACK"], &rows)
         );
+    }
+    if let Some(value) = input {
+        println!("\nspawned with\n{}", serde_json::to_string_pretty(&value)?);
     }
     if let Some(value) = output {
         println!("\noutput\n{}", serde_json::to_string_pretty(&value)?);

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use vetflow_core::{
     CancellationToken, Daemon, Engine, Flow, Map, OnReject, RunFilter, RunState, STORE_FORMAT,
-    Store, Task, TaskError, TaskState, Usage, Verdict,
+    Spawned, Store, Task, TaskError, TaskState, Usage, Verdict,
 };
 
 struct TempStore(PathBuf);
@@ -1199,6 +1199,40 @@ async fn show_lists_instances_under_their_task_and_folds_many() {
     let shown: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(shown["tasks"].as_array().unwrap().len(), 33);
     assert_eq!(shown["tasks"][2]["instance_of"], "check");
+}
+
+/// Whoever has to approve a plan sees what it is going to do.
+#[tokio::test]
+async fn show_and_task_tell_what_a_waiting_task_spawned() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-spawned-{}.db", std::process::id())),
+    );
+    let flow = Flow::new("agent")
+        .task(
+            Task::new("plan", |ctx| async move {
+                ctx.spawn("step", json!({"delete": "old logs"}))?;
+                Ok(Value::Null)
+            })
+            .approve("ops"),
+        )
+        .task(Task::new("step", |_| async { Ok(json!(1)) }).spawned(Spawned::by(["plan"], "what")));
+    let report = Engine::new(&store.0).run(&flow, json!({})).await.unwrap();
+    let run = report.run_id;
+    let (_, table, _) = vetflow(&store.0, &["show", &run]);
+    assert!(table.contains("step[0]  pending"), "{table}");
+    assert!(
+        table.contains("step has 1 instance, 0 succeeded"),
+        "{table}"
+    );
+    let instance = format!("{run}/step[0]");
+    let (_, text, _) = vetflow(&store.0, &["task", &instance]);
+    assert!(text.contains("spawned with"), "{text}");
+    assert!(text.contains("old logs"), "{text}");
+    assert!(!text.contains("\noutput"), "{text}");
+    let (_, text, _) = vetflow(&store.0, &["task", &instance, "--json"]);
+    let shown: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(shown["input"], json!({"delete": "old logs"}));
+    assert_eq!(shown["output"], Value::Null);
 }
 
 #[tokio::test]
