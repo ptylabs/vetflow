@@ -30,9 +30,14 @@ by flow. `--state` keeps the runs in one state, `running`, `paused`,
 `waiting`, `succeeded`, `failed` or `cancelled`, and `--since` the runs created in the
 last `45s`, `30m`, `6h`, `2d` or `1w`. The filters combine, and `--limit`
 counts only the runs that pass them, so `--state failed --limit 1` is the
-latest failure however many runs came after it. A run id is a ULID, which sorts by time. Every command that takes a
-run also takes a prefix of its id, as in git, as long as only one run starts
-with it. A task is named `<run>/<task>`, as in `01M9WETP/peak`.
+latest failure however many runs came after it. A run that succeeded although
+some instances of a [mapped task](tasks.md#one-task-per-element-of-a-list)
+failed is listed as `succeeded (2 failed)`. Its state is still `succeeded`, for
+`--state` as well, and `--json` gives the number apart as `tolerated_failures`.
+
+A run id is a ULID, which sorts by time. Every command that takes a run also
+takes a prefix of its id, as in git, as long as only one run starts with it. A
+task is named `<run>/<task>`, as in `01M9WETP/peak`.
 
 The commands read the store given with `--store`, or `VETFLOW_STORE` when it
 is set, or the default store of the user, so they work from any folder.

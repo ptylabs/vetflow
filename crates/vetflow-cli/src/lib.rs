@@ -517,7 +517,7 @@ fn runs(store: &Store, filter: RunFilter<'_>, limit: u32, json: bool) -> Result 
                 r.id.clone(),
                 r.project.clone(),
                 r.flow.clone(),
-                output::or_dash(r.state.map(|s| s.to_string())),
+                view::run_state(r.state.map(|s| s.to_string()), r.tolerated_failures),
                 output::time(r.created_at),
             ]
         })
@@ -554,7 +554,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
         "{run_id}  {}  {}  {}  started {}  duration {}\n",
         info.project,
         info.flow,
-        output::or_dash(run_row.state),
+        view::run_state(run_row.state, run_row.tolerated_failures),
         output::or_dash(run_row.started_at.map(output::time)),
         output::or_dash(run_row.duration_ms.map(output::duration)),
     );

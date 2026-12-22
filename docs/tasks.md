@@ -147,10 +147,26 @@ without some of them says how many with `tolerate`.
 fetch.map(over=stations, tolerate=2)
 ```
 
-Up to two instances may then fail or be cancelled. `fetch` still succeeds, with
-a note in its history, and their outputs are left out of the list that `report`
-gets. From then on those failures are final, since `report` may have read the
-list. A new run tries them again, and with the cache it repeats only them.
+Up to two instances may then fail or be cancelled, each after its own retries.
+`fetch` still succeeds, with a note in its history, and their outputs are left
+out of the list that `report` gets. From then on those failures are final,
+since `report` may have read the list. A new run tries them again, and with the
+cache it repeats only them.
+
+A task that needs to know what is missing asks for it with a parameter
+annotated with `vf.Failures`, or reads `ctx.failures` in Rust. It has each
+instance that did not succeed with its state and reason.
+
+```python
+@vf.task
+def report(fetch: list[dict], failures: vf.Failures) -> str:
+    # failures is {"fetch[oslo]": "failed: ConnectionError: no answer"}
+    ...
+```
+
+Those reasons are part of the cache key of `report`, so it runs again when
+other stations fail, even if the list looks the same. `vetflow runs` and
+`vetflow show` mark the run as `succeeded (1 failed)`.
 
 The instances of one run are limited to 10,000 in total, so that a list that
 grew by mistake does not become a hundred thousand calls to an API.

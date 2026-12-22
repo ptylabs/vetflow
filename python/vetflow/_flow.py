@@ -51,9 +51,10 @@ def log(message: object) -> None:
 
 
 class Failures(dict[str, str]):
-    """Dependencies that did not succeed, with their state and reason. A
-    parameter annotated with this type receives them when ``run_if`` is not the
-    default.
+    """What did not succeed among the dependencies, with its state and reason.
+    A parameter annotated with this type receives the instances that a mapped
+    or spawned task tolerated, as ``fetch[3]``, and with a ``run_if`` other
+    than the default the whole tasks too.
     """
 
     __module__ = "vetflow"

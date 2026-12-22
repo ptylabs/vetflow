@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use common::TempStore;
 use serde_json::{Value, json};
 use vetflow_core::{
-    Control, Engine, Error, Flow, Map, OnReject, RunIf, RunReport, RunState, Store, Task,
-    TaskError, TaskState, Verdict,
+    Control, Engine, Error, Flow, Map, OnReject, RunFilter, RunIf, RunReport, RunState, Store,
+    Task, TaskError, TaskState, Verdict,
 };
 
 /// What each body call read, in order.
@@ -204,6 +204,10 @@ async fn retrying_the_mapped_task_retries_every_failed_instance() {
     assert_eq!(report.state, RunState::Succeeded);
     assert_eq!(*calls.lock().unwrap(), ["lima"]);
     assert_eq!(report.outputs["report"], json!(["MADRID", "OSLO", "LIMA"]));
+    let runs = Store::open(&store.0).unwrap();
+    let runs = runs.runs(1, RunFilter::default()).unwrap();
+    assert_eq!(runs[0].state, Some(RunState::Succeeded));
+    assert_eq!(runs[0].tolerated_failures, 0, "it was fixed, not tolerated");
 }
 
 #[tokio::test]
@@ -228,6 +232,96 @@ async fn tolerated_failures_leave_their_outputs_out() {
     let report = engine(&store).resume(&flow, &report.run_id).await.unwrap();
     assert_eq!(state(&report, "fetch[oslo]"), TaskState::Failed);
     assert!(calls.lock().unwrap().is_empty());
+}
+
+/// Returns what it was told about its dependencies.
+fn told(name: &str) -> Task {
+    Task::new(name, |ctx| async move { Ok(json!(ctx.failures)) })
+}
+
+#[tokio::test]
+async fn the_next_tasks_know_which_instances_were_tolerated() {
+    let store = TempStore::new();
+    let broken = Arc::new(Mutex::new(vec!["oslo", "lima"]));
+    let flow = Flow::new("f")
+        .task(list(json!(["madrid", "oslo", "lima"])))
+        .task(fetch(&Calls::default(), &broken).map(by_name().tolerate(2)))
+        .task(told("report").after(["fetch"]))
+        .task(told("each").map(Map::over("fetch", "name")))
+        .task(told("cleanup").after(["fetch"]).run_if(RunIf::AllDone))
+        .task(told("alert").after(["fetch"]).run_if(RunIf::AnyFailed))
+        .task(told("other").after(["stations"]));
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    let failures = json!({
+        "fetch[lima]": "failed: no answer from lima",
+        "fetch[oslo]": "failed: no answer from oslo",
+    });
+    assert_eq!(report.outputs["report"], failures);
+    assert_eq!(report.outputs["each"], json!([failures]));
+    assert_eq!(report.outputs["cleanup"], failures);
+    assert_eq!(state(&report, "alert"), TaskState::Skipped);
+    assert_eq!(report.outputs["other"], json!({}));
+
+    let runs = Store::open(&store.0).unwrap();
+    let runs = runs.runs(1, RunFilter::default()).unwrap();
+    assert_eq!(runs[0].tolerated_failures, 2);
+}
+
+/// The first process stops for an approval after the instances ended, and
+/// another one goes on with what comes after them.
+#[tokio::test]
+async fn a_resumed_run_still_knows_them() {
+    let store = TempStore::new();
+    let broken = Arc::new(Mutex::new(vec!["oslo"]));
+    let flow = Flow::new("f")
+        .task(list(json!(["madrid", "oslo"])))
+        .task(fetch(&Calls::default(), &broken).map(by_name().tolerate(1)))
+        .task(told("gate").approve("ops"))
+        .task(told("report").after(["fetch", "gate"]));
+    let waiting = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(waiting.state, RunState::Waiting);
+    Store::open(&store.0)
+        .unwrap()
+        .request(&waiting.run_id, Control::Approve, Some("gate"), "ana", None)
+        .unwrap();
+    let report = engine(&store).resume(&flow, &waiting.run_id).await.unwrap();
+    assert_eq!(
+        report.outputs["report"],
+        json!({"fetch[oslo]": "failed: no answer from oslo"})
+    );
+}
+
+/// The list is the same whichever of the two is missing, and the report is not.
+#[tokio::test]
+async fn a_cached_task_runs_again_when_other_instances_failed() {
+    let store = TempStore::new();
+    let broken = Arc::new(Mutex::new(vec!["oslo"]));
+    let same = Task::new("fetch", {
+        let broken = Arc::clone(&broken);
+        move |ctx| {
+            let down = ctx.input::<String>("station").unwrap();
+            let down = broken.lock().unwrap().contains(&down.as_str());
+            async move {
+                if down {
+                    return Err(TaskError::msg("no answer"));
+                }
+                Ok(json!("sunny"))
+            }
+        }
+    });
+    let flow = Flow::new("f")
+        .task(list(json!(["madrid", "oslo"])))
+        .task(same.map(by_name().tolerate(1)))
+        .task(told("report").after(["fetch"]).cache(true));
+    let first = engine(&store).run(&flow, json!({})).await.unwrap();
+    *broken.lock().unwrap() = vec!["madrid"];
+    let second = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(first.outputs["fetch"], second.outputs["fetch"]);
+    assert_eq!(
+        second.outputs["report"],
+        json!({"fetch[madrid]": "failed: no answer"})
+    );
 }
 
 #[tokio::test]

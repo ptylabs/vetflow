@@ -93,6 +93,43 @@ def test_tolerates_some_failures(store: Path) -> None:
     assert done.outputs["report"] == {"madrid": 657}
 
 
+def test_the_next_task_knows_which_ones_failed(store: Path) -> None:
+    """Ten dates of which two never answer, as in a real download."""
+    asked: list[str] = []
+
+    @vf.task
+    def dates() -> list[str]:
+        return [f"2026-12-{day:02}" for day in range(1, 11)]
+
+    @vf.task(cache=True, version="1", retries=2, retry_delay=0.01)
+    def download(date: str) -> str:
+        asked.append(date)
+        if date in ("2026-12-03", "2026-12-07"):
+            raise ConnectionError(f"503 for {date}")
+        return date
+
+    @vf.task
+    def summary(
+        download: list[str], failures: vf.Failures
+    ) -> tuple[int, list[tuple[str, str]]]:
+        return len(download), list(failures.items())
+
+    mapped = download.map(over=dates, key=str, tolerate=2)
+    flow = vf.Flow("dates", [dates, mapped, summary])
+    done = vf.run(flow, store=store)
+    assert done.ok
+    assert done.outputs["summary"] == [
+        8,
+        [
+            ["download[2026-12-03]", "failed: ConnectionError: 503 for 2026-12-03"],
+            ["download[2026-12-07]", "failed: ConnectionError: 503 for 2026-12-07"],
+        ],
+    ]
+    asked.clear()
+    vf.run(flow, store=store)
+    assert sorted(asked) == ["2026-12-03"] * 3 + ["2026-12-07"] * 3
+
+
 def test_the_element_goes_to_the_named_parameter(store: Path) -> None:
     @vf.task
     def numbers() -> list[int]:
