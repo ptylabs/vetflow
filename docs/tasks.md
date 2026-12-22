@@ -91,6 +91,86 @@ returning where it put it, as [Shaping the flow](etl/shape.md) shows. An
 output over 1 MB gets a note in the task's history, as
 [Large outputs](cache.md#large-outputs) explains.
 
+## One task per element of a list
+
+Often the amount of work is only known once the run is going, such as one
+download per station or one summary per file found. A loop inside a task works,
+but one failure then repeats everything, and nothing is cached per element.
+`map` runs a task once per element of the list that an earlier task returns.
+
+```python
+@vf.task
+def stations() -> list[str]:
+    return ["madrid", "oslo", "lima"]
+
+
+@vf.task(retries=3, cache=True)
+def fetch(station: str) -> dict: ...
+
+
+@vf.task
+def report(fetch: list[dict]) -> str: ...
+
+
+flow = vf.Flow("weather", [stations, fetch.map(over=stations), report])
+```
+
+Each element is an instance of `fetch`, with its own state, retries, timeout,
+verifiers, approval and cache entry. `report` gets the list of their outputs,
+in the order of the stations, once they have all ended. An empty list gives an
+empty list. Instances count against `max_parallel` like any other task, and a
+run that resumes does not repeat those that had finished.
+
+The element goes to the only parameter that is not another task, a secret or
+`vf.Feedback`. When the function also reads run parameters, `item` says which
+one it is, as in `fetch.map(over=stations, item="station")`. The other tasks it
+depends on arrive whole, as usual.
+
+Instances are named by position, `fetch[0]`, `fetch[1]` and so on. With `key`,
+a function that takes the element and returns text, they get a name that says
+more.
+
+```python
+fetch.map(over=stations, key=lambda station: station)    # fetch[madrid]
+```
+
+Two elements with the same key fail the task. Names are part of the history
+that can be read without the [master key](security.md#3-encryption-at-rest),
+so a key must not hold private data, such as an email address.
+
+When an instance fails, the others carry on, and once they have all ended
+`fetch` fails too. `vetflow retry <run>/fetch[oslo]` runs that one again, and
+`vetflow retry <run>/fetch` every one that did not succeed. A flow that can do
+without some of them says how many with `tolerate`.
+
+```python
+fetch.map(over=stations, tolerate=2)
+```
+
+Up to two instances may then fail or be cancelled. `fetch` still succeeds, with
+a note in its history, and their outputs are left out of the list that `report`
+gets. From then on those failures are final, since `report` may have read the
+list. A new run tries them again, and with the cache it repeats only them.
+
+The instances of one run are limited to 10,000 in total, so that a list that
+grew by mistake does not become a hundred thousand calls to an API.
+`vf.Flow(..., max_instances=...)` changes the limit, and a list that would pass
+it fails its task before any instance runs. A mapped task cannot have `run_if`.
+
+In Rust the same thing is `Task::map`.
+
+```rust
+Task::new("fetch", |ctx| async move {
+    let station: String = ctx.input("station")?;
+    Ok(json!(download(&station).await?))
+})
+.map(
+    Map::over("stations", "station")
+        .key(|station| Ok(station.as_str().unwrap_or_default().to_owned()))
+        .tolerate(2),
+)
+```
+
 ## Flows
 
 ```python
@@ -292,8 +372,6 @@ In Rust each option is a method of `Task`, as in `.cache(true)`,
 `.retries(3)`, `.retry_delay(Duration::from_secs(5))`,
 `.timeout(Duration::from_secs(60))`, `.version("2")`,
 `.secret(name, source)`, `.run_if(RunIf::AllDone)`, `.verify(name, check)`
-and `.on_reject(OnReject::Repair(2))`. `.map(Map::over("stations", "station"))`
-runs the task once per element of the list that `stations` returns, and each
-instance reads its element with `ctx.input("station")`. `Task::process` runs another program
+and `.on_reject(OnReject::Repair(2))`. `Task::process` runs another program
 as a task, see [Runners](design/runners.md). Budgets are designed but not
 built, and are described in [Design and roadmap](design/README.md).
