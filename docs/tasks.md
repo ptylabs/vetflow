@@ -84,6 +84,25 @@ rejection that `vf.repair` can act on, as
 [Checking outputs](verification.md)
 shows. Without hints, a task takes and returns plain JSON values.
 
+The hints are also compared with each other before the run starts, so that two
+tasks that disagree do not find out after an hour of work. If `extract`
+returns `list[Row] | None` and `clean` takes `list[Row]`, the run is refused
+with a `ValueError`.
+
+```text
+task `clean` cannot read what `extract` gives it, which is null where it needs a list
+```
+
+Everything the first task may return has to be readable by the second. Taking
+`Row | None` for a `Row`, or reading two fields of a larger object, is fine. A
+parameter that can be `None` because its task may not have succeeded, as with
+`vf.any_of` or a `run_if`, has to say so in its hint.
+
+Only what can never work is refused, and what is not certain is left for the
+run. Text that has to become a number is one case, since `"5"` can be read as
+an `int` and `"five"` cannot. Fields with an alias, and those with a validator
+or a serializer of their own, are not compared either.
+
 Because every output is stored, outputs should stay small, in the order of
 what you would put in one database row or a small JSON document. A large
 dataset is better written to a file or a table by the task, with the task
