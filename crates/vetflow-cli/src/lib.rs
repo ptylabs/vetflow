@@ -60,6 +60,10 @@ enum Command {
     Show {
         /// Run id or a unique prefix of it.
         run: String,
+        /// List every instance of a mapped task. Without it, a task with more
+        /// than 20 leaves out those that succeeded or have not started.
+        #[arg(long)]
+        all: bool,
     },
     /// Follow a run live until it ends. Without a run, the newest one. It
     /// exits with an error when the run fails or is cancelled.
@@ -326,7 +330,7 @@ fn run(cli: &Cli) -> Result {
             };
             runs(&store, filter, *limit, cli.json)
         }
-        Command::Show { run } => show(&store, run, cli.json),
+        Command::Show { run, all } => show(&store, run, *all, cli.json),
         // Clap takes either a run or --all, so no run means every run.
         Command::Key { action } => match action {
             None => key::status(&store, cli.json),
@@ -525,7 +529,7 @@ fn runs(store: &Store, filter: RunFilter<'_>, limit: u32, json: bool) -> Result 
     Ok(())
 }
 
-fn show(store: &Store, run: &str, json: bool) -> Result {
+fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let run_id = store.resolve_run(run)?;
     let info = store.run_info(&run_id)?;
     let content = store.content(&run_id)?;
@@ -575,6 +579,19 @@ fn show(store: &Store, run: &str, json: bool) -> Result {
             )
         })
         .collect();
+    let counts: Vec<String> = tasks
+        .iter()
+        .filter_map(|t| {
+            let count = t.instances?;
+            Some(format!(
+                "{} has {} instances, {} succeeded",
+                t.task, count.total, count.succeeded
+            ))
+        })
+        .collect();
+    let every_task = tasks.len();
+    let tasks = if all { tasks } else { view::fold(tasks) };
+    let hidden = every_task - tasks.len();
     let usage = view::usage(&verdicts);
     let any_cached = tasks.iter().any(|t| t.cached);
     let mut headers = vec!["TASK", "STATE", "PREV", "ATTEMPT", "STARTED", "DURATION"];
@@ -607,6 +624,14 @@ fn show(store: &Store, run: &str, json: bool) -> Result {
         })
         .collect();
     print!("{}", output::table(&headers, &rows));
+    if !counts.is_empty() {
+        println!("\n{}", counts.join("\n"));
+    }
+    if hidden > 0 {
+        println!(
+            "{hidden} that succeeded or have not started are not listed, `vetflow show {run_id} --all` lists them"
+        );
+    }
     if !usage.is_empty() {
         let tokens: u64 = usage.values().map(|u| u.tokens).sum();
         let costs: Vec<f64> = usage.values().filter_map(|u| u.cost).collect();

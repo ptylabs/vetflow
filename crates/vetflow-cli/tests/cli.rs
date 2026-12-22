@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Flow, OnReject, RunFilter, RunState, STORE_FORMAT, Store,
-    Task, TaskError, TaskState, Usage, Verdict,
+    CancellationToken, Daemon, Engine, Flow, Map, OnReject, RunFilter, RunState, STORE_FORMAT,
+    Store, Task, TaskError, TaskState, Usage, Verdict,
 };
 
 struct TempStore(PathBuf);
@@ -1133,4 +1133,90 @@ async fn the_master_key_is_backed_up_restored_and_rotated_without_being_printed(
     for file in [backup, rotated] {
         std::fs::remove_file(file).unwrap();
     }
+}
+
+/// A run over `n` numbers where the instance for 1 fails, and how many
+/// failures the task tolerates.
+async fn mapped_run(store: &Path, n: u32, tolerate: u32) -> String {
+    let numbers: Vec<u32> = (0..n).collect();
+    let flow = Flow::new("mapped")
+        .task(Task::new("numbers", move |_| {
+            let numbers = numbers.clone();
+            async move { Ok(json!(numbers)) }
+        }))
+        .task(
+            Task::new("check", |ctx| async move {
+                match ctx.input::<u32>("n")? {
+                    1 => Err(TaskError::msg("one is refused")),
+                    n => Ok(json!(n)),
+                }
+            })
+            .map(Map::over("numbers", "n").tolerate(tolerate)),
+        )
+        .task(Task::new("after", |_| async { Ok(json!(1)) }).after(["check"]));
+    Engine::new(store)
+        .run(&flow, json!({}))
+        .await
+        .unwrap()
+        .run_id
+}
+
+#[tokio::test]
+async fn show_lists_instances_under_their_task_and_folds_many() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-mapped-{}.db", std::process::id())),
+    );
+    let few = mapped_run(&store.0, 3, 0).await;
+    let (ok, table, _) = vetflow(&store.0, &["show", &few]);
+    assert!(ok);
+    let first_words: Vec<&str> = table
+        .lines()
+        .skip(3)
+        .take(6)
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(
+        first_words,
+        [
+            "numbers", "check", "check[0]", "check[1]", "check[2]", "after"
+        ]
+    );
+    assert!(
+        table.contains("check has 3 instances, 2 succeeded"),
+        "{table}"
+    );
+    assert!(table.contains("check[1] failed: one is refused"), "{table}");
+    assert!(!table.contains("--all"), "{table}");
+
+    let many = mapped_run(&store.0, 30, 0).await;
+    let (_, folded, _) = vetflow(&store.0, &["show", &many]);
+    assert!(folded.contains("check[1]"), "{folded}");
+    assert!(!folded.contains("check[2]"), "{folded}");
+    assert!(folded.contains("29 that succeeded"), "{folded}");
+    let (_, whole, _) = vetflow(&store.0, &["show", &many, "--all"]);
+    assert!(whole.contains("check[29]"), "{whole}");
+    let (_, text, _) = vetflow(&store.0, &["show", &many, "--json"]);
+    let shown: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(shown["tasks"].as_array().unwrap().len(), 33);
+    assert_eq!(shown["tasks"][2]["instance_of"], "check");
+}
+
+#[tokio::test]
+async fn a_tolerated_failure_cannot_be_retried_once_the_task_succeeded() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-tolerated-{}.db", std::process::id())),
+    );
+    let failed = mapped_run(&store.0, 3, 0).await;
+    let (ok, _, err) = vetflow(&store.0, &["retry", &format!("{failed}/check[1]")]);
+    assert!(ok, "{err}");
+
+    let tolerated = mapped_run(&store.0, 3, 1).await;
+    let (ok, _, err) = vetflow(&store.0, &["retry", &format!("{tolerated}/check[1]")]);
+    assert!(!ok);
+    assert!(err.contains("check tolerated that failure"), "{err}");
+    let state = Store::open(&store.0)
+        .unwrap()
+        .run_state(&tolerated)
+        .unwrap();
+    assert_eq!(state, Some(RunState::Succeeded), "the run was reopened");
 }

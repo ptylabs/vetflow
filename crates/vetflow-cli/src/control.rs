@@ -3,7 +3,7 @@
 
 use vetflow_core::{Control, RunState, Store, TaskState};
 
-use crate::Result;
+use crate::{Result, view};
 
 /// Validates the target and queues `action`. Only a retry may target a
 /// finished run, only a failed or cancelled task can be retried, and only a
@@ -39,6 +39,19 @@ pub fn request(
                 current.state
             )
             .into());
+        }
+        if action == Control::Retry {
+            let rows = view::tasks(&store.history(&run_id)?, 0);
+            let row = |name: &str| rows.iter().find(|row| row.task == name);
+            if let Some(mapped) = row(name).and_then(|row| row.instance_of.as_deref())
+                && let Some(state) = row(mapped).map(|row| row.state.as_str())
+                && matches!(state, "done" | "verified")
+            {
+                return Err(format!(
+                    "{run_id}/{mapped} tolerated that failure and is {state}, so other tasks may have read its list. A new run tries `{name}` again"
+                )
+                .into());
+            }
         }
         let decision = matches!(action, Control::Approve | Control::Reject);
         if decision && current.state != TaskState::Waiting {
