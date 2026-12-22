@@ -26,7 +26,7 @@ STORE_FORMAT = "crates/vetflow-core/src/schema.rs"
 # The workspace version and the two workspace dependencies that carry it.
 VERSION_LINE = re.compile(r'^version = "(\d+)\.(\d+)\.(\d+)"$', re.MULTILINE)
 DEPENDENCY_LINE = re.compile(
-    r'^(vetflow-(?:core|cli) = \{ path = "[^"]+", version = )"[^"]+"( \})$',
+    r'^(vetflow-(?:core|cli) = \{ path = "[^"]+", version = )"[^"]+"((?:, [^}]*)? \})$',
     re.MULTILINE,
 )
 
