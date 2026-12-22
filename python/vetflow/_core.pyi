@@ -11,6 +11,9 @@ class Secret:
 class TaskLog:
     def write(self, line: str) -> None: ...
 
+class Spawner:
+    def spawn(self, task: str, input: str) -> None: ...
+
 class _SecretRef(Protocol):
     kind: str
     location: str
@@ -27,6 +30,14 @@ class _MapSpec(Protocol):
     @property
     def keyed(self) -> bool: ...
 
+class _SpawnedSpec(Protocol):
+    @property
+    def by(self) -> list[str]: ...
+    @property
+    def item(self) -> str: ...
+    @property
+    def tolerate(self) -> int: ...
+
 class _TaskSpec(Protocol):
     name: str
     after: list[str]
@@ -40,6 +51,7 @@ class _TaskSpec(Protocol):
     verifiers: list[str]
     on_reject: tuple[str, int]
     map: _MapSpec | None
+    spawned: _SpawnedSpec | None
     def instance_key(self, element: str) -> str: ...
     def call(
         self,
@@ -49,6 +61,7 @@ class _TaskSpec(Protocol):
         failures: str,
         feedback: str,
         task_log: TaskLog,
+        spawner: Spawner,
     ) -> Future[str]: ...
     def verify(
         self, index: int, output: str, inputs: str

@@ -9,6 +9,7 @@ can be resumed with ``vf.resume`` or by the next ``vf.serve``.
 from vetflow import secret
 from vetflow._core import Secret, __version__
 from vetflow._flow import (
+    Context,
     Failures,
     Flow,
     Report,
@@ -35,6 +36,7 @@ from vetflow._verify import (
 )
 
 __all__ = [
+    "Context",
     "Failures",
     "Feedback",
     "Flow",

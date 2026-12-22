@@ -14,7 +14,8 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
     CancellationToken, Daemon, Engine, Error, Flow, Logger, Map, OnReject, Overlap, RunIf,
-    RunReport, Schedule, SecretRef, Task, TaskCtx, TaskError, Usage, Verdict, VerifyCtx,
+    RunReport, Schedule, SecretRef, Spawned, Spawner, Task, TaskCtx, TaskError, Usage, Verdict,
+    VerifyCtx,
 };
 
 /// A flow as declared in Python, read from the attributes of `vetflow.Flow`.
@@ -49,6 +50,7 @@ struct TaskSpec {
     on_reject: (String, u32),
     approval: Option<String>,
     map: Option<MapSpec>,
+    spawned: Option<SpawnedSpec>,
     instance_key: Py<PyAny>,
     call: Py<PyAny>,
     verify: Py<PyAny>,
@@ -62,6 +64,14 @@ struct MapSpec {
     item: String,
     tolerate: u32,
     keyed: bool,
+}
+
+/// Which tasks spawn this one, from the options of `vf.task`.
+#[derive(FromPyObject)]
+struct SpawnedSpec {
+    by: Vec<String>,
+    item: String,
+    tolerate: u32,
 }
 
 /// Where a secret comes from, read from `vetflow.secret.SecretRef`.
@@ -114,6 +124,23 @@ struct TaskLog {
 impl TaskLog {
     fn write(&self, line: &str) {
         self.logger.log(line);
+    }
+}
+
+/// What `vf.Context` spawns tasks with. `input` is JSON text.
+#[pyclass(frozen, module = "vetflow", name = "Spawner")]
+struct PySpawner {
+    spawner: Spawner,
+}
+
+#[pymethods]
+impl PySpawner {
+    fn spawn(&self, task: &str, input: &str) -> PyResult<()> {
+        let input: Value = serde_json::from_str(input)
+            .map_err(|err| PyValueError::new_err(format!("the input is not JSON: {err}")))?;
+        self.spawner
+            .spawn(task, input)
+            .map_err(|err| PyRuntimeError::new_err(err.to_string()))
     }
 }
 
@@ -353,6 +380,9 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
         }
         task = task.map(map);
     }
+    if let Some(spawned) = spec.spawned {
+        task = task.spawned(Spawned::by(spawned.by, spawned.item).tolerate(spawned.tolerate));
+    }
     Ok(task.on_reject(on_reject))
 }
 
@@ -394,9 +424,15 @@ async fn call_python(
     let log = TaskLog {
         logger: ctx.logger(),
     };
+    let spawner = PySpawner {
+        spawner: ctx.spawner(),
+    };
     let start = |py: Python<'_>| {
         let secrets = secrets_dict(py, secrets)?;
-        call.call1(py, (inputs, params, secrets, failures, feedback, log))
+        call.call1(
+            py,
+            (inputs, params, secrets, failures, feedback, log, spawner),
+        )
     };
     let output: String = wait_for(start, |result| result.extract())
         .await
@@ -535,6 +571,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read_secret, m)?)?;
     m.add_class::<PySecret>()?;
     m.add_class::<TaskLog>()?;
+    m.add_class::<PySpawner>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }
