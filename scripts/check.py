@@ -76,6 +76,10 @@ CHECKS = {
             "--features",
             "vetflow-core/schema",
             "--locked",
+            # Tests kill processes at any moment, even while one writes its
+            # coverage, so a damaged profile is left out instead of failing.
+            "--failure-mode",
+            "all",
             "--fail-under-lines",
             str(RUST_COVERAGE),
         ],
