@@ -133,6 +133,23 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
 
 /// Links each instance with its mapped task and places it after it.
 fn group_instances(mut rows: Vec<TaskRow>, index: &HashMap<&str, usize>) -> Vec<TaskRow> {
+    // A flow has an output while it runs too, its params, and no instances.
+    let is_flow = |task: &str| {
+        let inside = |other: &TaskRow| {
+            let rest = other.task.strip_prefix(task);
+            rest.is_some_and(|rest| rest.starts_with('/'))
+        };
+        rows.iter().any(inside)
+    };
+    let flows: Vec<bool> = rows
+        .iter()
+        .map(|row| row.instances.is_some() && is_flow(&row.task))
+        .collect();
+    for (row, is_flow) in rows.iter_mut().zip(flows) {
+        if is_flow {
+            row.instances = None;
+        }
+    }
     let mut places: Vec<usize> = (0..rows.len()).collect();
     for i in 0..rows.len() {
         let Some(mapped) = mapped_task(&rows, index, &rows[i].task) else {
@@ -311,6 +328,25 @@ mod tests {
         assert_eq!(rows[1].instance_of.as_deref(), Some("load"));
         assert_eq!(rows[4].instance_of, None);
         assert_eq!(fold(rows.clone()), rows, "two instances are few enough");
+    }
+
+    #[test]
+    fn a_flow_among_the_tasks_has_no_instances_and_those_inside_do() {
+        let mut history = vec![
+            entry(1, Some("part"), 0, "pending", 0),
+            entry(2, Some("part/load"), 0, "pending", 0),
+            entry(3, Some("after"), 0, "pending", 0),
+            entry(4, Some("part"), 1, "running", 0),
+            entry(5, Some("part/load"), 1, "running", 0),
+            entry(6, Some("part/load[0]"), 0, "pending", 0),
+        ];
+        history[3].output = Some("params".into());
+        history[4].output = Some("list".into());
+        let rows = tasks(&history, 0);
+        let names: Vec<_> = rows.iter().map(|r| r.task.as_str()).collect();
+        assert_eq!(names, ["part", "part/load", "part/load[0]", "after"]);
+        assert_eq!(rows[0].instances, None);
+        assert_eq!(rows[1].instances.map(|i| i.total), Some(1));
     }
 
     #[test]
