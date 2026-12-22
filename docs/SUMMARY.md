@@ -42,7 +42,6 @@
 - [Overview](design/README.md)
 - [Architecture](architecture.md)
 - [Security](security.md)
-- [Verification](design/verification.md)
 - [Richer dependencies](design/dependencies.md)
 - [Agents and budgets](design/agents.md)
 - [Runners](design/runners.md)
