@@ -126,7 +126,10 @@ is no keyring, as in Docker images, CI runners and most servers, or where the
 keyring refuses it, the key goes in a file next to the store, named like it
 with `.key` at the end and readable only by its owner, and vetflow logs a
 warning that says so. A file next to the store always wins over the keyring,
-so a store copied together with its key keeps working. Setting
+so a store copied together with its key keeps working.
+
+A locked keyring may ask for its password on that first run, which waits for
+the answer. Other processes keep using the store meanwhile. Setting
 `VETFLOW_KEYRING=off` keeps the master key out of the keyring. A Rust program
 can also leave the keyring out of the build by turning off the default
 `keyring` feature of the `vetflow` crate, which saves the crates the Linux
