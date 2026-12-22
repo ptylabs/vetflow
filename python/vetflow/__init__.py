@@ -7,6 +7,7 @@ can be resumed with ``vf.resume`` or by the next ``vf.serve``.
 """
 
 from vetflow import secret
+from vetflow._conditions import Condition, any_of, changed, verified, when
 from vetflow._core import Secret, __version__
 from vetflow._flow import (
     Context,
@@ -36,6 +37,7 @@ from vetflow._verify import (
 )
 
 __all__ = [
+    "Condition",
     "Context",
     "Failures",
     "Feedback",
@@ -50,7 +52,9 @@ __all__ = [
     "__version__",
     "abort",
     "anthropic",
+    "any_of",
     "approve",
+    "changed",
     "check",
     "escalate",
     "judge",
@@ -64,4 +68,6 @@ __all__ = [
     "secret",
     "serve",
     "task",
+    "verified",
+    "when",
 ]
