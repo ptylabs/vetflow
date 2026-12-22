@@ -292,6 +292,8 @@ In Rust each option is a method of `Task`, as in `.cache(true)`,
 `.retries(3)`, `.retry_delay(Duration::from_secs(5))`,
 `.timeout(Duration::from_secs(60))`, `.version("2")`,
 `.secret(name, source)`, `.run_if(RunIf::AllDone)`, `.verify(name, check)`
-and `.on_reject(OnReject::Repair(2))`. `Task::process` runs another program
+and `.on_reject(OnReject::Repair(2))`. `.map(Map::over("stations", "station"))`
+runs the task once per element of the list that `stations` returns, and each
+instance reads its element with `ctx.input("station")`. `Task::process` runs another program
 as a task, see [Runners](design/runners.md). Budgets are designed but not
 built, and are described in [Design and roadmap](design/README.md).
