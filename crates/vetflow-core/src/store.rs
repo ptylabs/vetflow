@@ -319,29 +319,40 @@ impl Store {
     }
 
     fn create_master(&self) -> Result<Key, Error> {
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
-        // Another process may have created it while this one waited.
-        if let Some((store_id, id_key)) = self.store_key_row()? {
-            drop(tx);
-            return self.find_master(&store_id, &id_key);
-        }
         let store_id = ulid::Ulid::generate().to_string();
         let master = Key::random()?;
         let id_key = master.seal(Key::random()?.as_bytes(), keys::STORE_CONTEXT)?;
         let mut location = keys::location(self.path.as_deref(), &store_id);
         let mut why = "there is no OS keyring to use".to_owned();
-        if let Err(err) = keys::write(&location, &store_id, &master) {
+        // A locked keyring waits for its owner to type a password, so it is
+        // asked before the store is locked, which would stop every other
+        // process meanwhile.
+        if let (KeyLocation::Keyring(_), Some(path)) = (&location, self.path.as_deref())
+            && let Err(err) = keys::write(&location, &store_id, &master)
+        {
             // A keyring can be there and still refuse, such as one locked
             // behind a prompt nobody answers. The file next to the store is
             // the fallback, as on a machine with no keyring at all.
-            let (KeyLocation::Keyring(_), Some(path)) = (&location, self.path.as_deref()) else {
-                return Err(err);
-            };
             why = format!("the OS keyring refused it ({err})");
             location = keys::file_location(path);
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        // Another process may have created it while this one waited.
+        if let Some((other_id, other_key)) = self.store_key_row()? {
+            drop(tx);
+            if matches!(location, KeyLocation::Keyring(_))
+                && let Err(err) = keys::remove(&location)
+            {
+                tracing::warn!("a key that no store uses stays in {location}: {err}");
+            }
+            return self.find_master(&other_id, &other_key);
+        }
+        // The file has one name for every process, so only the one that holds
+        // the store writes it.
+        if !matches!(location, KeyLocation::Keyring(_)) {
             keys::write(&location, &store_id, &master)?;
         }
         tx.execute(
