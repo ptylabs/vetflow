@@ -159,7 +159,11 @@ class Task:
                 f" not {run_if!r}"
             )
         self.run_if = run_if
-        self.parameters = inspect.signature(fn).parameters
+        # Whether each parameter needs a value, having no default.
+        self.parameters = {
+            name: parameter.default is inspect.Parameter.empty
+            for name, parameter in inspect.signature(fn).parameters.items()
+        }
         self.secrets = dict(secrets or {})
         for name in self.secrets:
             if name not in self.parameters:
@@ -445,6 +449,29 @@ class Flow:
         )
         return self
 
+    def as_task(
+        self,
+        output: Task | str,
+        *,
+        name: str | None = None,
+        params: Mapping[str, Any] | None = None,
+        depends_on: Dependency | Iterable[Dependency] = (),
+    ) -> Task:
+        """This flow as a task of another one, whose output is the one of its
+        task ``output``.
+
+        A run parameter of this flow named like a task of the other one gets
+        that task's output, and any other is a run parameter of the other flow
+        too. ``params`` gives them something else by name, the output of a task
+        when the value is a task and the value itself otherwise.
+
+        Its tasks join the run as ``report/clean``, where ``report`` is
+        ``name`` or the name of this flow. They start once a task in its place
+        could, and it ends when they all have. ``depends_on`` works as in
+        ``vf.task``. Schedules of this flow are not used.
+        """
+        return _FlowTask(self, output, name or self.name, params or {}, depends_on)
+
     def to_mermaid(self) -> str:
         """The flow as a Mermaid graph, a node per task and an arrow per dependency."""
         return _core.to_mermaid(self)
@@ -466,8 +493,7 @@ class Flow:
         for spec in self._specs:
             for p in spec.from_params:
                 read.append(p)
-                needed = spec.task.parameters[p].default is inspect.Parameter.empty
-                if needed and p not in params and p not in missing:
+                if spec.task.parameters[p] and p not in params and p not in missing:
                     missing.append(p)
         unread = [p for p in params if p not in read]
         if unread:
@@ -481,6 +507,58 @@ class Flow:
                 " A parameter gets a task's output only when it has the task's"
                 f" name, and the tasks are {', '.join(tasks)}"
             )
+
+
+class _FlowTask(Task):
+    """A flow used as a task, made with ``Flow.as_task``. Its parameters are
+    the tasks and the run parameters of the outer flow that it reads."""
+
+    def __init__(
+        self,
+        flow: Flow,
+        output: Task | str,
+        name: str,
+        params: Mapping[str, Any],
+        depends_on: Dependency | Iterable[Dependency],
+    ) -> None:
+        def body() -> Any:
+            raise TypeError(f"{name} is a flow, run it with vf.run")
+
+        super().__init__(body, name=name, version="flow", depends_on=depends_on)
+        self.flow = flow
+        self.result = output.name if isinstance(output, Task) else output
+        names = [spec.name for spec in flow._specs]
+        if self.result not in names:
+            raise TypeError(
+                f"flow {flow.name} has no task {self.result} to give its output,"
+                f" the tasks are {', '.join(names)}"
+            )
+        # Whether each run parameter of the flow has to be given.
+        needed: dict[str, bool] = {}
+        for spec in flow._specs:
+            for p in spec.from_params:
+                needed[p] = needed.get(p, False) or spec.task.parameters[p]
+        unread = [p for p in params if p not in needed]
+        if unread:
+            raise TypeError(
+                f"flow {flow.name} has no task that reads the run parameters"
+                f" {', '.join(unread)}"
+            )
+        self.constants = {
+            p: value for p, value in params.items() if not isinstance(value, Task)
+        }
+        self.tasks_read = [t.name for t in params.values() if isinstance(t, Task)]
+        # The name each of the others has in the outer flow.
+        self.sources: dict[str, str] = {}
+        for p, is_needed in needed.items():
+            if p in self.constants:
+                continue
+            source = params[p].name if p in params else p
+            self.sources[p] = source
+            self.parameters[source] = self.parameters.get(source, False) or is_needed
+
+    def map(self, *args: Any, **kwargs: Any) -> Task:
+        raise TypeError(f"{self.name} is a flow, which cannot be mapped")
 
 
 def run(
@@ -602,6 +680,16 @@ class _SpawnedSpec:
     tolerate: int
 
 
+@dataclass(frozen=True)
+class _InnerSpec:
+    """What the Rust side reads from a flow used as a task."""
+
+    flow: Flow
+    result: str
+    sources: list[tuple[str, str]]
+    constants: str
+
+
 class _Spec:
     """What the Rust side reads from a task."""
 
@@ -645,6 +733,7 @@ class _Spec:
             for p in task.parameters
             if p not in self.from_tasks and p not in task.secrets and p not in special
         ]
+        self.inner = self._inner(task, flow_tasks)
         self.map = self._mapping(task.mapping) if task.mapping else None
         self.spawned = self._spawning(task) if task.spawned_by else None
         self.after_any = self._tasks_of("any_of")
@@ -694,6 +783,18 @@ class _Spec:
         # of an error.
         self.checks_output = not any(v.schema for v in task.verifiers)
 
+    @staticmethod
+    def _inner(task: Task, flow_tasks: set[str]) -> _InnerSpec | None:
+        if not isinstance(task, _FlowTask):
+            return None
+        for name in task.tasks_read:
+            if name not in flow_tasks:
+                raise TypeError(
+                    f"{task.name} reads {name}, which is not a task of the same flow"
+                )
+        constants = _json_text(task.constants, f"the parameters of {task.name}")
+        return _InnerSpec(task.flow, task.result, list(task.sources.items()), constants)
+
     def _tasks_of(self, kind: str) -> list[list[str]]:
         return [c.tasks for c in self.task.conditions if c.kind == kind]
 
@@ -720,6 +821,10 @@ class _Spec:
     def _reads(self) -> list[tuple[str, str]]:
         """What the body and the ``vf.when`` functions expect from each task,
         for the inputs with a type hint that says it."""
+        if isinstance(self.task, _FlowTask):
+            schemas = [(p, s) for p in self.from_tasks for s in self._shapes(p)]
+        else:
+            schemas = []
         inputs = [(p, self.inputs[p]) for p in self.from_tasks]
         if self.map is not None:
             inputs.append((self.map.item, self.inputs[self.map.item]))
@@ -730,8 +835,26 @@ class _Spec:
                 for p, adapter in adapters.items()
                 if self.map is None or p != self.map.item
             ]
-        schemas = [(p, _shape.read(adapter)) for p, adapter in inputs]
-        return [(p, schema) for p, schema in schemas if schema is not None]
+        for p, adapter in inputs:
+            schema = _shape.read(adapter)
+            if schema is not None:
+                schemas.append((p, schema))
+        return schemas
+
+    def _shapes(self, p: str) -> list[str]:
+        """What is expected from parameter ``p``, by the task itself or, for a
+        flow, by each of its tasks that read it."""
+        if not isinstance(self.task, _FlowTask):
+            schema = _shape.read(self.inputs[p])
+            return [] if schema is None else [schema]
+        return [
+            schema
+            for inside, source in self.task.sources.items()
+            if source == p
+            for spec in self.task.flow._specs
+            if inside in spec.from_params
+            for schema in spec._shapes(inside)
+        ]
 
     @staticmethod
     def _check_takes_none(

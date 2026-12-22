@@ -60,6 +60,7 @@ struct TaskSpec {
     approval: Option<String>,
     map: Option<MapSpec>,
     spawned: Option<SpawnedSpec>,
+    inner: Option<InnerSpec>,
     instance_key: Py<PyAny>,
     call: Py<PyAny>,
     verify: Py<PyAny>,
@@ -81,6 +82,17 @@ struct SpawnedSpec {
     by: Vec<String>,
     item: String,
     tolerate: u32,
+}
+
+/// A flow used as a task, made with `Flow.as_task`. Each of `sources` is a
+/// parameter of the flow with the name of the task or run parameter it comes
+/// from, and `constants` has the values of the others in JSON text.
+#[derive(FromPyObject)]
+struct InnerSpec {
+    flow: FlowSpec,
+    result: String,
+    sources: Vec<(String, String)>,
+    constants: String,
 }
 
 /// Where a secret comes from, read from `vetflow.secret.SecretRef`.
@@ -325,15 +337,19 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
     let call = Arc::new(spec.call);
     let secret_names: Vec<String> = spec.secrets.iter().map(|(name, _)| name.clone()).collect();
     let secret_names = Arc::new(secret_names);
-    let mut task = Task::new(spec.name, move |ctx| {
-        call_python(Arc::clone(&call), Arc::clone(&secret_names), ctx)
-    })
-    .after(spec.after)
-    .after_changed(spec.after_changed)
-    .after_verified(spec.after_verified)
-    .retries(spec.retries)
-    .cache(spec.cache)
-    .version(spec.version);
+    let new_task = match spec.inner {
+        Some(inner) => flow_task(spec.name, inner)?,
+        None => Task::new(spec.name, move |ctx| {
+            call_python(Arc::clone(&call), Arc::clone(&secret_names), ctx)
+        }),
+    };
+    let mut task = new_task
+        .after(spec.after)
+        .after_changed(spec.after_changed)
+        .after_verified(spec.after_verified)
+        .retries(spec.retries)
+        .cache(spec.cache)
+        .version(spec.version);
     let run_if = match spec.run_if.as_str() {
         "all_succeeded" => RunIf::AllSucceeded,
         "all_done" => RunIf::AllDone,
@@ -413,6 +429,22 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
         task = task.spawned(Spawned::by(spawned.by, spawned.item).tolerate(spawned.tolerate));
     }
     Ok(task.on_reject(on_reject))
+}
+
+fn flow_task(name: String, inner: InnerSpec) -> PyResult<Task> {
+    let constants: serde_json::Map<String, Value> = serde_json::from_str(&inner.constants)
+        .map_err(|err| PyValueError::new_err(format!("params are not JSON: {err}")))?;
+    let task = Task::flow(name, build_flow(inner.flow)?, inner.result);
+    Ok(task.params(move |inputs, outer| {
+        let mut params = constants.clone();
+        for (param, source) in &inner.sources {
+            // One that is not given keeps its default.
+            if let Some(value) = inputs.get(source).or_else(|| outer.get(source)) {
+                params.insert(param.clone(), value.clone());
+            }
+        }
+        Ok(Value::Object(params))
+    }))
 }
 
 fn schema(text: &str) -> PyResult<Value> {
