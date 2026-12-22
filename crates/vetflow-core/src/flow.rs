@@ -13,8 +13,11 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::channel::RunKey;
+use crate::labels::{self, Labels};
 use crate::verify::Verifier;
-use crate::{Error, Logger, OnReject, Secret, SecretRef, Spawner, Verdict, VerifyCtx, shape};
+use crate::{
+    Error, Logger, OnReject, Policy, Secret, SecretRef, Spawner, Verdict, VerifyCtx, shape,
+};
 
 /// Error returned by a task body. Any `std::error::Error` converts into it.
 #[derive(Debug, Clone)]
@@ -332,6 +335,12 @@ pub struct Task {
     /// The flow it runs in place of a body.
     pub(crate) inner: Option<Inner>,
     inner_params: Option<ParamsFn>,
+    pub(crate) labels: Vec<String>,
+    /// Labels of what it reads that its output no longer has.
+    pub(crate) removes: Vec<String>,
+    /// Where its body sends data, `None` when it does not say.
+    pub(crate) sends_to: Option<Vec<String>>,
+    pub(crate) verifiers_send_to: Vec<String>,
     pub(crate) body: TaskFn,
 }
 
@@ -364,6 +373,10 @@ impl Task {
             spawned: None,
             inner: None,
             inner_params: None,
+            labels: Vec::new(),
+            removes: Vec::new(),
+            sends_to: None,
+            verifiers_send_to: Vec::new(),
             body: Arc::new(move |ctx| Box::pin(body(ctx))),
         }
     }
@@ -554,6 +567,58 @@ impl Task {
         self
     }
 
+    /// Labels the output, such as `pii`. Every task that reads it, and those
+    /// that read theirs, handle data with that label from then on, and a
+    /// [`Policy`] of the flow can say where it must not go. The history shows
+    /// the labels, readable without the master key.
+    pub fn labels<I, S>(mut self, labels: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.labels.extend(labels.into_iter().map(Into::into));
+        self
+    }
+
+    /// Declares that the output no longer has these labels of what the task
+    /// reads, because it takes that data out. The flow is refused unless the
+    /// task has a verifier or an approval, which is what vouches for it.
+    pub fn removes<I, S>(mut self, labels: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.removes.extend(labels.into_iter().map(Into::into));
+        self
+    }
+
+    /// Declares where the body sends the data it handles, such as `openai`,
+    /// or nowhere with an empty list. A task that reads data with a label that
+    /// has a [`Policy`] is refused without it.
+    /// Limit: it is what the task says, so a body that sends data somewhere
+    /// else is not stopped.
+    pub fn sends_to<I, S>(mut self, destinations: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let destinations = destinations.into_iter().map(Into::into);
+        self.sends_to.get_or_insert_default().extend(destinations);
+        self
+    }
+
+    /// Declares where the verifiers of the task send its output and what it
+    /// read, such as the model provider of a judge.
+    pub fn verifiers_send_to<I, S>(mut self, destinations: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let destinations = destinations.into_iter().map(Into::into);
+        self.verifiers_send_to.extend(destinations);
+        self
+    }
+
     /// Whether its outputs are checked, by verifiers or by a person, before
     /// they count.
     pub(crate) fn checked(&self) -> bool {
@@ -667,9 +732,57 @@ impl Task {
             (self.approval.is_some(), "an approval"),
             (self.run_if != RunIf::AllSucceeded, "a run_if rule"),
             (self.item().is_some(), "instances"),
+            (!self.labels.is_empty(), "labels"),
+            (!self.removes.is_empty(), "labels to remove"),
+            (self.sends_to.is_some(), "destinations"),
+            (!self.verifiers_send_to.is_empty(), "destinations"),
         ];
         let (_, what) = options.into_iter().find(|(is_set, _)| *is_set)?;
         Some(format!("task `{name}` is a flow, so it cannot have {what}"))
+    }
+
+    /// Why what it declares about labels makes no sense, if it does not.
+    fn unfit_labels(&self) -> Option<String> {
+        let name = &self.name;
+        if self
+            .labels
+            .iter()
+            .chain(&self.removes)
+            .any(String::is_empty)
+        {
+            return Some(format!("task `{name}` has an empty label"));
+        }
+        let destinations = self.sends_to.iter().flatten();
+        if destinations
+            .chain(&self.verifiers_send_to)
+            .any(String::is_empty)
+        {
+            return Some(format!("task `{name}` sends to an empty destination"));
+        }
+        if let Some(label) = self
+            .labels
+            .iter()
+            .find(|label| self.removes.contains(label))
+        {
+            return Some(format!(
+                "task `{name}` both adds and removes the label `{label}`"
+            ));
+        }
+        let label = self.removes.first().filter(|_| !self.checked())?;
+        Some(format!(
+            "task `{name}` removes the label `{label}`, so it needs a verifier or an approval"
+        ))
+    }
+
+    /// Whether it makes the params of the flow it stands for.
+    pub(crate) fn makes_params(&self) -> bool {
+        self.inner_params.is_some()
+    }
+
+    /// Whether it is a flow whose output is that of its task `task`.
+    pub(crate) fn gives_output_of(&self, task: &Task) -> bool {
+        let inner = self.inner.as_ref();
+        inner.is_some_and(|inner| inner.result == task.name)
     }
 
     /// Whether its running instances or attempts may spawn `other`.
@@ -695,6 +808,7 @@ pub struct Flow {
     pub(crate) name: String,
     pub(crate) max_parallel: usize,
     pub(crate) max_instances: usize,
+    pub(crate) policies: Vec<Policy>,
     pub(crate) tasks: Vec<Task>,
 }
 
@@ -706,6 +820,7 @@ impl Flow {
             name: name.into(),
             max_parallel: 4,
             max_instances: 10_000,
+            policies: Vec::new(),
             tasks: Vec::new(),
         }
     }
@@ -735,6 +850,14 @@ impl Flow {
     /// task, and so does a task that spawns too many.
     pub fn max_instances(mut self, n: usize) -> Self {
         self.max_instances = n;
+        self
+    }
+
+    /// Refuses the flow when a task sends data with a label where `policy`
+    /// denies it, or reads such data without saying where it sends it. It also
+    /// holds for the tasks of the flows inside this one.
+    pub fn policy(mut self, policy: Policy) -> Self {
+        self.policies.push(policy);
         self
     }
 
@@ -781,7 +904,8 @@ impl Flow {
         graph
     }
 
-    /// Checks the project name, unique task names, known dependencies and no cycles.
+    /// Checks that the flow can run, such as that its dependencies exist and
+    /// have no cycles, and that no task breaks a policy.
     pub fn check(&self) -> Result<(), Error> {
         self.plan().map(|_| ())
     }
@@ -789,6 +913,10 @@ impl Flow {
     pub(crate) fn plan(&self) -> Result<Plan<'_>, Error> {
         let mut plan = Plan::default();
         self.add_to(&mut plan, None)?;
+        plan.labels = labels::spread(&plan);
+        if let Some((flow, why)) = labels::broken_policy(&plan) {
+            return Err(Error::InvalidFlow(format!("{flow}: {why}")));
+        }
         Ok(plan)
     }
 
@@ -837,6 +965,9 @@ impl Flow {
         if self.max_parallel == 0 {
             return invalid("max_parallel must be at least 1".into());
         }
+        if let Some(why) = self.policies.iter().find_map(Policy::unfit) {
+            return invalid(why);
+        }
         let mut index = HashMap::with_capacity(self.tasks.len());
         for (i, task) in self.tasks.iter().enumerate() {
             if index.insert(task.name.as_str(), i).is_some() {
@@ -878,7 +1009,7 @@ impl Flow {
             }
         }
         for task in &self.tasks {
-            if let Some(why) = task.unfit_for_flow() {
+            if let Some(why) = task.unfit_for_flow().or_else(|| task.unfit_labels()) {
                 return invalid(why);
             }
             let inside = |other: &&Task| {
@@ -1085,6 +1216,8 @@ pub(crate) struct Plan<'f> {
     /// are in `deps` too.
     pub any_of: Vec<Vec<Vec<usize>>>,
     pub index: HashMap<String, usize>,
+    /// The labels around each of `tasks`.
+    pub labels: Vec<Labels>,
 }
 
 impl Plan<'_> {

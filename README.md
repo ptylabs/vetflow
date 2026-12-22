@@ -91,8 +91,8 @@ not solve well:
 - **Bounded agents.** Budgets for tokens, cost, time and steps; sandboxed
   runners; a recorded journal to replay any run exactly.
 - **Private by default.** Secrets never reach logs or the store, data is
-  encrypted at rest with per-run keys, and labelled data cannot leave where
-  it is allowed to go.
+  encrypted at rest with per-run keys, and a flow does not start when
+  one of its tasks says it would send labelled data where it must not go.
 
 A step that calls a model declares how its output is checked and what a
 rejection does.

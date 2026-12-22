@@ -36,6 +36,8 @@ pub struct TaskRow {
     /// Whether the attempt that spawned it did not succeed, so that it never
     /// runs.
     pub withdrawn: bool,
+    /// The labels of the data it handles, or of its output once it succeeded.
+    pub labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
@@ -91,6 +93,7 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
                 instance_of: None,
                 instances: None,
                 withdrawn: false,
+                labels: Vec::new(),
             });
             attempts.push((None, None));
             rows.len() - 1
@@ -101,6 +104,7 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
         }
         row.state = entry.state.clone();
         row.reason = entry.reason.clone();
+        row.labels.clone_from(&entry.labels);
         row.attempt = row.attempt.max(entry.attempt);
         let state = entry.state.parse::<TaskState>().ok();
         // Only a mapped task has an output while it runs, the list it maps,
@@ -289,6 +293,7 @@ mod tests {
             reason: None,
             actor: "scheduler".into(),
             output: None,
+            labels: Vec::new(),
             at,
         }
     }

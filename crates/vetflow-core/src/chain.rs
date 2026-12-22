@@ -68,6 +68,8 @@ pub(crate) struct Link<'a> {
     pub reason: Option<&'a [u8]>,
     pub actor: &'a str,
     pub output: Option<&'a str>,
+    /// The labels as stored, a JSON array.
+    pub labels: Option<&'a str>,
     pub at: i64,
 }
 
@@ -127,6 +129,7 @@ pub(crate) fn link(prev: &str, t: &Link<'_>, verdicts: &[Value]) -> String {
         t.reason.map(digest),
         t.actor,
         t.output,
+        t.labels,
         t.at,
         verdicts
     ]))
@@ -157,6 +160,7 @@ mod tests {
             reason: None,
             actor: "scheduler",
             output: None,
+            labels: None,
             at: 5,
         }
     }

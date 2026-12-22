@@ -36,6 +36,9 @@ CREATE TABLE transitions (
     reason   BLOB,                          -- text, sealed with the run's key
     actor    TEXT NOT NULL,                 -- scheduler | policy | user:<name>
     output   TEXT,
+    -- The labels of the data the task handles, or of its output once that
+    -- counts, as a JSON array. NULL when it has none.
+    labels   TEXT,
     at       INTEGER NOT NULL,
     hash     TEXT NOT NULL,
     FOREIGN KEY (run_id, output) REFERENCES blobs(run_id, hash)

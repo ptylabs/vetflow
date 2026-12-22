@@ -605,6 +605,10 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     if any_cached {
         headers.push("CACHE");
     }
+    let any_labels = tasks.iter().any(|t| !t.labels.is_empty());
+    if any_labels {
+        headers.push("LABELS");
+    }
     if !usage.is_empty() {
         headers.extend(["TOKENS", "COST"]);
     }
@@ -622,6 +626,10 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
             ];
             if any_cached {
                 row.push(output::or_dash(t.cached.then(|| "hit".to_owned())));
+            }
+            if any_labels {
+                let labels = t.labels.join(", ");
+                row.push(output::or_dash((!labels.is_empty()).then_some(labels)));
             }
             if !usage.is_empty() {
                 row.push(output::or_dash(used.map(|u| u.tokens.to_string())));
@@ -710,6 +718,9 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
         output::or_dash(row.attempt_ms.map(output::duration)),
         output::or_dash(row.duration_ms.map(output::duration)),
     );
+    if !row.labels.is_empty() {
+        println!("labelled {}\n", row.labels.join(", "));
+    }
     if let Some(why) = unreadable(&content) {
         println!("{why}\n");
     }
