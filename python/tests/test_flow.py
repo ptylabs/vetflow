@@ -10,7 +10,9 @@ import time
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated
 
+import pydantic
 import pytest
 from history import failure_reason
 
@@ -422,6 +424,53 @@ def test_an_input_that_breaks_its_type_hint_fails_the_task(store: Path) -> None:
     assert report.tasks == {"source": "done", "doubled": "failed"}
     reason = failure_reason(store, report.run_id, "doubled")
     assert reason.startswith("TypeError: input `source`"), reason
+
+
+Positive = Annotated[int, pydantic.Field(gt=0)]
+
+
+@pytest.mark.parametrize(
+    ("amount", "states", "why"),
+    [
+        (0, ["failed", "skipped", "skipped"], "input `amount` Input should be greater"),
+        (1, ["failed", "skipped", "skipped"], "output Input should be greater"),
+        (2, ["done", "failed", "skipped"], "input `less` Input should be greater"),
+        (3, ["done", "done", "failed"], "input `half` Input should be greater"),
+        (4, ["done", "done", "done"], None),
+    ],
+)
+def test_the_limits_in_annotated_are_checked(
+    store: Path, amount: int, states: list[str], why: str | None
+) -> None:
+    @vf.task
+    def less(amount: Positive) -> Positive:
+        return amount - 1
+
+    @vf.task
+    def half(less: Annotated[int, pydantic.Field(gt=1)]) -> int:
+        return less // 3
+
+    def enough(half: Positive) -> bool:
+        return True
+
+    @vf.task(depends_on=vf.when(enough))
+    def pay() -> None: ...
+
+    report = vf.run(vf.Flow("pay", [less, half, pay]), store=store, amount=amount)
+    names = ["less", "half", "pay"]
+    assert [report.tasks[name] for name in names] == states
+    if why is not None:
+        failed = names[states.index("failed")]
+        assert why in failure_reason(store, report.run_id, failed)
+
+
+def test_a_note_in_annotated_does_not_hide_the_failures(store: Path) -> None:
+    @vf.task(depends_on=lies, run_if="any_failed")
+    def alert(failures: Annotated[vf.Failures, "what went wrong"]) -> list[str]:
+        return list(failures)
+
+    report = vf.run(vf.Flow("alert", [lies, alert]), store=store)
+    assert report.outputs["alert"] == ["lies"]
 
 
 @vf.task

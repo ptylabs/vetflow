@@ -177,6 +177,13 @@ SAMPLES: list[tuple[Any, list[Any]]] = [
     (Serialized, [Serialized({"v": 1})]),
     (int | list[int], []),
     (int | Callable[[], int], []),
+    (Annotated[int, pydantic.Field(gt=0)], [1, 5]),
+    (Annotated[str, pydantic.Field(max_length=1)], ["5", "a"]),
+    (Annotated[list[int], pydantic.Field(min_length=2)], [[1, 2]]),
+    (Annotated[int, pydantic.BeforeValidator(len)], []),
+    (Annotated[int, pydantic.AfterValidator(lambda v: [v])], [1]),
+    (Annotated[int, pydantic.PlainSerializer(lambda v: {"v": v})], [1]),
+    (Annotated[int, "a note"], [1]),
     (Any, [1, "a"]),
 ]
 

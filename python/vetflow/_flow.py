@@ -619,17 +619,17 @@ class _Spec:
         self.verifiers = [verifier.name for verifier in task.verifiers]
         self.on_reject = (task.on_reject.policy, task.on_reject.times)
         self.approval = task.approval
-        hints = typing.get_type_hints(task.fn)
         # The parameters, if any, that receive the failed dependencies, the
         # feedback of earlier rejections and the run.
+        types = typing.get_type_hints(task.fn)
         self.failures_param = next(
-            (p for p in task.parameters if hints.get(p) is Failures), None
+            (p for p in task.parameters if types.get(p) is Failures), None
         )
         self.feedback_param = next(
-            (p for p in task.parameters if hints.get(p) is Feedback), None
+            (p for p in task.parameters if types.get(p) is Feedback), None
         )
         self.context_param = next(
-            (p for p in task.parameters if hints.get(p) is Context), None
+            (p for p in task.parameters if types.get(p) is Context), None
         )
         special = {self.failures_param, self.feedback_param, self.context_param}
         self.from_tasks = [
@@ -673,6 +673,8 @@ class _Spec:
                         f"{task.name}: verifier `{verifier.name}` sees `{seen}`,"
                         " which the task does not run after"
                     )
+        # With what Annotated adds to a type, such as the limits of a number.
+        hints = typing.get_type_hints(task.fn, include_extras=True)
         self.inputs = {
             p: _adapter(hints.get(p))
             for p in task.parameters
@@ -701,7 +703,7 @@ class _Spec:
         """How each parameter of a ``vf.when`` function is checked, by its own
         hint or by the one the task gives to the same output."""
         assert condition.test is not None
-        hints = typing.get_type_hints(condition.test)
+        hints = typing.get_type_hints(condition.test, include_extras=True)
         adapters: dict[str, pydantic.TypeAdapter[Any] | None] = {}
         for p in condition.tasks:
             if p not in flow_tasks or p == self.name:
