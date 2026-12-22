@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::channel::RunKey;
 use crate::verify::Verifier;
-use crate::{Error, Logger, OnReject, Secret, SecretRef, Spawner, Verdict, VerifyCtx};
+use crate::{Error, Logger, OnReject, Secret, SecretRef, Spawner, Verdict, VerifyCtx, shape};
 
 /// Error returned by a task body. Any `std::error::Error` converts into it.
 #[derive(Debug, Clone)]
@@ -297,6 +297,8 @@ pub struct Task {
     pub(crate) after_changed: Vec<String>,
     after_verified: Vec<String>,
     pub(crate) conditions: Vec<Condition>,
+    returns: Option<Value>,
+    reads: Vec<(String, Value)>,
     pub(crate) retries: u32,
     pub(crate) retry_delay: Duration,
     pub(crate) timeout: Option<Duration>,
@@ -326,6 +328,8 @@ impl Task {
             after_changed: Vec::new(),
             after_verified: Vec::new(),
             conditions: Vec::new(),
+            returns: None,
+            reads: Vec::new(),
             retries: 0,
             retry_delay: Duration::from_millis(200),
             timeout: None,
@@ -409,6 +413,25 @@ impl Task {
             name: name.into(),
             holds: Arc::new(holds),
         });
+        self
+    }
+
+    /// Declares the output as a JSON Schema, such as one written with `json!`
+    /// or made by `schemars`. A flow where a later task [reads](Self::reads)
+    /// something else is refused before it runs. The output itself is not
+    /// checked, which is what `Task::schema` does.
+    pub fn returns(mut self, schema: impl Into<Value>) -> Self {
+        self.returns = Some(schema.into());
+        self
+    }
+
+    /// Declares what the task expects from `input`, a task it runs after or
+    /// the element it gets when it is mapped, as a JSON Schema. The flow is
+    /// refused when what that task [returns](Self::returns) cannot be read as
+    /// that. Each thing it may return has to fit, so a possible null has to be
+    /// expected.
+    pub fn reads(mut self, input: impl Into<String>, schema: impl Into<Value>) -> Self {
+        self.reads.push((input.into(), schema.into()));
         self
     }
 
@@ -778,6 +801,11 @@ impl Flow {
                 .collect();
             return invalid(format!("dependency cycle among {}", stuck.join(", ")));
         }
+        for task in &self.tasks {
+            if let Some(why) = self.unreadable_input(task, &index) {
+                return invalid(why);
+            }
+        }
         let any_of = self
             .tasks
             .iter()
@@ -799,6 +827,52 @@ impl Flow {
             any_of,
             index,
         })
+    }
+}
+
+impl Flow {
+    /// Why `task` cannot read one of its inputs, going by what both declare.
+    fn unreadable_input(&self, task: &Task, index: &HashMap<&str, usize>) -> Option<String> {
+        let name = &task.name;
+        for (input, schema) in &task.reads {
+            let is_element = task.item() == Some(input);
+            let from = match &task.map {
+                Some(map) if is_element => &map.over,
+                // Whatever the tasks that spawn it give it.
+                None if is_element => continue,
+                _ => input,
+            };
+            if !task.dependencies().contains(&from.as_str()) {
+                return Some(format!(
+                    "task `{name}` reads `{input}`, which it does not run after"
+                ));
+            }
+            let source = &self.tasks[index[from.as_str()]];
+            // The task after a mapped or spawned one gets a list of outputs.
+            let returned = if source.item().is_some() {
+                Some(shape::list_of(source.returns.as_ref()))
+            } else {
+                source.returns.clone()
+            };
+            let Some(mut returned) = returned else {
+                continue;
+            };
+            let may_be_missing = task.run_if != RunIf::AllSucceeded || !task.after.contains(from);
+            if may_be_missing {
+                returned = shape::or_null(&returned);
+            }
+            let read = if is_element {
+                shape::list_of(Some(schema))
+            } else {
+                schema.clone()
+            };
+            if let Some(why) = shape::mismatch(&returned, &read) {
+                return Some(format!(
+                    "task `{name}` cannot read what `{from}` gives it, which {why}"
+                ));
+            }
+        }
+        None
     }
 }
 

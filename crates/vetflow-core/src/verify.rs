@@ -130,13 +130,14 @@ impl crate::Task {
     /// A verifier named `schema` that checks each output against a JSON
     /// Schema, such as one written with `json!` or made by `schemars`. Its
     /// feedback lists every mismatch, one per line, so [`OnReject::Repair`]
-    /// can send them back. Fails when the schema itself is not valid.
+    /// can send them back. It is also what the task [returns](Self::returns).
+    /// Fails when the schema itself is not valid.
     pub fn schema(self, schema: &Value) -> Result<Self, crate::Error> {
         let validator = jsonschema::validator_for(schema).map_err(|err| {
             crate::Error::InvalidFlow(format!("task `{}`: invalid schema: {err}", self.name))
         })?;
         let validator = Arc::new(validator);
-        Ok(self.verify("schema", move |check| {
+        Ok(self.returns(schema.clone()).verify("schema", move |check| {
             let validator = Arc::clone(&validator);
             async move {
                 let mismatches: Vec<String> = validator

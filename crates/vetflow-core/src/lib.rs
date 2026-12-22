@@ -12,6 +12,7 @@ mod process;
 mod schedule;
 mod schema;
 mod secret;
+mod shape;
 mod spawn;
 mod state;
 mod store;
