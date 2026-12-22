@@ -13,7 +13,7 @@ use pyo3::types::{PyCFunction, PyDict, PyTuple};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Error, Flow, Logger, Map, OnReject, Overlap, RunIf,
+    CancellationToken, Daemon, Engine, Error, Flow, Logger, Map, OnReject, Overlap, Policy, RunIf,
     RunReport, Schedule, SecretRef, Spawned, Spawner, Task, TaskCtx, TaskError, Usage, Verdict,
     VerifyCtx,
 };
@@ -25,6 +25,7 @@ struct FlowSpec {
     name: String,
     max_parallel: usize,
     max_instances: usize,
+    policies: Vec<PolicySpec>,
     #[pyo3(attribute("_specs"))]
     tasks: Vec<TaskSpec>,
     #[pyo3(attribute("_schedules"))]
@@ -58,6 +59,10 @@ struct TaskSpec {
     verifiers: Vec<String>,
     on_reject: (String, u32),
     approval: Option<String>,
+    labels: Vec<String>,
+    removes: Vec<String>,
+    sends_to: Option<Vec<String>>,
+    verifiers_send_to: Vec<String>,
     map: Option<MapSpec>,
     spawned: Option<SpawnedSpec>,
     inner: Option<InnerSpec>,
@@ -102,6 +107,13 @@ struct SecretSpec {
     location: String,
     account: Option<String>,
     version: Option<String>,
+}
+
+/// Where data with a label may not go, from `vf.deny`.
+#[derive(FromPyObject)]
+struct PolicySpec {
+    label: String,
+    to: Option<Vec<String>>,
 }
 
 /// A cron schedule added with `Flow.schedule`, its parameters in JSON text.
@@ -310,6 +322,13 @@ fn build_flow(spec: FlowSpec) -> PyResult<Flow> {
         .in_project(spec.project)
         .max_parallel(spec.max_parallel)
         .max_instances(spec.max_instances);
+    for policy in spec.policies {
+        let denied = Policy::deny(policy.label);
+        flow = flow.policy(match policy.to {
+            Some(to) => denied.to(to),
+            None => denied,
+        });
+    }
     for task_spec in spec.tasks {
         flow = flow.task(task(task_spec)?);
     }
@@ -349,6 +368,9 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
         .after_verified(spec.after_verified)
         .retries(spec.retries)
         .cache(spec.cache)
+        .labels(spec.labels)
+        .removes(spec.removes)
+        .verifiers_send_to(spec.verifiers_send_to)
         .version(spec.version);
     let run_if = match spec.run_if.as_str() {
         "all_succeeded" => RunIf::AllSucceeded,
@@ -357,6 +379,9 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
         other => return Err(PyValueError::new_err(format!("unknown run_if {other:?}"))),
     };
     task = task.run_if(run_if);
+    if let Some(sends_to) = spec.sends_to {
+        task = task.sends_to(sends_to);
+    }
     for group in spec.after_any {
         task = task.after_any(group);
     }

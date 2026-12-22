@@ -11,6 +11,7 @@ import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from vetflow import _core
 from vetflow._verify import Verifier, _Check
@@ -57,6 +58,16 @@ class JudgeModel:
     # Price of a million input tokens and of a million output tokens.
     price: tuple[float, float] | None
     max_tokens: int
+
+    @property
+    def sends_to(self) -> str:
+        """What policies on labelled data call the service, the host of the
+        server when it is not the provider's own."""
+        if self.base_url is None:
+            return self.provider
+        host = urlsplit(self.base_url).hostname or self.base_url
+        # Such as eu.api.openai.com, which is still OpenAI.
+        return "openai" if host.endswith(".openai.com") else host
 
 
 def anthropic(
@@ -124,6 +135,9 @@ def judge(
     this one runs after, so it can compare a summary with its source. It sees
     nothing else. ``name`` is how its verdicts are stored, and two judges on
     one task need different names.
+
+    For the policies of ``vf.deny`` it sends that to ``anthropic``, to
+    ``openai``, or to the host of the model's ``base_url``.
     """
     if not isinstance(model, JudgeModel):
         raise TypeError(
@@ -146,7 +160,7 @@ def judge(
     # The key and the price change nothing in what the model is asked.
     identity = [question, model.provider, model.name, model.base_url or "", *sees]
     key = hashlib.sha256("\n".join(identity).encode()).hexdigest()[:16]
-    return Verifier(name, verdict, key, sees=sees)
+    return Verifier(name, verdict, key, sees=sees, sends_to=model.sends_to)
 
 
 def _prompt(question: str, output: Any, inputs: dict[str, Any]) -> str:

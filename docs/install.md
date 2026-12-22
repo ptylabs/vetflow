@@ -62,7 +62,7 @@ nothing has to be installed on the system.
 
 ## Where the state goes
 
-The first run creates the store, a file called `store-v3.db` in the user's
+The first run creates the store, a file called `store-v4.db` in the user's
 data folder, `~/.local/share/vetflow` on Linux. Every vetflow program of the
 user writes there unless told otherwise, which is why `vetflow runs` sees the
 runs of every project without being told where to look.

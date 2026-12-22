@@ -21,6 +21,7 @@
 - [Crashes and resume](durability.md)
 - [Projects and the store](store.md)
 - [Secrets](secrets.md)
+- [Where data may go](labels.md)
 - [Schedules and the daemon](scheduler.md)
 - [Flows of commands](manifests.md)
 - [The supervisor](supervisor.md)

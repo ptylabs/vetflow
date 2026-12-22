@@ -89,10 +89,10 @@ nothing about the content and two stores cannot tell that they hold the same
 data. Each run keeps its own copy of its outputs, a cache hit included, so no
 run depends on the key of another.
 
-Names of projects, flows, tasks and verifiers, ids, states, attempts, who
-acted, times, tokens and cost stay readable. They are what scheduling needs,
-and they let `vetflow runs`, `show`, `task`, `watch` and `verify` work on a
-machine without the key, saying that the content cannot be read there.
+Names of projects, flows, tasks and verifiers, labels, ids, states, attempts,
+who acted, times, tokens and cost stay readable. They are what scheduling
+needs, and they let `vetflow runs`, `show`, `task`, `watch` and `verify` work
+on a machine without the key, saying that the content cannot be read there.
 
 - **Rotation.** `vetflow key rotate` makes a new master key and seals every
   data key with it again without touching the data. A rotation that stops
@@ -161,16 +161,27 @@ def agent_step(task: Step) -> Result: ...
 
 ### 6. Data labels
 
-Outputs can be labelled (`pii`, `confidential`, custom). Labels propagate to
-every output derived from them, and policies decide where labelled data may
-go:
+A task can label its output, with `pii`, `confidential` or any other text.
+The labels follow the data to every task that reads it, and the policies of a
+flow say where data with a label may not go. A flow where a task would send it
+there does not start, and neither does one where a task reads such data
+without saying where it sends it.
 
-```python
-flow.policy(vf.deny(label="pii", to=vf.Allow(net=vf.ANY_EXTERNAL)))
+```rust
+Flow::new("crm")
+    .task(Task::new("customers", read_customers).labels(["pii"]))
+    .task(Task::new("summary", write_summary).after(["customers"]).sends_to(["openai"]))
+    .policy(Policy::deny("pii").to(["openai"]))
 ```
 
-A task that would send `pii` data to an external endpoint fails before it
-runs. Compliance is checked by the engine, not by discipline.
+A task that takes the data out removes the label, and needs a verifier or an
+approval for it. The labels of each task are part of the hash chain of the
+history and readable without the key. [Where data may go](labels.md) has the
+details.
+
+This checks what tasks declare, so it finds mistakes and not a task that lies.
+Stopping one that opens a connection it did not declare takes a runner that
+controls the network, which comes with the egress allowlists of milestone 4.
 
 ### 7. Telemetry
 

@@ -238,7 +238,8 @@ The model sees the output and nothing else, unless `sees` names tasks the task
 runs after. Their outputs are added to the question, so the judge can compare
 a summary with its source. A name the task does not run after is refused when
 the flow is built. Sending only what the question needs keeps each call cheap
-and keeps the rest of the data away from the provider.
+and keeps the rest of the data away from the provider. A [policy on labelled
+data](labels.md) can refuse a judge that would send it where it must not go.
 
 A judge is stored as `judge` unless `name=` says otherwise, and two judges on
 one task need different names. The question, the model and `sees` are part of

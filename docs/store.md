@@ -13,9 +13,9 @@ in Rust, uses the same file.
 
 | System | Default store |
 | --- | --- |
-| Linux | `$XDG_DATA_HOME/vetflow/store-v3.db`, or `~/.local/share/vetflow/store-v3.db` |
-| macOS | `~/Library/Application Support/vetflow/store-v3.db` |
-| Windows | `%LOCALAPPDATA%\vetflow\store-v3.db` |
+| Linux | `$XDG_DATA_HOME/vetflow/store-v4.db`, or `~/.local/share/vetflow/store-v4.db` |
+| macOS | `~/Library/Application Support/vetflow/store-v4.db` |
+| Windows | `%LOCALAPPDATA%\vetflow\store-v4.db` |
 
 Sharing one file is what lets `vetflow runs` list the runs of every project
 from any folder, and lets one supervisor look after all of them. Another file
@@ -99,7 +99,7 @@ A copy of the file taken while runs are writing may be inconsistent. The
 `sqlite3` tool makes a safe copy at any time.
 
 ```sh
-sqlite3 ~/.local/share/vetflow/store-v3.db ".backup 'vetflow-backup.db'"
+sqlite3 ~/.local/share/vetflow/store-v4.db ".backup 'vetflow-backup.db'"
 ```
 
 The content of every run is encrypted with the run's own key, so the file
@@ -107,7 +107,7 @@ alone does not show it. That covers the parameters, the outputs, the log
 lines, the feedback of verifiers, the reasons of the history (error messages,
 retries, the reasons people give) and the reason of a pending rejection. The
 ids of outputs are keyed hashes, which tell nothing about what they hold
-either. The names of projects, flows, tasks and verifiers, states, attempts,
+either. The names of projects, flows, tasks and verifiers, labels, states, attempts,
 who acted, times, tokens and costs stay readable, since they are what
 inspecting and scheduling runs needs. On
 Linux and macOS the default folder is

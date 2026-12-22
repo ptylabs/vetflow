@@ -580,6 +580,7 @@ fn the_history_check_catches_a_finished_task_that_runs_again() {
         reason: None,
         actor: "scheduler".into(),
         output: None,
+        labels: Vec::new(),
         at: 0,
     };
     let history = vec![

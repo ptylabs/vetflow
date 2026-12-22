@@ -65,7 +65,8 @@ the table it gives the reason for each failed, cancelled or skipped task, such
 as the error of its last attempt, and for each output a verifier rejected, with the
 attempt and the feedback. When some output came from the cache, a CACHE column
 says `hit` for the tasks that did not have to run, which is `cached` in
-`--json`. When the verifiers called a model, `show` also gives
+`--json`. When a task handles [labelled data](labels.md), a LABELS column says
+which labels. When the verifiers called a model, `show` also gives
 the tokens and the cost of those calls for each task and for the whole run,
 rejected attempts included. The calls the task itself makes are not counted,
 since vetflow does not see them. `task`
