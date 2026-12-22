@@ -366,6 +366,47 @@ database queries or language models. Blocking code inside an `async def`,
 such as `time.sleep` or a library without async support, stops every other
 async task while it runs, so that kind of work belongs in a plain task.
 
+## A flow inside another one
+
+A flow that is useful by itself, such as one that cleans some sales and writes
+a report, can be a task of a larger one. `Task::flow` takes the flow and the
+name of the task inside it whose output is the output of the whole.
+
+```rust
+let weekly = Flow::new("weekly")
+    .task(sales)
+    .task(
+        Task::flow("report", report, "write")
+            .after(["sales"])
+            .params(|inputs, _| Ok(json!({ "rows": inputs["sales"] }))),
+    )
+    .task(send.after(["report"]));
+```
+
+`params` makes the params of the inner flow from the outputs of the tasks
+before it and the params of the run. Without it the inner flow gets the params
+of the run. The same flow can be added more than once under different names,
+such as one report per shop, and it can have flows inside too.
+
+The inner tasks join the same run as `report/clean` and `report/write`. They
+start once `report` could, and `report` ends when all of them have. It fails if
+one of them fails, and it is skipped if the task that gives its output is.
+There is one history and one run to resume, and every command of the
+[CLI](cli.md) works on them. `vetflow cancel <run>/report` stops everything
+inside, `vetflow retry <run>/report` repeats what did not succeed in it, and
+`vetflow retry <run>/report/write` a single task.
+
+`max_parallel` and `max_instances` hold for both flows. A flow that never makes
+more than two requests at a time still keeps to two inside another one, and its
+tasks count for the limit of the outer flow too. The tasks that use the cache
+share it with the runs of the inner flow by itself, as long as they are in the
+same project.
+
+A flow used as a task takes dependencies and
+[conditions](conditions.md), but no `run_if`. Retries, timeouts, the cache,
+secrets and verifiers go on the tasks inside it. Its schedules are not used. It
+cannot be mapped over a list either.
+
 ## Running a flow
 
 `vf.run(flow, **params)` creates a run, executes it to the end and returns a
