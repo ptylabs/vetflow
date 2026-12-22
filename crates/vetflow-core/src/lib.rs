@@ -15,6 +15,7 @@ mod secret;
 mod state;
 mod store;
 mod verify;
+mod wake;
 
 pub use chain::Break;
 pub use daemon::Daemon;

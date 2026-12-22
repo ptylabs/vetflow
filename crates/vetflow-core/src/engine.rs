@@ -17,6 +17,7 @@ use crate::logs::{LogLine, Logger};
 use crate::secret::{redact_text, redact_value};
 use crate::store::{Control, ControlRequest, MAX_NESTING, Transition, millis, now_ms, too_deep};
 use crate::verify::NewVerdict;
+use crate::wake::{Doorbell, rung};
 use crate::{
     Error, Flow, HistoryEntry, OnReject, RunState, Secret, SecretRef, Store, TaskState, Verdict,
     VerifyCtx,
@@ -55,8 +56,9 @@ impl Engine {
         }
     }
 
-    /// How often control requests are checked while waiting.
-    /// Limit: requests are polled, so they apply up to one interval late.
+    /// How often the store is checked for control requests. On Unix a request
+    /// also wakes the engine at once, and this only matters when that wake-up
+    /// is lost.
     pub fn poll_interval(mut self, poll: Duration) -> Self {
         self.poll = poll;
         self
@@ -340,6 +342,8 @@ struct Exec<'f> {
     /// Made for this execution and dropped with it, so a key never outlives
     /// the process that runs the run.
     run_key: Arc<RunKey>,
+    /// Rung when someone writes a request for this run.
+    doorbell: Option<Doorbell>,
 }
 
 /// Frees the run at once on an error or a dropped future. If that fails the
@@ -364,6 +368,7 @@ impl<'f> Exec<'f> {
     ) -> Self {
         let n = flow.tasks.len();
         let (log_sender, log_receiver) = channel();
+        let doorbell = store.path().and_then(|path| Doorbell::open(path, &run_id));
         Self {
             store,
             flow,
@@ -388,6 +393,7 @@ impl<'f> Exec<'f> {
             log_sender,
             log_receiver,
             run_key: Arc::new(RunKey::generate()),
+            doorbell,
         }
     }
 
@@ -462,6 +468,7 @@ impl<'f> Exec<'f> {
             let joined = tokio::select! {
                 joined = self.running.join_next_with_id(), if !self.running.is_empty() => joined,
                 () = tokio::time::sleep(wait) => None,
+                () = rung(self.doorbell.as_ref()) => None,
             };
             self.keep_lease()?;
             if let Some(joined) = joined {
