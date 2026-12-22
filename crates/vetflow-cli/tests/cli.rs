@@ -145,6 +145,8 @@ async fn inspects_a_run_with_a_retry_and_a_skip() {
         "{table}"
     );
     assert!(table.contains("broken failed: always"), "{table}");
+    let skipped = "after skipped: needs `broken`, which is failed";
+    assert!(table.contains(skipped), "{table}");
     assert_eq!(show["tasks"][1]["reason"], "always");
 
     let (ok, _, stderr) = vetflow(&store.0, &["resume", prefix]);

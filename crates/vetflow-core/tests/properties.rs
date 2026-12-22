@@ -1,7 +1,8 @@
 //! Random flows run on the real engine, checked against what `spec/Run.tla`
 //! promises. Each task fails its first attempts, may have a verifier that
 //! rejects the next ones, may wait for a person who turns down the first
-//! outputs they see, and depends on random earlier tasks. Without
+//! outputs they see, and depends on random earlier tasks, on all of them or
+//! on any. Without
 //! interruptions the result of every task is known in advance. With the run
 //! dropped at random moments and resumed, the history must still keep the
 //! invariants of the model. `PROPTEST_CASES` runs more cases.
@@ -36,6 +37,8 @@ struct Plan {
     person_rejects: u32,
     /// Earlier tasks it runs after.
     deps: Vec<usize>,
+    /// Whether one of them is enough.
+    any: bool,
     /// How long the body takes, in milliseconds.
     sleep: u64,
 }
@@ -46,6 +49,20 @@ impl Plan {
     /// Whether something still decides on an output after the body.
     fn checked(&self) -> bool {
         self.verifier.is_some() || self.approval
+    }
+
+    fn needs_one(&self) -> bool {
+        self.any && !self.deps.is_empty()
+    }
+
+    /// Whether it may run, given which tasks succeeded.
+    fn ready(&self, succeeded: impl Fn(usize) -> bool) -> bool {
+        let mut deps = self.deps.iter().map(|&d| succeeded(d));
+        if self.needs_one() {
+            deps.any(|ok| ok)
+        } else {
+            deps.all(|ok| ok)
+        }
     }
 }
 
@@ -75,6 +92,7 @@ fn plans() -> impl Strategy<Value = Vec<Plan>> {
         any::<bool>(),
         times(),
         any::<u8>(),
+        any::<bool>(),
         0..4u64,
     );
     proptest::collection::vec(task, 1..7).prop_map(|tasks| {
@@ -84,7 +102,17 @@ fn plans() -> impl Strategy<Value = Vec<Plan>> {
             .map(
                 |(
                     i,
-                    (fails, retries, verifier, on_reject, approval, person_rejects, mask, sleep),
+                    (
+                        fails,
+                        retries,
+                        verifier,
+                        on_reject,
+                        approval,
+                        person_rejects,
+                        mask,
+                        any,
+                        sleep,
+                    ),
                 )| {
                     Plan {
                         fails,
@@ -94,6 +122,7 @@ fn plans() -> impl Strategy<Value = Vec<Plan>> {
                         approval,
                         person_rejects,
                         deps: (0..i).filter(|d| mask & (1 << d) != 0).collect(),
+                        any,
                         sleep,
                     }
                 },
@@ -113,10 +142,15 @@ fn flow(plans: &[Plan], max_parallel: usize) -> Flow {
             }
             Ok(json!(ctx.attempt))
         })
-        .after(plan.deps.iter().map(|&d| name(d)))
         .retries(plan.retries)
         .retry_delay(Duration::ZERO)
         .on_reject(plan.on_reject);
+        let deps = plan.deps.iter().map(|&d| name(d));
+        task = if plan.needs_one() {
+            task.after_any(deps)
+        } else {
+            task.after(deps)
+        };
         if let Some(rejects) = plan.verifier {
             let last_rejected = fails + rejects;
             task = task.verify("enough", move |ctx| async move {
@@ -147,7 +181,7 @@ struct Expected {
 fn expected(plans: &[Plan]) -> Vec<Expected> {
     let mut out: Vec<Expected> = Vec::new();
     for plan in plans {
-        if plan.deps.iter().any(|&d| !out[d].state.succeeded()) {
+        if !plan.ready(|d| out[d].state.succeeded()) {
             out.push(Expected {
                 state: TaskState::Skipped,
                 attempts: 0,
@@ -372,14 +406,18 @@ fn check_history(plans: &[Plan], history: &[HistoryEntry]) -> Vec<TaskState> {
         if state == TaskState::Running {
             assert_eq!(entry.attempt, last_attempt[i] + 1, "{entry:?}");
             last_attempt[i] = entry.attempt;
-            for &d in &plan.deps {
+            let succeeded = |d: usize| {
                 let wanted = if plans[d].checked() {
                     TaskState::Verified
                 } else {
                     TaskState::Done
                 };
-                assert_eq!(current[d], Some(wanted), "{task} started before t{d}");
-            }
+                current[d] == Some(wanted)
+            };
+            assert!(
+                plan.ready(succeeded),
+                "{task} started before its dependencies"
+            );
         } else {
             assert_eq!(entry.attempt, last_attempt[i], "{entry:?}");
         }
@@ -484,6 +522,7 @@ fn the_history_check_catches_a_finished_task_that_runs_again() {
         approval: false,
         person_rejects: 0,
         deps: vec![],
+        any: false,
         sleep: 0,
     }];
     let entry = |seq, state: &str, attempt| HistoryEntry {

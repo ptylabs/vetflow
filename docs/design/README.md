@@ -15,8 +15,8 @@ where it belongs.
   behind them, and the order in which the milestones are built.
 - [Security](../security.md) is the threat model and the layers of protection.
   Secrets and redaction work today, the rest is designed.
-- [Richer dependencies](dependencies.md) covers conditional dependencies and
-  tasks created while a run executes.
+- [Richer dependencies](dependencies.md) covers retries inside a task and
+  types checked before the run.
 - [Agents and budgets](agents.md) covers limits on cost and time, the journal
   of external calls and replay.
 - [Runners](runners.md) covers tasks written in other languages and sandboxed

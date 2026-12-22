@@ -15,6 +15,7 @@
 
 - [Tasks and flows](tasks.md)
 - [Failures and retries](failures.md)
+- [Tasks that run only sometimes](conditions.md)
 - [Checking outputs](verification.md)
 - [The cache](cache.md)
 - [Crashes and resume](durability.md)

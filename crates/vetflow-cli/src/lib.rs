@@ -563,7 +563,12 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     }
     let reasons: Vec<String> = tasks
         .iter()
-        .filter(|t| matches!(t.state.as_str(), "failed" | "cancelled"))
+        .filter(|t| match t.state.as_str() {
+            "failed" | "cancelled" => true,
+            // The instances of a skipped task all have the reason it has.
+            "skipped" => t.instance_of.is_none(),
+            _ => false,
+        })
         .filter_map(|t| Some(format!("{} {}: {}", t.task, t.state, t.reason.as_deref()?)))
         .collect();
     let rejections: Vec<String> = verdicts
