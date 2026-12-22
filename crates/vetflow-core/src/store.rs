@@ -251,6 +251,9 @@ pub struct HistoryEntry {
     pub reason: Option<String>,
     pub actor: String,
     pub output: Option<String>,
+    /// The labels of the data the task handles, or of its output once that
+    /// counts.
+    pub labels: Vec<String>,
     /// Unix milliseconds.
     pub at: i64,
 }
@@ -264,6 +267,7 @@ pub(crate) struct Transition<'a> {
     pub reason: Option<&'a str>,
     pub actor: &'a str,
     pub output: Option<&'a str>,
+    pub labels: &'a [String],
 }
 
 pub struct Store {
@@ -1008,7 +1012,7 @@ impl Store {
     /// run's key the reasons are `None`, as [`Store::content`] tells.
     pub fn history(&self, run_id: &str) -> Result<Vec<HistoryEntry>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT seq, task, attempt, state, reason, actor, output, at
+            "SELECT seq, task, attempt, state, reason, actor, output, labels, at
              FROM transitions WHERE run_id = ?1 ORDER BY seq",
         )?;
         let mut rows = stmt.query([run_id])?;
@@ -1017,6 +1021,7 @@ impl Store {
         while let Some(r) = rows.next()? {
             let sealed: Option<Vec<u8>> = r.get(4)?;
             let reason = opener.open(sealed.as_deref(), REASON_CONTEXT)?;
+            let labels: Option<String> = r.get(7)?;
             history.push(HistoryEntry {
                 seq: r.get(0)?,
                 task: r.get(1)?,
@@ -1025,7 +1030,8 @@ impl Store {
                 reason,
                 actor: r.get(5)?,
                 output: r.get(6)?,
-                at: r.get(7)?,
+                labels: labels.map_or(Ok(Vec::new()), |l| serde_json::from_str(&l))?,
+                at: r.get(8)?,
             });
         }
         Ok(history)
@@ -1109,15 +1115,16 @@ impl Store {
     /// Stores the verdicts of one attempt together with the transition they
     /// lead to, so a crash never keeps one without the other.
     pub(crate) fn record_verdicts(
-        &mut self,
+        &self,
         verdicts: &[NewVerdict],
         t: &Transition<'_>,
         owner: &str,
     ) -> Result<(), Error> {
         let key = self.run_key(t.run_id)?;
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
         ensure_owner(&tx, t.run_id, owner)?;
         append(&tx, &key, t, verdicts)?;
         tx.commit()?;
@@ -1226,7 +1233,7 @@ impl Store {
         }
 
         let mut stmt = tx.prepare(
-            "SELECT seq, task, attempt, state, reason, actor, output, at, hash
+            "SELECT seq, task, attempt, state, reason, actor, output, labels, at, hash
              FROM transitions WHERE run_id = ?1 ORDER BY seq",
         )?;
         let mut rows = stmt.query([run_id])?;
@@ -1237,7 +1244,8 @@ impl Store {
             let reason = stored_bytes(r, 4)?;
             let actor: String = r.get(5)?;
             let output: Option<String> = r.get(6)?;
-            let stored: String = r.get(8)?;
+            let labels: Option<String> = r.get(7)?;
+            let stored: String = r.get(9)?;
             let own: Vec<Value> = verdicts
                 .remove(&seq)
                 .unwrap_or_default()
@@ -1252,7 +1260,8 @@ impl Store {
                 reason: reason.as_deref(),
                 actor: &actor,
                 output: output.as_deref(),
-                at: r.get(7)?,
+                labels: labels.as_deref(),
+                at: r.get(8)?,
             };
             if chain::link(&prev, &link, &own) != stored {
                 return Ok(Some(Break::Transition(seq)));
@@ -1501,6 +1510,7 @@ impl Store {
                     reason: Some("reopened to retry a task"),
                     actor: &actor,
                     output: None,
+                    labels: &[],
                 },
                 &[],
             )?;
@@ -1644,6 +1654,7 @@ fn insert_run(
             reason: cause,
             actor: "scheduler",
             output: None,
+            labels: &[],
         },
         &[],
     )?;
@@ -1734,6 +1745,7 @@ fn append(
         })
         .collect();
     let contents: Vec<Value> = records.iter().map(chain::VerdictRecord::content).collect();
+    let labels = (!t.labels.is_empty()).then(|| Value::from(t.labels).to_string());
     let link = chain::Link {
         run_id: t.run_id,
         task: t.task,
@@ -1742,14 +1754,16 @@ fn append(
         reason: reason.as_deref(),
         actor: t.actor,
         output: t.output,
+        labels: labels.as_deref(),
         at,
     };
     let hash = chain::link(&prev, &link, &contents);
     conn.execute(
-        "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, output, at, hash)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, output, labels, at,
+                                  hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
-            t.run_id, t.task, t.attempt, t.state, reason, t.actor, t.output, at, hash
+            t.run_id, t.task, t.attempt, t.state, reason, t.actor, t.output, labels, at, hash
         ],
     )?;
     let seq = conn.last_insert_rowid();
@@ -2022,6 +2036,7 @@ mod tests {
             reason: None,
             actor: "scheduler",
             output: None,
+            labels: &[],
         };
         assert!(store.claim_run(&run, "a", TTL).unwrap());
         store.record(&waiting, "a").unwrap();
@@ -2049,6 +2064,7 @@ mod tests {
                 reason: None,
                 actor: "scheduler",
                 output: None,
+                labels: &[],
             };
             store.record(&t, "a").unwrap();
         }
@@ -2072,6 +2088,7 @@ mod tests {
                 reason: None,
                 actor: "scheduler",
                 output: None,
+                labels: None,
                 at: edited.at,
             },
             &[],
@@ -2101,6 +2118,7 @@ mod tests {
             reason: None,
             actor: "user:ops",
             output: None,
+            labels: &[],
         };
         assert!(store.claim_run(&run, "a", TTL).unwrap());
         store.record(&paused, "a").unwrap();
@@ -2283,6 +2301,7 @@ mod tests {
             reason: None,
             actor: "scheduler",
             output: None,
+            labels: &[],
         };
         assert!(store.finish_run(&last, "a").unwrap());
         store.prune(i64::MAX, false).unwrap();
@@ -2304,6 +2323,7 @@ mod tests {
             reason: None,
             actor: "scheduler",
             output: None,
+            labels: &[],
         };
         let rejected = NewVerdict {
             verifier: "v".into(),
@@ -2348,6 +2368,7 @@ mod tests {
             reason: None,
             actor: "scheduler",
             output: None,
+            labels: &[],
         };
         assert!(store.claim_run(&run, "a", TTL).unwrap());
         assert!(!store.finish_run(&last, "b").unwrap());

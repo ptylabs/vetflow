@@ -1257,6 +1257,7 @@ impl<'f> Exec<'f> {
             reason: None,
             actor: SCHEDULER,
             output,
+            labels: self.labels_of(i, state),
         };
         let mut transitions = vec![transition(
             self.nodes[i].name.as_str(),
@@ -1396,6 +1397,7 @@ impl<'f> Exec<'f> {
             reason: note,
             actor: SCHEDULER,
             output: Some(hash),
+            labels: self.labels_of(i, TaskState::Done),
         }];
         let mut opened: BTreeMap<usize, u32> = BTreeMap::new();
         for child in &children {
@@ -1411,6 +1413,7 @@ impl<'f> Exec<'f> {
                     reason: None,
                     actor: &actor,
                     output: None,
+                    labels: self.labels_of(child.group, TaskState::Running),
                 });
             }
             transitions.push(Transition {
@@ -1421,6 +1424,7 @@ impl<'f> Exec<'f> {
                 reason: None,
                 actor: &actor,
                 output: Some(&child.hash),
+                labels: self.labels_of(child.group, TaskState::Pending),
             });
         }
         self.store
@@ -1472,6 +1476,7 @@ impl<'f> Exec<'f> {
                     reason: Some(&reason),
                     actor: &actor,
                     output: None,
+                    labels: self.labels_of(child, TaskState::Skipped),
                 })
                 .collect();
             self.store
@@ -2547,6 +2552,7 @@ impl<'f> Exec<'f> {
             reason: None,
             actor: SCHEDULER,
             output: None,
+            labels: &[],
         };
         if !self.store.finish_run(&last, &self.lease.owner)? {
             return Err(Error::LeaseLost(self.run_id.clone()));
@@ -2577,6 +2583,7 @@ impl<'f> Exec<'f> {
                 reason,
                 actor,
                 output: None,
+                labels: &[],
             },
             &self.lease.owner,
         )
@@ -2584,7 +2591,7 @@ impl<'f> Exec<'f> {
 
     #[allow(clippy::too_many_arguments)]
     fn record_verdicts(
-        &mut self,
+        &self,
         verdicts: &[NewVerdict],
         i: usize,
         attempt: u32,
@@ -2601,9 +2608,17 @@ impl<'f> Exec<'f> {
             reason,
             actor,
             output,
+            labels: self.labels_of(i, state),
         };
         self.store
             .record_verdicts(verdicts, &transition, &self.lease.owner)
+    }
+
+    /// The labels of what task `i` has left behind in `state`.
+    fn labels_of(&self, i: usize, state: TaskState) -> &[String] {
+        let node = &self.nodes[i];
+        let declared = node.instance_of.as_ref().map_or(i, |(group, _)| *group);
+        self.plan.labels[declared].at(node.task, state)
     }
 
     fn record_task(
@@ -2624,6 +2639,7 @@ impl<'f> Exec<'f> {
                 reason,
                 actor,
                 output,
+                labels: self.labels_of(i, state),
             },
             &self.lease.owner,
         )
@@ -2730,6 +2746,7 @@ mod tests {
             reason: None,
             actor: actor.into(),
             output: None,
+            labels: Vec::new(),
             at: 0,
         }
     }
