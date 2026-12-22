@@ -14,7 +14,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Flows, dependencies, parallel tasks | Yes | Yes |
 | One instance of a task per element of a list | `Task::map` | `map` on the task |
 | Tasks added while the run goes on | `ctx.spawn` and `Task::spawned` | `ctx.spawn` and `spawned_by` |
-| Tasks that run only [under a condition](conditions.md) | `when`, `after_any`, `after_changed`, `after_verified` | Not yet |
+| Tasks that run only [under a condition](conditions.md) | `when`, `after_any`, `after_changed`, `after_verified` | `vf.when`, `vf.any_of`, `vf.changed`, `vf.verified` |
 | Cache, retries with their delay, timeouts | Yes | Yes |
 | Resume after a crash | Yes | Yes |
 | Daemon with cron schedules | Yes | Yes, `vf.serve` |

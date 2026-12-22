@@ -8,8 +8,9 @@ Durable, verifiable task orchestration for Rust and Python, with no server.
 > of a machine running. Any program can be a task through the `process`
 > runner, and flows made only of commands are TOML manifests that
 > `vetflow serve` runs. Version 0.3 adds verifiers, approval by people, a
-> history that shows if it was changed and encryption at rest. Budgets,
-> conditions and tasks created at runtime are designed but not built.
+> history that shows if it was changed and encryption at rest. Tasks created at
+> runtime and tasks that run under a condition are on `main` and come with the
+> next version. Budgets are designed but not built.
 
 ## See it work
 

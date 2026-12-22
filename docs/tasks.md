@@ -440,7 +440,7 @@ closure can take a clone of `ctx.cancel` and stop early when
 | `retries`, `retry_delay`, `timeout` | Retry on error, waiting `retry_delay` seconds before the first retry (0.2 unless set) and twice as long after each further failure, and fail after a time limit. |
 | `version` | Replaces the hash of the code in the cache key. |
 | `secrets` | Keys and passwords the task receives, see [Secrets](secrets.md). |
-| `depends_on` | Tasks that must finish first without passing their output. |
+| `depends_on` | Tasks that must finish first without passing their output, and conditions for tasks that [run only sometimes](conditions.md). |
 | `run_if` | When the task runs, given how its dependencies ended, see [Tasks that run after a failure](failures.md#tasks-that-run-after-a-failure). |
 | `verify`, `on_reject` | Verifiers that check each output before it counts, and what a rejection does, see [Checking outputs](verification.md). |
 
