@@ -397,11 +397,19 @@ async fn instances_of_a_mapped_task_can_spawn_too() {
 async fn a_loop_that_spawns_without_end_stops_at_the_limit() {
     let store = TempStore::new();
     let calls = Calls::default();
-    let endless = Task::new("plan", |ctx| async move {
-        loop {
-            ctx.spawn("step", "more")?;
-        }
-    });
+    let accepted = Arc::new(Mutex::new(0));
+    let endless = {
+        let accepted = Arc::clone(&accepted);
+        Task::new("plan", move |ctx| {
+            let accepted = Arc::clone(&accepted);
+            async move {
+                loop {
+                    ctx.spawn("step", "more")?;
+                    *accepted.lock().unwrap() += 1;
+                }
+            }
+        })
+    };
     let flow = Flow::new("f")
         .max_instances(50)
         .task(endless.retries(3))
@@ -410,6 +418,7 @@ async fn a_loop_that_spawns_without_end_stops_at_the_limit() {
     assert_eq!(report.state, RunState::Failed);
     let why = reason(&store, &report.run_id, "plan");
     assert!(why.contains("more than 50 instances"), "{why}");
+    assert_eq!(*accepted.lock().unwrap(), 50);
     assert!(calls.lock().unwrap().is_empty());
 }
 
