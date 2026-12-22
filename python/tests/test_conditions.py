@@ -117,11 +117,21 @@ def test_a_condition_without_an_answer_fails_the_task(
     assert why in failure_reason(store, done.run_id, "load")
 
 
-def test_a_wrong_hint_in_a_condition_names_the_input(store: Path, shop: Shop) -> None:
+def test_a_wrong_hint_in_a_condition_is_refused(store: Path, shop: Shop) -> None:
     def wrong(orders: int) -> bool:
         return orders > 1
 
     flow = vf.Flow("shop", [orders_from(shop), loader(shop, vf.when(wrong))])
+    with pytest.raises(ValueError, match="is a list where it needs an integer"):
+        vf.run(flow, store=store)
+
+
+def test_a_condition_names_the_input_it_cannot_read(store: Path, shop: Shop) -> None:
+    @vf.task
+    def orders():  # type: ignore[no-untyped-def]
+        return "none"
+
+    flow = vf.Flow("shop", [orders, loader(shop, vf.when(big_sale))])
     done = vf.run(flow, store=store)
     assert "input `orders`" in failure_reason(store, done.run_id, "load")
 

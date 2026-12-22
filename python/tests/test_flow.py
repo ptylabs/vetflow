@@ -347,7 +347,7 @@ def test_any_failed_is_skipped_when_everything_succeeds(store: Path) -> None:
     def alert(failures: vf.Failures) -> None: ...
 
     @vf.task(run_if="all_done")
-    def cleanup(load: int, failures: vf.Failures) -> int:
+    def cleanup(load: int | None, failures: vf.Failures) -> int | None:
         assert failures == {}
         return load
 

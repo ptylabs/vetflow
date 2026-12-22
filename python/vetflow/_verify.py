@@ -61,6 +61,7 @@ class Verifier:
         key: str,
         *,
         schema: bool = False,
+        own_type: bool = False,
         sees: Iterable[str] = (),
         approval: str | None = None,
     ) -> None:
@@ -72,6 +73,8 @@ class Verifier:
         self.key = key
         # Whether it checks the output against a type, as ``vf.schema`` does.
         self.schema = schema
+        # Whether that type is not the one in the task's return hint.
+        self.own_type = own_type
         # The tasks whose outputs it reads, which the task has to run after.
         self.sees = list(sees)
         # Who has to approve the output, for ``vf.approve``, which the engine
@@ -144,7 +147,7 @@ def schema(hint: Any = None) -> Verifier:
         return None
 
     key = "" if hint is None else repr(hint)
-    return Verifier("schema", verdict, key, schema=True)
+    return Verifier("schema", verdict, key, schema=True, own_type=hint is not None)
 
 
 def approve(by: str) -> Verifier:

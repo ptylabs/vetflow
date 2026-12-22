@@ -45,6 +45,8 @@ struct TaskSpec {
     after_changed: Vec<String>,
     after_verified: Vec<String>,
     conditions: Vec<String>,
+    returns: Option<String>,
+    reads: Vec<(String, String)>,
     holds: Py<PyAny>,
     retries: u32,
     retry_delay: Option<f64>,
@@ -342,6 +344,12 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
     for group in spec.after_any {
         task = task.after_any(group);
     }
+    if let Some(returns) = spec.returns {
+        task = task.returns(schema(&returns)?);
+    }
+    for (input, reads) in spec.reads {
+        task = task.reads(input, schema(&reads)?);
+    }
     let holds = Arc::new(spec.holds);
     for (index, name) in spec.conditions.into_iter().enumerate() {
         let holds = Arc::clone(&holds);
@@ -405,6 +413,11 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
         task = task.spawned(Spawned::by(spawned.by, spawned.item).tolerate(spawned.tolerate));
     }
     Ok(task.on_reject(on_reject))
+}
+
+fn schema(text: &str) -> PyResult<Value> {
+    serde_json::from_str(text)
+        .map_err(|err| PyValueError::new_err(format!("a schema is not JSON: {err}")))
 }
 
 fn secret_ref(spec: SecretSpec) -> PyResult<SecretRef> {

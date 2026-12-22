@@ -45,6 +45,8 @@ class _TaskSpec(Protocol):
     after_changed: list[str]
     after_verified: list[str]
     conditions: list[str]
+    returns: str | None
+    reads: list[tuple[str, str]]
     retries: int
     retry_delay: float | None
     timeout: float | None
