@@ -401,6 +401,37 @@ async fn show_tells_which_outputs_came_from_the_cache() {
 }
 
 #[tokio::test]
+async fn show_and_task_tell_the_labels_even_without_the_key() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-labels-{}.db", std::process::id())),
+    );
+    let give = |name: &str| Task::new(name, |_| async { Ok(json!("Ana")) });
+    let plain = Flow::new("crm").task(give("public"));
+    let labelled = plain
+        .clone()
+        .task(give("customers").labels(["pii", "eu"]))
+        .task(give("report").after(["customers"]));
+    let engine = Engine::new(&store.0);
+    let plain = engine.run(&plain, json!({})).await.unwrap().run_id;
+    let run = engine.run(&labelled, json!({})).await.unwrap().run_id;
+
+    let (_, table, _) = vetflow(&store.0, &["show", &plain]);
+    assert!(!table.contains("LABELS"), "{table}");
+    let (_, task, _) = vetflow(&store.0, &["task", &format!("{plain}/public")]);
+    assert!(!task.contains("labelled"), "{task}");
+
+    Store::open(&store.0).unwrap().shred(&run).unwrap();
+    let (_, table, _) = vetflow(&store.0, &["show", &run]);
+    assert!(table.contains("LABELS"), "{table}");
+    assert_eq!(table.matches("eu, pii").count(), 2, "{table}");
+    let (_, task, _) = vetflow(&store.0, &["task", &format!("{run}/report")]);
+    assert!(task.contains("labelled eu, pii"), "{task}");
+    let show = json_of(&store.0, &["show", &run]);
+    assert_eq!(show["tasks"][0]["labels"], json!([]));
+    assert_eq!(show["tasks"][1]["labels"], json!(["eu", "pii"]));
+}
+
+#[tokio::test]
 async fn show_tells_what_was_rejected_and_what_the_verifiers_cost() {
     let store = TempStore(
         std::env::temp_dir().join(format!("vetflow-cli-usage-{}.db", std::process::id())),
