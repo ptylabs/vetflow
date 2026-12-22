@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::Serialize;
 use vetflow_core::{HistoryEntry, RunState, TaskState, VerdictEntry};
 
+use crate::output;
+
 /// One task of a run, summarised from its transitions.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TaskRow {
@@ -49,6 +51,17 @@ pub struct RunRow {
     pub started_at: Option<i64>,
     pub finished_at: Option<i64>,
     pub duration_ms: Option<i64>,
+    /// How many instances failed in a run that succeeded.
+    pub tolerated_failures: u32,
+}
+
+/// A run state for people, such as `succeeded (2 failed)`.
+pub fn run_state(state: Option<String>, tolerated_failures: u32) -> String {
+    let state = output::or_dash(state);
+    match tolerated_failures {
+        0 => state,
+        n => format!("{state} ({n} failed)"),
+    }
 }
 
 /// Task rows in order of first appearance, which is topological order since
@@ -184,6 +197,7 @@ pub fn run(history: &[HistoryEntry], now: i64) -> RunRow {
         started_at: None,
         finished_at: None,
         duration_ms: None,
+        tolerated_failures: 0,
     };
     for entry in history.iter().filter(|e| e.task.is_none()) {
         row.previous = row.state.replace(entry.state.clone());
@@ -197,6 +211,14 @@ pub fn run(history: &[HistoryEntry], now: i64) -> RunRow {
     row.duration_ms = row
         .started_at
         .map(|start| row.finished_at.unwrap_or(now) - start);
+    if row.state.as_deref() == Some(RunState::Succeeded.as_str()) {
+        let last: HashMap<&str, &str> = history
+            .iter()
+            .filter_map(|e| Some((e.task.as_deref()?, e.state.as_str())))
+            .collect();
+        let failed = last.values().filter(|state| **state == "failed");
+        row.tolerated_failures = failed.count() as u32;
+    }
     row
 }
 

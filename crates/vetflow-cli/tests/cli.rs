@@ -1190,6 +1190,20 @@ async fn show_lists_instances_under_their_task_and_folds_many() {
     assert!(table.contains("check[1] failed: one is refused"), "{table}");
     assert!(!table.contains("--all"), "{table}");
 
+    assert!(table.contains("  failed  started"), "{table}");
+
+    let tolerant = mapped_run(&store.0, 3, 1).await;
+    let (_, table, _) = vetflow(&store.0, &["show", &tolerant]);
+    assert!(table.contains("  succeeded (1 failed)  started"), "{table}");
+    let shown = json_of(&store.0, &["show", &tolerant]);
+    assert_eq!(shown["run"]["state"], "succeeded");
+    assert_eq!(shown["run"]["tolerated_failures"], 1);
+    let (_, table, _) = vetflow(&store.0, &["runs"]);
+    assert!(table.contains("  succeeded (1 failed)  "), "{table}");
+    let runs = json_of(&store.0, &["runs"]);
+    assert_eq!(runs[0]["tolerated_failures"], 1);
+    assert_eq!(runs[1]["tolerated_failures"], 0, "that run failed");
+
     let many = mapped_run(&store.0, 30, 0).await;
     let (_, folded, _) = vetflow(&store.0, &["show", &many]);
     assert!(folded.contains("check[1]"), "{folded}");

@@ -68,7 +68,7 @@ fn live(store: &Store, run_id: &str, info: &RunInfo) -> Result<RunState> {
             style(short(run_id)).dim(),
             info.project,
             style(&info.flow).bold(),
-            output::or_dash(run.state),
+            view::run_state(run.state, run.tolerated_failures),
             output::or_dash(run.duration_ms.map(output::duration)),
         ));
         let tasks = view::fold(view::tasks(&history, now));
