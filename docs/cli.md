@@ -70,8 +70,8 @@ included. `--json` gives both as `attempt_ms` and `duration_ms`. When the task
 has verifiers or waits for a person, `task` also lists every verdict, with the
 attempt, who gave it, whether it passed and the feedback of a rejection.
 
-A task that runs once per element of a list is followed by its instances,
-named like `fetch[3]`, and any command that takes a task takes one of them.
+A task that runs once per element of a list, or that other tasks spawn, is
+followed by its instances, named like `fetch[3]`, and any command that takes a task takes one of them.
 Under the table, `show` says how many there are and how many succeeded. When
 there are more than twenty it lists only those that are running, failed or
 wait for something, and `--all` lists every one. `--json` always has them all.
@@ -82,6 +82,11 @@ vetflow task "01M9WETP/fetch[3]"
 ```
 
 The quotes keep the shell from reading the brackets as a pattern.
+
+For an instance that another task spawned, `task` also shows what it was
+spawned with, and `--json` has it as `input`. While a plan waits for approval,
+that is how to see what each of its steps would do. The instances that a
+rejected plan leaves behind are listed as `skipped` and do not count.
 
 ```text
 01M9WETP3WQCHG77GEWZ7BTWYS/peak  done  attempt 1  took 1ms  total 1ms
@@ -169,7 +174,7 @@ that finished.
   · report   pending
 ```
 
-The line of a task that runs once per element says how many instances
+The line of a task with instances says how many instances
 succeeded, as in `14 of 30`, and instances come and go under it by the same
 rule as in `show`.
 

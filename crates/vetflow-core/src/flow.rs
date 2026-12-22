@@ -8,12 +8,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::channel::RunKey;
 use crate::verify::Verifier;
-use crate::{Error, Logger, OnReject, Secret, SecretRef, Verdict, VerifyCtx};
+use crate::{Error, Logger, OnReject, Secret, SecretRef, Spawner, Verdict, VerifyCtx};
 
 /// Error returned by a task body. Any `std::error::Error` converts into it.
 #[derive(Debug, Clone)]
@@ -68,6 +69,7 @@ pub struct TaskCtx {
     pub cancel: CancellationToken,
     pub(crate) secrets: BTreeMap<String, Arc<Secret>>,
     pub(crate) logger: Logger,
+    pub(crate) spawner: Spawner,
     /// The run's key pair, for the channel of `process` tasks.
     pub(crate) run_key: Arc<RunKey>,
 }
@@ -109,6 +111,20 @@ impl TaskCtx {
     /// A copy of the logger, for code that runs apart from the body.
     pub fn logger(&self) -> Logger {
         self.logger.clone()
+    }
+
+    /// Adds an instance of `task` to the run, which reads `input` as the
+    /// input its [`Spawned`] names. It starts once this task succeeds, after
+    /// its verifiers and its approval if it has any, and it never runs if
+    /// this attempt fails or its output is rejected.
+    /// Limit: a `process` task cannot spawn.
+    pub fn spawn(&self, task: &str, input: impl Serialize) -> Result<(), TaskError> {
+        self.spawner.spawn(task, input)
+    }
+
+    /// A copy of the spawner, for code that runs apart from the body.
+    pub fn spawner(&self) -> Spawner {
+        self.spawner.clone()
     }
 
     /// The secret the task declared under `name`.
@@ -208,7 +224,41 @@ impl Map {
     }
 }
 
-/// Whether `name` is how an instance of the mapped task `task` is called.
+/// Makes the instances of a task come from the tasks that call
+/// [`TaskCtx::spawn`] with its name.
+#[derive(Clone)]
+pub struct Spawned {
+    /// The tasks that may spawn it, besides itself.
+    pub(crate) by: Vec<String>,
+    /// The input name each instance reads what it was spawned with under.
+    pub(crate) item: String,
+    pub(crate) tolerate: u32,
+}
+
+impl Spawned {
+    /// Instances spawned by any of `tasks` or by other instances of the task
+    /// itself, which read what they were given as the input `item`.
+    pub fn by<I, S>(tasks: I, item: impl Into<String>) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self {
+            by: tasks.into_iter().map(Into::into).collect(),
+            item: item.into(),
+            tolerate: 0,
+        }
+    }
+
+    /// How many instances may fail or be cancelled without failing the task.
+    /// Their outputs are left out of its list.
+    pub fn tolerate(mut self, failures: u32) -> Self {
+        self.tolerate = failures;
+        self
+    }
+}
+
+/// Whether `name` is how an instance of `task` is called.
 pub(crate) fn is_instance(name: &str, task: &str) -> bool {
     name.strip_prefix(task)
         .is_some_and(|rest| rest.starts_with('[') && rest.ends_with(']'))
@@ -231,6 +281,7 @@ pub struct Task {
     /// Who has to approve its outputs, if anyone.
     pub(crate) approval: Option<String>,
     pub(crate) map: Option<Map>,
+    pub(crate) spawned: Option<Spawned>,
     pub(crate) body: TaskFn,
 }
 
@@ -254,6 +305,7 @@ impl Task {
             on_reject: OnReject::default(),
             approval: None,
             map: None,
+            spawned: None,
             body: Arc::new(move |ctx| Box::pin(body(ctx))),
         }
     }
@@ -353,6 +405,48 @@ impl Task {
         self
     }
 
+    /// Runs the task once per call to [`TaskCtx::spawn`] that names it. Each
+    /// call makes an instance with its own state, attempts, verifiers and
+    /// cache entry, and the output of the task is the list of their outputs.
+    pub fn spawned(mut self, spawned: Spawned) -> Self {
+        self.spawned = Some(spawned);
+        self
+    }
+
+    /// Every task this one runs after, once each.
+    fn dependencies(&self) -> Vec<&str> {
+        let creators = self.spawned.iter().flat_map(|spawned| &spawned.by);
+        let mut names: Vec<&str> = Vec::new();
+        for name in self.after.iter().chain(creators) {
+            if !names.contains(&name.as_str()) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    /// The input name its instances read their element under, when it is a
+    /// task that has instances.
+    pub(crate) fn item(&self) -> Option<&str> {
+        let mapped = self.map.as_ref().map(|map| map.item.as_str());
+        mapped.or(self.spawned.as_ref().map(|spawned| spawned.item.as_str()))
+    }
+
+    /// How many of its instances may end without succeeding.
+    pub(crate) fn tolerated(&self) -> usize {
+        let mapped = self.map.as_ref().map(|map| map.tolerate);
+        let spawned = self.spawned.as_ref().map(|spawned| spawned.tolerate);
+        mapped.or(spawned).unwrap_or(0) as usize
+    }
+
+    /// Whether its running instances or attempts may spawn `other`.
+    pub(crate) fn may_spawn(&self, other: &Task) -> bool {
+        other
+            .spawned
+            .as_ref()
+            .is_some_and(|spawned| other.name == self.name || spawned.by.contains(&self.name))
+    }
+
     /// Part of the cache key.
     /// Limit: Rust task code is not hashed, so bump the version when the body changes.
     pub fn version(mut self, version: impl Into<String>) -> Self {
@@ -403,8 +497,9 @@ impl Flow {
         self
     }
 
-    /// Maximum number of instances the mapped tasks of one run can have
-    /// together, 10,000 by default. A list that would pass it fails its task.
+    /// Maximum number of instances the mapped and spawned tasks of one run can
+    /// have together, 10,000 by default. A list that would pass it fails its
+    /// task, and so does a task that spawns too many.
     pub fn max_instances(mut self, n: usize) -> Self {
         self.max_instances = n;
         self
@@ -443,9 +538,9 @@ impl Flow {
             }
         }
         for task in &self.tasks {
-            for dep in &task.after {
+            for dep in task.dependencies() {
                 // An unknown dependency has no node. Running the flow reports it.
-                if let Some(from) = ids.get(dep.as_str()) {
+                if let Some(from) = ids.get(dep) {
                     graph.push_str(&format!("    {from} --> {}\n", ids[task.name.as_str()]));
                 }
             }
@@ -484,31 +579,50 @@ impl Flow {
             }
         }
         for task in &self.tasks {
-            let Some(map) = &task.map else { continue };
+            let Some(item) = task.item() else { continue };
             let name = &task.name;
-            if task.after.contains(&map.item) && map.item != map.over {
+            let kind = if task.map.is_some() {
+                "mapped"
+            } else {
+                "spawned"
+            };
+            let the_list = task.map.as_ref().is_some_and(|map| map.over == item);
+            if task.after.iter().any(|dep| dep == item) && !the_list {
                 return invalid(format!(
-                    "task `{name}` reads its element as `{}`, which is also a task it depends on",
-                    map.item
+                    "task `{name}` reads its element as `{item}`, which is also a task it depends on"
                 ));
             }
-            // Its instances exist because the list does, so there is nothing
-            // to run when the task before it fails.
+            // Its instances exist because the task before it succeeded, so
+            // there is nothing to run when that one fails.
             if task.run_if != RunIf::AllSucceeded {
-                return invalid(format!("mapped task `{name}` cannot have a run_if rule"));
+                return invalid(format!("{kind} task `{name}` cannot have a run_if rule"));
             }
             if let Some(taken) = self.tasks.iter().find(|t| is_instance(&t.name, name)) {
                 return invalid(format!(
-                    "task `{}` is named like an instance of mapped task `{name}`",
+                    "task `{}` is named like an instance of {kind} task `{name}`",
                     taken.name
+                ));
+            }
+            let Some(spawned) = &task.spawned else {
+                continue;
+            };
+            if task.map.is_some() {
+                return invalid(format!("task `{name}` cannot be both mapped and spawned"));
+            }
+            if spawned.by.is_empty() {
+                return invalid(format!("no task spawns `{name}`"));
+            }
+            if spawned.by.contains(name) {
+                return invalid(format!(
+                    "task `{name}` can always spawn more of itself, so it is not named among those that spawn it"
                 ));
             }
         }
         let mut deps = vec![Vec::new(); self.tasks.len()];
         let mut dependents = vec![Vec::new(); self.tasks.len()];
         for (i, task) in self.tasks.iter().enumerate() {
-            for dep in &task.after {
-                let Some(&d) = index.get(dep.as_str()) else {
+            for dep in task.dependencies() {
+                let Some(&d) = index.get(dep) else {
                     return invalid(format!("task `{}` depends on unknown `{dep}`", task.name));
                 };
                 if !deps[i].contains(&d) {
@@ -561,19 +675,22 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    /// Adds instances of the mapped task `group` to the graph, between the
-    /// dependencies it was declared with and the task itself. Returns their
-    /// positions.
-    pub fn add_instances(&mut self, group: usize, names: &[String]) -> Vec<usize> {
+    /// Adds instances of the task `group` to the graph, between the tasks in
+    /// `before` and the task itself. Returns their positions.
+    pub fn add_instances(
+        &mut self,
+        group: usize,
+        before: &[usize],
+        names: &[String],
+    ) -> Vec<usize> {
         let first = self.deps.len();
         let instances: Vec<usize> = (first..first + names.len()).collect();
-        let before = self.deps[group].clone();
         for (&i, name) in instances.iter().zip(names) {
-            self.deps.push(before.clone());
+            self.deps.push(before.to_vec());
             self.dependents.push(vec![group]);
             self.index.insert(name.clone(), i);
         }
-        for dep in before {
+        for &dep in before {
             self.dependents[dep].extend(&instances);
         }
         self.deps[group].extend(&instances);

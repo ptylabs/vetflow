@@ -20,6 +20,12 @@
    rejections allow and fails it after. When only waiting tasks are left the
    process gives the run up, and a later claim picks it up again.
 
+   `Parent` spawns one of `Children` each time an attempt succeeds, as
+   `ctx.spawn` does, and the child is recorded together with that success. It
+   starts once the parent is verified or done. When a person rejects the
+   parent, the child is withdrawn before anything else starts, and the next
+   attempt spawns another one.
+
    With `Fenced` true, a write happens only while the writer still holds the
    run, as the store checks in the same transaction. Run.cfg checks that. With
    it false, writes do not look at the lease, as before that check existed,
@@ -28,7 +34,9 @@ EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
     Procs,       \* processes that may drive the run
-    Tasks,       \* tasks of the run, with no dependencies between them
+    Tasks,       \* tasks of the run, with no dependencies but on `Parent`
+    Parent,      \* the task that spawns others, or 0
+    Children,    \* the tasks it can spawn, lowest first
     MaxRetries,  \* retries after an error, as in `Task::retries`
     MaxCrashes,  \* bounds on crashes and stalls, to keep the model finite
     MaxStalls,
@@ -53,7 +61,8 @@ VARIABLES
 
 vars == <<owner, expired, finished, log, pc, view, crashes, stalls, requests, asked>>
 
-Final == {"done", "failed", "verified"}
+Final == {"done", "failed", "verified", "skipped"}
+Succeeded == {"done", "verified"}
 
 \* One row of the transitions table. `holder` is who held the lease when the
 \* row was written, kept only to state the invariants.
@@ -67,10 +76,10 @@ Init ==
     /\ owner = None
     /\ expired = FALSE
     /\ finished = FALSE
-    \* The run is created with every task pending.
-    /\ log = [i \in 1..Cardinality(Tasks) |->
-                Row(CHOOSE t \in Tasks :
-                        Cardinality({u \in Tasks : u < t}) = i - 1,
+    \* The run is created with every task pending, except those not spawned.
+    /\ log = [i \in 1..Cardinality(Tasks \ Children) |->
+                Row(CHOOSE t \in Tasks \ Children :
+                        Cardinality({u \in Tasks \ Children : u < t}) = i - 1,
                     0, "pending", "created", None)]
     /\ pc = [p \in Procs |-> "idle"]
     /\ view = [p \in Procs |-> [t \in Tasks |-> Unknown]]
@@ -80,7 +89,11 @@ Init ==
     /\ asked = 0
 
 Rows(t) == {i \in 1..Len(log) : log[i].task = t}
-Last(t) == log[CHOOSE i \in Rows(t) : \A j \in Rows(t) : j <= i]
+Absent(t) == Rows(t) = {}
+Last(t) == IF Absent(t)
+           THEN [task |-> t, attempt |-> 0, state |-> "absent", cause |-> "none",
+                 writer |-> None, holder |-> None]
+           ELSE log[CHOOSE i \in Rows(t) : \A j \in Rows(t) : j <= i]
 Errors(t) == Cardinality({i \in Rows(t) : log[i].cause = "error"})
 Rejections(t) == Cardinality({i \in Rows(t) : log[i].cause = "rejected"})
 
@@ -91,6 +104,17 @@ CanWrite(p) == ~Fenced \/ owner = p
 LoseRun(p) ==
     /\ pc' = [pc EXCEPT ![p] = "idle"]
     /\ view' = [view EXCEPT ![p] = [t \in Tasks |-> Unknown]]
+
+\* The child the next success of the parent spawns.
+NextChild == CHOOSE c \in Children :
+                /\ Absent(c)
+                /\ \A other \in Children : Absent(other) => c <= other
+
+\* Children p remembers from an attempt of the parent that did not succeed.
+\* They are withdrawn at the start of the next step, before any launch.
+Stale(p) == {c \in Children :
+                /\ view[p][c].state = "pending"
+                /\ view[p][Parent].state \notin Succeeded \cup {"waiting"}}
 
 \* `Engine::resume`: take a free or expired lease and read every task's last
 \* transition. A task that was running when its process died gets a pending
@@ -130,6 +154,8 @@ Renew(p) ==
 Start(p, t) ==
     /\ pc[p] = "driving"
     /\ view[p][t].state = "pending"
+    /\ Stale(p) = {}
+    /\ t \in Children => view[p][Parent].state \in Succeeded
     /\ IF CanWrite(p)
        THEN LET a == view[p][t].attempt + 1
             IN /\ log' = Append(log, Row(t, a, "running", "started", p))
@@ -142,7 +168,8 @@ Start(p, t) ==
 
 \* `finish`: the attempt ends, well or with an error. An error leaves the task
 \* pending while it has retries left, and fails it after that. A good output
-\* of a task in `Approved` waits for a person.
+\* of a task in `Approved` waits for a person. What the parent spawned goes in
+\* with its success, in one transaction.
 Finish(p, t, ok) ==
     /\ pc[p] = "driving"
     /\ view[p][t].state = "running"
@@ -151,11 +178,29 @@ Finish(p, t, ok) ==
                 e == view[p][t].errors
                 next == IF ok THEN (IF t \in Approved THEN "waiting" ELSE "done")
                         ELSE IF e < MaxRetries THEN "pending" ELSE "failed"
-            IN /\ log' = Append(log, Row(t, a, next,
-                                         IF ok THEN "ok" ELSE "error", p))
-               /\ view' = [view EXCEPT ![p][t].state = next,
-                                       ![p][t].errors = IF ok THEN e ELSE e + 1]
+                ended == Row(t, a, next, IF ok THEN "ok" ELSE "error", p)
+                after == [view EXCEPT ![p][t].state = next,
+                                      ![p][t].errors = IF ok THEN e ELSE e + 1]
+            IN /\ IF ok /\ t = Parent
+                  THEN /\ log' = log \o <<ended, Row(NextChild, 0, "pending", "spawned", p)>>
+                       /\ view' = [after EXCEPT ![p][NextChild].state = "pending"]
+                  ELSE /\ log' = Append(log, ended)
+                       /\ view' = after
                /\ UNCHANGED pc
+       ELSE /\ LoseRun(p)
+            /\ UNCHANGED log
+    /\ UNCHANGED <<owner, expired, finished, crashes, stalls, requests, asked>>
+
+\* `withdraw_spawned`: a child of a parent that did not succeed after all is
+\* set aside. It is a write of its own, so a crash may come before it, and
+\* whoever resumes the run does it then.
+Withdraw(p, c) ==
+    /\ pc[p] = "driving"
+    /\ c \in Stale(p)
+    /\ IF CanWrite(p)
+       THEN /\ log' = Append(log, Row(c, 0, "skipped", "withdrawn", p))
+            /\ view' = [view EXCEPT ![p][c].state = "skipped"]
+            /\ UNCHANGED pc
        ELSE /\ LoseRun(p)
             /\ UNCHANGED log
     /\ UNCHANGED <<owner, expired, finished, crashes, stalls, requests, asked>>
@@ -197,12 +242,14 @@ Decide(p) ==
             /\ UNCHANGED <<log, requests>>
     /\ UNCHANGED <<owner, expired, finished, crashes, stalls, asked>>
 
-\* `wait_for_people`: only waiting tasks are left, so the holder gives the
-\* run up until someone decides. Releasing only works while it holds it.
+\* `wait_for_people`: only waiting tasks are left, and what they spawned, so
+\* the holder gives the run up until someone decides. Releasing only works while it holds it.
 Release(p) ==
     /\ pc[p] = "driving"
     /\ requests = <<>>
-    /\ \A t \in Tasks : view[p][t].state \in Final \cup {"waiting"}
+    /\ \A t \in Tasks :
+        \/ view[p][t].state \in Final \cup {"waiting", "absent"}
+        \/ t \in Children /\ view[p][Parent].state = "waiting"
     /\ \E t \in Tasks : view[p][t].state = "waiting"
     /\ IF owner = p
        THEN /\ owner' = None
@@ -215,7 +262,7 @@ Release(p) ==
 \* which only works while the row still names it.
 Close(p) ==
     /\ pc[p] = "driving"
-    /\ \A t \in Tasks : view[p][t].state \in Final
+    /\ \A t \in Tasks : view[p][t].state \in Final \cup {"absent"}
     /\ IF owner = p
        THEN /\ finished' = TRUE
             /\ owner' = None
@@ -245,6 +292,7 @@ Next ==
     \/ \E p \in Procs :
         \/ Claim(p) \/ Renew(p) \/ Close(p) \/ Crash(p) \/ Decide(p) \/ Release(p)
         \/ \E t \in Tasks : Start(p, t) \/ \E ok \in BOOLEAN : Finish(p, t, ok)
+        \/ \E c \in Children : Withdraw(p, c)
     \/ \E t \in Approved, d \in {"approve", "reject"} : Ask(t, d)
     \/ Stall
 
@@ -287,7 +335,19 @@ RetriesKept ==
 
 \* A closed run has every task finished in the store.
 ClosedMeansFinished ==
-    finished => \A t \in Tasks : Last(t).state \in Final
+    finished => \A t \in Tasks : Last(t).state \in Final \cup {"absent"}
+
+\* Whenever the parent has an output, exactly one child belongs to it, so
+\* neither a crash nor a rejection loses what it spawned or doubles it.
+OneChildPerSuccess ==
+    (Children /= {} /\ Last(Parent).state \in Succeeded \cup {"waiting"}) =>
+        Cardinality({c \in Children : Last(c).state \notin {"absent", "skipped"}}) = 1
+
+\* A child starts only once its parent succeeded for good.
+ChildrenWaitForParent ==
+    \A j \in 1..Len(log) :
+        (log[j].task \in Children /\ log[j].state = "running") =>
+            \E i \in 1..(j - 1) : log[i].task = Parent /\ log[i].state \in Succeeded
 
 TypeOK ==
     /\ owner \in Procs \cup {None}

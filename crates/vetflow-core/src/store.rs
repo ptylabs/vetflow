@@ -1307,6 +1307,20 @@ impl Store {
         Ok((hash, data.len()))
     }
 
+    /// Stores many values at once, in one transaction, and gives their ids.
+    pub(crate) fn put_blobs<'v>(
+        &self,
+        run_id: &str,
+        values: impl Iterator<Item = &'v Value>,
+    ) -> Result<Vec<String>, Error> {
+        let tx = self.conn.unchecked_transaction()?;
+        let hashes = values
+            .map(|value| Ok(self.put_blob(run_id, value)?.0))
+            .collect::<Result<_, Error>>()?;
+        tx.commit()?;
+        Ok(hashes)
+    }
+
     /// An output of `run_id`, opened with the run's key.
     pub fn get_blob(&self, run_id: &str, hash: &str) -> Result<Value, Error> {
         let sealed: Vec<u8> = self.conn.query_row(

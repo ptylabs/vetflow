@@ -27,10 +27,13 @@ pub struct TaskRow {
     pub cached: bool,
     /// Why the last transition happened, such as the error that failed it.
     pub reason: Option<String>,
-    /// For an instance of a mapped task, the name of that task.
+    /// For an instance of a mapped or spawned task, the name of that task.
     pub instance_of: Option<String>,
-    /// For a mapped task whose list is known, its instances.
+    /// For a mapped task whose list is known, or a spawned one, its instances.
     pub instances: Option<Instances>,
+    /// Whether the attempt that spawned it did not succeed, so that it never
+    /// runs.
+    pub withdrawn: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
@@ -50,7 +53,7 @@ pub struct RunRow {
 
 /// Task rows in order of first appearance, which is topological order since
 /// the engine records every task as pending when a run starts. The instances
-/// of a mapped task, which appear later, come right after it.
+/// of a mapped or spawned task, which appear later, come right after it.
 pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
     let mut rows: Vec<TaskRow> = Vec::new();
     let mut index: HashMap<&str, usize> = HashMap::new();
@@ -74,6 +77,7 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
                 reason: None,
                 instance_of: None,
                 instances: None,
+                withdrawn: false,
             });
             attempts.push((None, None));
             rows.len() - 1
@@ -86,10 +90,13 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
         row.reason = entry.reason.clone();
         row.attempt = row.attempt.max(entry.attempt);
         let state = entry.state.parse::<TaskState>().ok();
-        // Only a mapped task has an output while it runs, the list it maps.
-        if state == Some(TaskState::Running) && entry.output.is_some() {
+        // Only a mapped task has an output while it runs, the list it maps,
+        // and only a spawned one is set running by another task.
+        let by_task = entry.actor.starts_with("task:");
+        if state == Some(TaskState::Running) && (entry.output.is_some() || by_task) {
             row.instances = Some(Instances::default());
         }
+        row.withdrawn = by_task && state == Some(TaskState::Skipped);
         if state == Some(TaskState::Running) {
             row.started_at.get_or_insert(entry.at);
             attempts[i] = (Some(entry.at), None);
@@ -124,7 +131,10 @@ fn group_instances(mut rows: Vec<TaskRow>, index: &HashMap<&str, usize>) -> Vec<
             .state
             .parse::<TaskState>()
             .is_ok_and(TaskState::succeeded);
-        if let Some(instances) = &mut rows[mapped].instances {
+        let counts = !rows[i].withdrawn;
+        if let Some(instances) = &mut rows[mapped].instances
+            && counts
+        {
             instances.total += 1;
             instances.succeeded += usize::from(succeeded);
         }
@@ -292,6 +302,33 @@ mod tests {
             .map(|r| r.task)
             .collect();
         assert_eq!(names, ["load", "load[3]", "load[4]", "report", "report[x]"]);
+    }
+
+    #[test]
+    fn counts_the_instances_that_a_task_spawned_and_not_the_withdrawn_ones() {
+        let by_plan = |task: &str, attempt, state: &str| HistoryEntry {
+            actor: "task:plan".into(),
+            ..entry(9, Some(task), attempt, state, 0)
+        };
+        let history = [
+            entry(1, Some("plan"), 0, "pending", 0),
+            entry(2, Some("step"), 0, "pending", 0),
+            entry(3, Some("report"), 0, "pending", 0),
+            by_plan("step", 1, "running"),
+            by_plan("step[0]", 0, "pending"),
+            by_plan("step[0]", 0, "skipped"),
+            by_plan("step[1]", 0, "pending"),
+            entry(8, Some("step[1]"), 1, "done", 0),
+        ];
+        let rows = tasks(&history, 0);
+        let names: Vec<_> = rows.iter().map(|r| r.task.as_str()).collect();
+        assert_eq!(names, ["plan", "step", "step[0]", "step[1]", "report"]);
+        let one = Instances {
+            total: 1,
+            succeeded: 1,
+        };
+        assert_eq!(rows[1].instances, Some(one));
+        assert!(rows[2].withdrawn && !rows[3].withdrawn);
     }
 
     #[test]
