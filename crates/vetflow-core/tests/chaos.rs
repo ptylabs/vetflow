@@ -3,7 +3,7 @@
 //! process that runs the flow. Set `VETFLOW_CHAOS_SEED` to replay a failure.
 #![cfg(unix)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -35,8 +35,9 @@ fn note(journal: &Path, event: &str, run_id: &str, task: &str, attempt: u32) {
     file.write_all(line.as_bytes()).unwrap();
 }
 
-/// A task that notes its start and end, works for `ms`, and fails its first
-/// attempt when `fails_once` is set.
+/// A task that notes its start and end, works for `ms` in four steps, and fails
+/// its first attempt when `fails_once` is set. It notes `call-1` when it makes
+/// the call of the first step, and `kept-1` once it has the answer.
 fn task(journal: &Path, name: &str, ms: u64, fails_once: bool, body: fn(&[i64]) -> Value) -> Task {
     let journal = journal.to_owned();
     let task = name.to_owned();
@@ -45,7 +46,17 @@ fn task(journal: &Path, name: &str, ms: u64, fails_once: bool, body: fn(&[i64]) 
         let task = task.clone();
         async move {
             note(&journal, "start", &ctx.run_id, &task, ctx.attempt);
-            tokio::time::sleep(Duration::from_millis(ms)).await;
+            for part in 1..=4 {
+                let note = |event| note(&journal, event, &ctx.run_id, &task, ctx.attempt);
+                let (call, kept) = (format!("call-{part}"), format!("kept-{part}"));
+                ctx.step("work", part, |_| async {
+                    note(&call);
+                    tokio::time::sleep(Duration::from_millis(ms / 4)).await;
+                    Ok(())
+                })
+                .await?;
+                note(&kept);
+            }
             if fails_once && ctx.attempt == 1 {
                 return Err(TaskError::msg("first attempt fails"));
             }
@@ -209,7 +220,8 @@ fn wait(child: &mut Child) -> std::process::ExitStatus {
 }
 
 /// Every task of the run is done exactly once, none started again after it
-/// was done, the final output is right and the hash chain holds.
+/// was done, no step called again after its answer was kept, the final output
+/// is right and the hash chain holds.
 fn check_run(store: &Store, run_id: &str, journal: &str) {
     assert_eq!(store.run_state(run_id).unwrap(), Some(RunState::Succeeded));
     assert_eq!(store.verify(run_id).unwrap(), None, "the hash chain broke");
@@ -224,6 +236,7 @@ fn check_run(store: &Store, run_id: &str, journal: &str) {
     }
     assert_eq!(done_at.len(), 5);
 
+    let mut kept: HashSet<(&str, &str)> = HashSet::new();
     for line in journal.lines() {
         let fields: Vec<&str> = line.split(' ').collect();
         let (event, run, task, at) = (fields[0], fields[1], fields[2], fields[4]);
@@ -231,6 +244,17 @@ fn check_run(store: &Store, run_id: &str, journal: &str) {
             assert!(
                 at.parse::<i64>().unwrap() <= done_at[task],
                 "{task} started again after it was done in {run_id}\n{journal}"
+            );
+        }
+        if run != run_id {
+            continue;
+        }
+        if let Some(part) = event.strip_prefix("kept-") {
+            kept.insert((task, part));
+        } else if let Some(part) = event.strip_prefix("call-") {
+            assert!(
+                !kept.contains(&(task, part)),
+                "{task} called step {part} again in {run_id}\n{journal}"
             );
         }
     }

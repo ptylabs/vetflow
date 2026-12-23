@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
-use vetflow_core::{HistoryEntry, RunState, TaskState, VerdictEntry};
+use vetflow_core::{HistoryEntry, RunState, TaskState, Usage, VerdictEntry};
 
 use crate::output;
 
@@ -243,7 +243,7 @@ pub fn run(history: &[HistoryEntry], now: i64) -> RunRow {
     row
 }
 
-/// What the model calls of a task's verifiers used, over all its attempts.
+/// What the calls to models of a task and its verifiers used, over all its attempts.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct TaskUsage {
     /// Input and output together.
@@ -252,18 +252,30 @@ pub struct TaskUsage {
     pub cost: Option<f64>,
 }
 
-/// The usage of each task whose verifiers recorded any.
-pub fn usage(verdicts: &[VerdictEntry]) -> BTreeMap<&str, TaskUsage> {
-    let mut by_task: BTreeMap<&str, TaskUsage> = BTreeMap::new();
-    for verdict in verdicts {
-        let Some(used) = verdict.usage else { continue };
-        let total = by_task.entry(&verdict.task).or_default();
-        total.tokens += u64::from(used.input_tokens) + u64::from(used.output_tokens);
+/// What each task used, adding its verifiers and its steps. `steps` comes from
+/// [`vetflow_core::Store::step_usage`]. A task that recorded nothing is left out.
+pub fn usage(
+    verdicts: &[VerdictEntry],
+    steps: &BTreeMap<String, Usage>,
+) -> BTreeMap<String, TaskUsage> {
+    let of_verdicts = verdicts
+        .iter()
+        .filter_map(|v| Some((v.task.as_str(), v.usage?)));
+    let of_steps = steps.iter().map(|(task, used)| (task.as_str(), *used));
+    let mut by_task: BTreeMap<String, TaskUsage> = BTreeMap::new();
+    for (task, used) in of_verdicts.chain(of_steps) {
+        let total = by_task.entry(task.to_owned()).or_default();
+        total.tokens += tokens(&used);
         if let Some(cost) = used.cost {
             total.cost = Some(total.cost.unwrap_or(0.0) + cost);
         }
     }
     by_task
+}
+
+/// The tokens of a call, in and out.
+pub fn tokens(used: &Usage) -> u64 {
+    u64::from(used.input_tokens) + u64::from(used.output_tokens)
 }
 
 /// Whether the attempt is over. A waiting one is, its output is only waiting

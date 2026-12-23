@@ -66,14 +66,16 @@ as the error of its last attempt, and for each output a verifier rejected, with 
 attempt and the feedback. When some output came from the cache, a CACHE column
 says `hit` for the tasks that did not have to run, which is `cached` in
 `--json`. When a task handles [labelled data](labels.md), a LABELS column says
-which labels. When the verifiers called a model, `show` also gives
-the tokens and the cost of those calls for each task and for the whole run,
-rejected attempts included. The calls the task itself makes are not counted,
-since vetflow does not see them. `task`
-shows the full history of one task and its stored output, with the time of its
-last attempt and the total since the first one, retries and their waits
-included. `--json` gives both as `attempt_ms` and `duration_ms`. When the task
-has verifiers or waits for a person, `task` also lists every verdict, with the
+which labels. When the verifiers or the [steps](steps.md) of a task recorded
+what they used, `show` also gives the tokens and the cost for each task and for
+the whole run, rejected attempts included. A call that a task makes outside a
+step is not counted, since vetflow does not see it. `task` shows the full
+history of one task and its stored output, with the time of its last attempt
+and the total since the first one, retries and their waits included. `--json`
+gives both as `attempt_ms` and `duration_ms`. When the task made calls in
+steps, `task` lists them with the attempt, the time each one took and what it
+used, and `--json` has their requests and answers too. When the task has
+verifiers or waits for a person, `task` also lists every verdict, with the
 attempt, who gave it, whether it passed and the feedback of a rejection.
 
 A task that runs once per element of a list, or that other tasks spawn, is
@@ -342,7 +344,7 @@ to the profile that `$PROFILE` names.
 vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # list runs, newest first
 vetflow show <run>                          # tasks of a run with states and times
 vetflow watch [<run>]                       # follow a run live until it ends
-vetflow task <run>/<task>                   # one task: history, verdicts, output
+vetflow task <run>/<task>                   # one task: history, steps, verdicts, output
 vetflow logs <run>/<task> [--attempt N] [--follow]  # what the task wrote to its log
 
 vetflow pause <run> [--hard]

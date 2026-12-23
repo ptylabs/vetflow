@@ -1,6 +1,6 @@
 //! The SQLite store. Its format is in `schema.rs`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -10,6 +10,7 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::chain::{self, Break};
+use crate::journal::{Call, NewStep, StepEntry};
 use crate::keys::{self, Key, KeyLocation};
 use crate::logs::{LogEntry, LogLine};
 use crate::verify::{NewVerdict, Usage, Verdict, VerdictEntry};
@@ -31,6 +32,9 @@ fn output_context(hash: &str) -> Vec<u8> {
 const REASON_CONTEXT: &[u8] = b"vetflow reason";
 const FEEDBACK_CONTEXT: &[u8] = b"vetflow feedback";
 const LOG_CONTEXT: &[u8] = b"vetflow log";
+const REQUEST_CONTEXT: &[u8] = b"vetflow step request";
+const ANSWER_CONTEXT: &[u8] = b"vetflow step answer";
+const STEP_ERROR_CONTEXT: &[u8] = b"vetflow step error";
 const CONTROL_CONTEXT: &[u8] = b"vetflow control reason";
 
 fn seal_text(key: &Key, text: Option<&str>, context: &[u8]) -> Result<Option<Vec<u8>>, Error> {
@@ -838,8 +842,8 @@ impl Store {
     }
 
     /// Deletes finished runs created before `before`, in Unix milliseconds, with
-    /// their history, logs, requests, keys, outputs and the cache entries that
-    /// point at their outputs. With `dry_run` it only counts.
+    /// their history, steps, logs, requests, keys, outputs and the cache entries
+    /// that point at their outputs. With `dry_run` it only counts.
     pub fn prune(&mut self, before: i64, dry_run: bool) -> Result<Pruned, Error> {
         let tx = self.conn.transaction()?;
         // Emptied first in case an earlier call left rows behind.
@@ -861,6 +865,7 @@ impl Store {
         tx.execute_batch(
             "DELETE FROM cache WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM verdicts WHERE run_id IN (SELECT id FROM pruned_runs);
+             DELETE FROM steps WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM transitions WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM controls WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM logs WHERE run_id IN (SELECT id FROM pruned_runs);
@@ -1084,6 +1089,141 @@ impl Store {
         Ok(entries)
     }
 
+    /// Stores a step of `task` while `owner` still holds the run. The next
+    /// transition of the run covers it in the hash chain.
+    pub(crate) fn add_step(
+        &self,
+        run_id: &str,
+        task: &str,
+        step: &NewStep,
+        owner: &str,
+    ) -> Result<(), Error> {
+        let key = self.run_key(run_id)?;
+        let request = key.seal(step.call.request.as_bytes(), REQUEST_CONTEXT)?;
+        let (answer, error) = match &step.result {
+            Ok(answer) => {
+                let answer = Zeroizing::new(answer.to_string());
+                (seal_text(&key, Some(&answer), ANSWER_CONTEXT)?, None)
+            }
+            Err(error) => (None, seal_text(&key, Some(error), STEP_ERROR_CONTEXT)?),
+        };
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        ensure_owner(&tx, run_id, owner)?;
+        tx.execute(
+            "INSERT INTO steps (run_id, task, attempt, name, nth, request, answer, error,
+                                started_at, took_ms, input_tokens, output_tokens, cost)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                run_id,
+                task,
+                step.attempt,
+                step.call.step,
+                step.call.nth,
+                request,
+                answer,
+                error,
+                step.started_at,
+                step.took_ms,
+                step.usage.map(|u| u.input_tokens),
+                step.usage.map(|u| u.output_tokens),
+                step.usage.and_then(|u| u.cost),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The answers that the next attempt of `task` can take instead of
+    /// calling again, which are those since its last rejected output.
+    pub(crate) fn recorded_answers(
+        &self,
+        run_id: &str,
+        task: &str,
+    ) -> Result<HashMap<Call, Value>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name, nth, request, answer FROM steps
+             WHERE run_id = ?1 AND task = ?2 AND answer IS NOT NULL
+               AND attempt > (SELECT COALESCE(MAX(attempt), 0) FROM verdicts
+                              WHERE run_id = ?1 AND task = ?2 AND passed = 0)",
+        )?;
+        let mut rows = stmt.query([run_id, task])?;
+        let mut opener = TextOpener::new(self, run_id);
+        let mut answers = HashMap::new();
+        while let Some(r) = rows.next()? {
+            let request: Vec<u8> = r.get(2)?;
+            let answer: Vec<u8> = r.get(3)?;
+            let call = Call {
+                step: r.get(0)?,
+                nth: r.get(1)?,
+                request: opener
+                    .open(Some(&request), REQUEST_CONTEXT)?
+                    .unwrap_or_default(),
+            };
+            let answer = opener
+                .open(Some(&answer), ANSWER_CONTEXT)?
+                .unwrap_or_default();
+            answers.insert(call, serde_json::from_str(&answer)?);
+        }
+        Ok(answers)
+    }
+
+    /// Every step of a task, in the order they finished. Without the run's key
+    /// the request, the answer and the error are `None`, as
+    /// [`Store::content`] tells.
+    pub fn steps(&self, run_id: &str, task: &str) -> Result<Vec<StepEntry>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, attempt, name, request, answer, error, started_at, took_ms,
+                    input_tokens, output_tokens, cost
+             FROM steps WHERE run_id = ?1 AND task = ?2 ORDER BY seq",
+        )?;
+        let mut rows = stmt.query([run_id, task])?;
+        let mut opener = TextOpener::or_metadata_only(self, run_id);
+        let mut steps = Vec::new();
+        while let Some(r) = rows.next()? {
+            let request: Vec<u8> = r.get(3)?;
+            let answer: Option<Vec<u8>> = r.get(4)?;
+            let error: Option<Vec<u8>> = r.get(5)?;
+            let request = opener.open(Some(&request), REQUEST_CONTEXT)?;
+            let failed = answer.is_none();
+            let answer = opener.open(answer.as_deref(), ANSWER_CONTEXT)?;
+            steps.push(StepEntry {
+                seq: r.get(0)?,
+                attempt: r.get(1)?,
+                step: r.get(2)?,
+                request: request
+                    .map(|text| serde_json::from_str(&text))
+                    .transpose()?
+                    .filter(|request: &Value| !request.is_null()),
+                answer: answer.map(|text| serde_json::from_str(&text)).transpose()?,
+                failed,
+                error: opener.open(error.as_deref(), STEP_ERROR_CONTEXT)?,
+                started_at: r.get(6)?,
+                took_ms: r.get(7)?,
+                usage: usage_at(r, 8)?,
+            });
+        }
+        Ok(steps)
+    }
+
+    /// What the steps of each task of a run used, over all its attempts. Tasks
+    /// whose steps recorded nothing are left out.
+    pub fn step_usage(&self, run_id: &str) -> Result<BTreeMap<String, Usage>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT task, SUM(input_tokens), SUM(output_tokens), SUM(cost) FROM steps
+             WHERE run_id = ?1 AND input_tokens IS NOT NULL GROUP BY task",
+        )?;
+        let rows = stmt.query_map([run_id], |r| Ok((r.get(0)?, usage_at(r, 1)?)))?;
+        let mut by_task = BTreeMap::new();
+        for row in rows {
+            let (task, usage) = row?;
+            by_task.extend(usage.map(|usage| (task, usage)));
+        }
+        Ok(by_task)
+    }
+
     /// Adds a transition while `owner` still holds the run, and fails with
     /// [`Error::LeaseLost`] otherwise. Checking in the same write transaction
     /// keeps a process that stalled past its lease from writing over the one
@@ -1155,22 +1295,15 @@ impl Store {
                 feedback,
                 took_ms: r.get(6)?,
                 at: r.get(7)?,
-                usage: match (r.get(8)?, r.get(9)?) {
-                    (Some(input_tokens), Some(output_tokens)) => Some(Usage {
-                        input_tokens,
-                        output_tokens,
-                        cost: r.get(10)?,
-                    }),
-                    _ => None,
-                },
+                usage: usage_at(r, 8)?,
             });
         }
         Ok(verdicts)
     }
 
     /// Walks the hash chain of a run again and returns where it breaks, or
-    /// `None` when its record, transitions, verdicts and outputs are as they
-    /// were written. What this proves is in `docs/security.md`.
+    /// `None` when its record, transitions, verdicts, steps and outputs are as
+    /// they were written. What this proves is in `docs/security.md`.
     pub fn verify(&self, run_id: &str) -> Result<Option<Break>, Error> {
         // One read transaction, so a run still being written is checked as
         // of a single moment.
@@ -1233,6 +1366,8 @@ impl Store {
             }
         }
 
+        let (mut steps, uncovered) = steps_by_transition(&tx, run_id)?;
+
         let mut stmt = tx.prepare(
             "SELECT seq, task, attempt, state, reason, actor, output, labels, at, hash
              FROM transitions WHERE run_id = ?1 ORDER BY seq",
@@ -1264,7 +1399,13 @@ impl Store {
                 labels: labels.as_deref(),
                 at: r.get(8)?,
             };
-            if chain::link(&prev, &link, &own) != stored {
+            let covered: Vec<Value> = steps
+                .remove(&seq)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(_, content)| content)
+                .collect();
+            if chain::link(&prev, &link, &own, &covered) != stored {
                 return Ok(Some(Break::Transition(seq)));
             }
             if let (Some(output), Some(key)) = (&output, &key)
@@ -1277,6 +1418,15 @@ impl Store {
         let stray = verdicts.values().flatten().map(|(seq, _)| *seq).min();
         if let Some(seq) = stray {
             return Ok(Some(Break::Verdict(seq)));
+        }
+        // A run that goes on covers its last steps with its next transition.
+        let finished = run_state(&tx, run_id)?.is_some_and(RunState::is_terminal);
+        let mut stray: Vec<i64> = steps.values().flatten().map(|(seq, _)| *seq).collect();
+        if finished {
+            stray.extend(uncovered);
+        }
+        if let Some(seq) = stray.into_iter().min() {
+            return Ok(Some(Break::Step(seq)));
         }
         if prev != head {
             return Ok(Some(Break::Head));
@@ -1702,10 +1852,85 @@ fn stored_bytes(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Ve
     })
 }
 
-/// Adds a transition and the verdicts that lead to it at the end of the
-/// run's hash chain, and moves the run's head to it. Meant for a transaction
-/// that already took the write lock, so the chain never forks. The reason
-/// and the feedback are sealed with `key`, the run's key.
+/// The usage in three columns of a row from `first` on.
+fn usage_at(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Option<Usage>> {
+    Ok(match (row.get(first)?, row.get(first + 1)?) {
+        (Some(input_tokens), Some(output_tokens)) => Some(Usage {
+            input_tokens,
+            output_tokens,
+            cost: row.get(first + 2)?,
+        }),
+        _ => None,
+    })
+}
+
+const STEP_COLUMNS: &str = "task, attempt, name, nth, request, answer, error, started_at, took_ms,
+                            input_tokens, output_tokens, cost";
+
+/// What the hash chain covers of a step, from a row with [`STEP_COLUMNS`].
+fn step_content(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    let task: String = row.get(0)?;
+    let name: String = row.get(2)?;
+    let request = stored_bytes(row, 4)?.unwrap_or_default();
+    let answer = stored_bytes(row, 5)?;
+    let error = stored_bytes(row, 6)?;
+    let record = chain::StepRecord {
+        task: &task,
+        attempt: row.get(1)?,
+        name: &name,
+        nth: row.get(3)?,
+        request: &request,
+        answer: answer.as_deref(),
+        error: error.as_deref(),
+        started_at: row.get(7)?,
+        took_ms: row.get(8)?,
+        input_tokens: row.get(9)?,
+        output_tokens: row.get(10)?,
+        cost: row.get(11)?,
+    };
+    Ok(record.content())
+}
+
+/// The content of the steps that no transition covers yet, oldest first.
+fn uncovered_steps(conn: &Connection, run_id: &str) -> Result<Vec<Value>, Error> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {STEP_COLUMNS} FROM steps WHERE run_id = ?1 AND transition IS NULL ORDER BY seq"
+    ))?;
+    let steps = stmt.query_map([run_id], step_content)?;
+    Ok(steps.collect::<Result<_, _>>()?)
+}
+
+/// The steps of a run as `(seq, content)` by the transition that covers them,
+/// and the `seq` of those that none covers yet.
+#[allow(clippy::type_complexity)]
+fn steps_by_transition(
+    conn: &Connection,
+    run_id: &str,
+) -> Result<(BTreeMap<i64, Vec<(i64, Value)>>, Vec<i64>), Error> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {STEP_COLUMNS}, seq, transition FROM steps WHERE run_id = ?1 ORDER BY seq"
+    ))?;
+    let mut rows = stmt.query([run_id])?;
+    let mut covered: BTreeMap<i64, Vec<(i64, Value)>> = BTreeMap::new();
+    let mut uncovered = Vec::new();
+    while let Some(r) = rows.next()? {
+        let seq = r.get(12)?;
+        match r.get(13)? {
+            Some(transition) => covered
+                .entry(transition)
+                .or_default()
+                .push((seq, step_content(r)?)),
+            None => uncovered.push(seq),
+        }
+    }
+    Ok((covered, uncovered))
+}
+
+/// Adds a transition, the verdicts that lead to it and the steps stored since
+/// the one before it at the end of the run's hash chain, and moves the run's
+/// head to it. Meant for a transaction that already took the write lock, so
+/// the chain never forks. The reason and the feedback are sealed with `key`,
+/// the run's key.
 fn append(
     conn: &Connection,
     key: &Key,
@@ -1758,7 +1983,8 @@ fn append(
         labels: labels.as_deref(),
         at,
     };
-    let hash = chain::link(&prev, &link, &contents);
+    let covered = uncovered_steps(conn, t.run_id)?;
+    let hash = chain::link(&prev, &link, &contents, &covered);
     conn.execute(
         "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, output, labels, at,
                                   hash)
@@ -1768,6 +1994,12 @@ fn append(
         ],
     )?;
     let seq = conn.last_insert_rowid();
+    if !covered.is_empty() {
+        conn.execute(
+            "UPDATE steps SET transition = ?2 WHERE run_id = ?1 AND transition IS NULL",
+            params![t.run_id, seq],
+        )?;
+    }
     let mut stmt = conn.prepare(
         "INSERT INTO verdicts (run_id, transition, task, attempt, verifier, passed, feedback,
                                took_ms, at, input_tokens, output_tokens, cost)
@@ -2092,6 +2324,7 @@ mod tests {
                 labels: None,
                 at: edited.at,
             },
+            &[],
             &[],
         );
         store

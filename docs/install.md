@@ -62,7 +62,7 @@ nothing has to be installed on the system.
 
 ## Where the state goes
 
-The first run creates the store, a file called `store-v4.db` in the user's
+The first run creates the store, a file called `store-v5.db` in the user's
 data folder, `~/.local/share/vetflow` on Linux. Every vetflow program of the
 user writes there unless told otherwise, which is why `vetflow runs` sees the
 runs of every project without being told where to look.
@@ -71,8 +71,8 @@ projects share this one.
 
 ## Versions
 
-vetflow is at 0.3. Until 1.0, a new minor version can change the API and the
-store format. A new store format means a new file, such as `store-v4.db`, and
+vetflow is at 0.4. Until 1.0, a new minor version can change the API and the
+store format. A new store format means a new file, such as `store-v5.db`, and
 the old one stays untouched, so an upgrade never damages existing runs, but it
 does not carry them over either. The release notes on GitHub say when this
 happens.
