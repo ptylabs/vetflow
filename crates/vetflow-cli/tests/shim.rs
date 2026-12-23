@@ -102,7 +102,7 @@ async fn a_failing_program_or_one_that_prints_no_json_fails_its_task() {
     let flow = Flow::new("bad")
         .task(Task::process("exits", shimmed(&["/bin/sh", "-c", "exit 3"])).retries(1))
         .task(Task::process("prose", shimmed(&["/bin/echo", "hello"])))
-        .task(Task::process("quiet", shimmed(&["/bin/true"])));
+        .task(Task::process("quiet", shimmed(&["/bin/sh", "-c", ":"])));
     let report = Engine::new(&store.0)
         .poll_interval(Duration::from_millis(10))
         .run(&flow, json!({}))

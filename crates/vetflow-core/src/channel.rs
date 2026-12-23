@@ -10,6 +10,9 @@
 //! longer than one frame is split, and the first plaintext byte of each frame
 //! says whether more follows.
 
+// The engine side is only used by the `process` runner, which needs Unix.
+#![cfg_attr(not(unix), allow(dead_code))]
+
 use std::collections::BTreeMap;
 use std::fmt;
 

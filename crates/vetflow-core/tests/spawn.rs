@@ -683,5 +683,7 @@ async fn two_thousand_instances_run_in_seconds() {
     let started = Instant::now();
     let report = engine(&store).run(&flow, json!({})).await.unwrap();
     assert_eq!(report.outputs["step"].as_array().unwrap().len(), 2_000);
-    assert!(started.elapsed() < Duration::from_secs(60));
+    // Every change of state is written to disk, which is slower on Windows.
+    let limit = if cfg!(windows) { 240 } else { 60 };
+    assert!(started.elapsed() < Duration::from_secs(limit));
 }

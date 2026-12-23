@@ -10,7 +10,9 @@
 //!
 //! Limit: Unix only. On Windows a request waits for the next poll.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +22,8 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 /// Where the engine running `run_id` of the store at `store` listens.
-pub(crate) fn address(store: &Path, run_id: &str) -> Option<PathBuf> {
+#[cfg(unix)]
+fn address(store: &Path, run_id: &str) -> Option<PathBuf> {
     // The same store reached by another relative path must give the same name.
     let store = std::fs::canonicalize(store).ok()?;
     let mut hasher = blake3::Hasher::new();
@@ -53,11 +56,6 @@ fn private(meta: &std::fs::Metadata) -> bool {
     meta.is_dir()
         && meta.uid() == rustix::process::getuid().as_raw()
         && meta.permissions().mode() & 0o077 == 0
-}
-
-#[cfg(not(unix))]
-fn folder() -> Option<PathBuf> {
-    None
 }
 
 /// Tells the engine running `run_id`, if any, to read its requests now.

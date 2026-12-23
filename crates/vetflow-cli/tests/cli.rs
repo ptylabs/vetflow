@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Flow, Map, OnReject, RunFilter, RunState, STORE_FORMAT,
-    Spawned, Store, Task, TaskError, TaskState, Usage, Verdict,
+    CancellationToken, Daemon, Engine, Flow, Map, OnReject, RunFilter, RunState, Spawned, Store,
+    Task, TaskError, TaskState, Usage, Verdict,
 };
 
 struct TempStore(PathBuf);
@@ -638,7 +638,8 @@ async fn without_a_store_it_reads_the_one_in_the_user_data_folder() {
 
     let home = std::env::temp_dir().join(format!("vetflow-home-{}", ulid::Ulid::generate()));
     let env = [("HOME", home.as_path())];
-    let expected = home.join(format!(".local/share/vetflow/store-v{STORE_FORMAT}.db"));
+    let format = vetflow_core::STORE_FORMAT;
+    let expected = home.join(format!(".local/share/vetflow/store-v{format}.db"));
 
     let (ok, _, stderr) = vetflow_default(&env, &["runs"]);
     assert!(!ok);
