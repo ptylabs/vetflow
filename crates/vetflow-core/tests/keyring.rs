@@ -3,8 +3,9 @@
 //! the keyring of the machine is never touched.
 #![cfg(all(target_os = "linux", feature = "keyring"))]
 
+use std::ffi::OsString;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -13,6 +14,8 @@ use vetflow_core::{
 };
 
 const INSIDE: &str = "VETFLOW_TEST_INSIDE_KEYRING";
+/// How `inside` ends when the keyring crashed under it.
+const KEYRING_CRASHED: i32 = 75;
 const VALUE: &str = "kr-7f3a9c";
 
 fn installed(program: &str) -> bool {
@@ -20,7 +23,9 @@ fn installed(program: &str) -> bool {
 }
 
 /// Runs the test `inside` of this file again in a session with its own
-/// unlocked keyring.
+/// unlocked keyring. About once in a hundred times gnome-keyring crashes on the
+/// first request it gets, which says nothing about vetflow, so that session is
+/// thrown away for a new one.
 fn in_session(inside: &str) {
     if std::env::var_os(INSIDE).is_some() {
         return;
@@ -33,8 +38,23 @@ fn in_session(inside: &str) {
         eprintln!("skipped, it needs gnome-keyring and dbus-run-session");
         return;
     }
+    let mut out = session(inside);
+    for _ in 0..2 {
+        if out.status.code() == Some(KEYRING_CRASHED) {
+            out = session(inside);
+        }
+    }
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn session(inside: &str) -> Output {
     let home = tempfile::tempdir().unwrap();
-    let out = Command::new("dbus-run-session")
+    Command::new("dbus-run-session")
         .args(["--", "sh", "-c"])
         .arg("printf test | gnome-keyring-daemon --unlock --components=secrets >/dev/null && exec \"$0\" --exact \"$1\" --nocapture")
         .arg(std::env::current_exe().unwrap())
@@ -50,13 +70,7 @@ fn in_session(inside: &str) {
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+        .unwrap()
 }
 
 #[test]
@@ -116,43 +130,45 @@ async fn inside_reading_a_secret() {
     );
 }
 
-/// Sends `signal` to the keyring of the session in `home`.
-fn signal_keyring(home: &Path, signal: &str) {
+/// The process ids of the keyring of the session in `home`.
+fn keyring_processes(home: &Path) -> Vec<OsString> {
     let home = home.to_str().unwrap();
-    let mut found = 0;
+    let mut found = Vec::new();
     for process in std::fs::read_dir("/proc").unwrap().flatten() {
         let folder = process.path();
         let read = |file: &str| std::fs::read(folder.join(file)).unwrap_or_default();
         let ours = String::from_utf8_lossy(&read("environ")).contains(home);
         // The kernel keeps 15 characters of the name.
         if ours && read("comm").starts_with(b"gnome-keyring-d") {
-            let pid = process.file_name();
-            assert!(
-                Command::new("kill")
-                    .arg(signal)
-                    .arg(pid)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-            found += 1;
+            found.push(process.file_name());
         }
     }
-    assert!(found > 0, "the session has no keyring");
+    found
 }
 
-/// How many keys vetflow keeps in the keyring of this session.
+fn signal(processes: &[OsString], signal: &str) {
+    let sent = Command::new("kill").arg(signal).args(processes).status();
+    assert!(sent.unwrap().success());
+}
+
+/// How many keys vetflow keeps in the keyring of this session. A keyring that
+/// has just started may refuse the question, so it is asked again.
 fn keys_in_keyring() -> usize {
-    let out = Command::new("dbus-send")
-        .args(["--session", "--print-reply"])
-        .args([
-            "--dest=org.freedesktop.secrets",
-            "/org/freedesktop/secrets",
-            "org.freedesktop.Secret.Service.SearchItems",
-            "dict:string:string:service,vetflow",
-        ])
-        .output()
-        .unwrap();
+    let mut ask = Command::new("dbus-send");
+    ask.args(["--session", "--print-reply"]).args([
+        "--dest=org.freedesktop.secrets",
+        "/org/freedesktop/secrets",
+        "org.freedesktop.Secret.Service.SearchItems",
+        "dict:string:string:service,vetflow",
+    ]);
+    let mut out = ask.output().unwrap();
+    for _ in 0..20 {
+        if out.status.success() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        out = ask.output().unwrap();
+    }
     assert!(out.status.success(), "{out:?}");
     String::from_utf8_lossy(&out.stdout)
         .matches("object path")
@@ -171,7 +187,9 @@ fn inside_a_keyring_that_waits() {
     // An answer means that it is already on the bus. Stopped before that, it
     // would look like a machine with no keyring.
     assert_eq!(keys_in_keyring(), 0);
-    signal_keyring(home, "-STOP");
+    let keyring = keyring_processes(home);
+    assert!(!keyring.is_empty(), "the session has no keyring");
+    signal(&keyring, "-STOP");
     let runs: Vec<_> = (0..2)
         .map(|_| {
             let path = path.clone();
@@ -189,7 +207,7 @@ fn inside_a_keyring_that_waits() {
     let asked = Instant::now();
     let written = store.claim_supervisor("someone", Duration::from_secs(1));
     let took = asked.elapsed();
-    signal_keyring(home, "-CONT");
+    signal(&keyring, "-CONT");
     assert!(written.unwrap(), "the store was locked");
     assert!(took < Duration::from_secs(1), "it took {took:?}");
 
@@ -198,6 +216,10 @@ fn inside_a_keyring_that_waits() {
         assert_eq!(report.state, RunState::Succeeded);
     }
     let location = store.key_location().unwrap();
+    if keyring_processes(home) != keyring {
+        eprintln!("the keyring crashed");
+        std::process::exit(KEYRING_CRASHED);
+    }
     assert!(
         matches!(location, Some(KeyLocation::Keyring(_))),
         "{location:?}"
