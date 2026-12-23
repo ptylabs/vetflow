@@ -474,7 +474,7 @@ async fn show_tells_what_was_rejected_and_what_the_verifiers_cost() {
     assert_eq!(row("summary "), ["0.0030", "240"], "{stdout}");
     assert_eq!(row("source "), ["-", "-"], "{stdout}");
     assert!(
-        stdout.contains("the verifiers used 240 tokens and cost 0.0030"),
+        stdout.contains("the calls to models used 240 tokens and cost 0.0030"),
         "{stdout}"
     );
     assert!(
@@ -485,6 +485,74 @@ async fn show_tells_what_was_rejected_and_what_the_verifiers_cost() {
     let show = json_of(&store.0, &["show", &run]);
     assert_eq!(show["verdicts"].as_array().unwrap().len(), 2);
     assert_eq!(show["verdicts"][0]["usage"]["input_tokens"], 100);
+}
+
+#[tokio::test]
+async fn task_lists_the_steps_with_their_time_and_cost() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-steps-{}.db", std::process::id())),
+    );
+    let agent = Task::new("agent", |ctx| async move {
+        let plan: String = ctx
+            .step("plan", "a trip", |step| async move {
+                step.record_usage(Usage {
+                    input_tokens: 100,
+                    output_tokens: 20,
+                    cost: Some(0.0015),
+                });
+                Ok("by train".to_owned())
+            })
+            .await?;
+        let attempt = ctx.attempt;
+        ctx.step("book", &plan, |_| async move {
+            match attempt {
+                1 => Err(TaskError::msg("no seats")),
+                _ => Ok(json!("booked")),
+            }
+        })
+        .await
+    });
+    let run = Engine::new(&store.0)
+        .run(&Flow::new("f").task(agent.retries(1)), json!({}))
+        .await
+        .unwrap()
+        .run_id;
+    let target = format!("{run}/agent");
+
+    let (ok, stdout, stderr) = vetflow(&store.0, &["task", &target]);
+    assert!(ok, "{stderr}");
+    let steps = stdout.split("\nsteps\n").nth(1).unwrap();
+    // Without the date and the time, and without how long each one took.
+    let rows: Vec<String> = steps
+        .lines()
+        .skip(1)
+        .take(3)
+        .map(|line| {
+            let mut words: Vec<&str> = line.split_whitespace().skip(2).collect();
+            words.remove(2);
+            words.join(" ")
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "1 plan 120 0.0015 stored",
+            "1 book - - failed, no seats",
+            "2 book - - stored"
+        ],
+        "{stdout}"
+    );
+
+    let task = json_of(&store.0, &["task", &target]);
+    assert_eq!(task["steps"][0]["request"], "a trip");
+    assert_eq!(task["steps"][0]["answer"], "by train");
+    let show = json_of(&store.0, &["show", &run]);
+    assert_eq!(show["step_usage"]["agent"]["input_tokens"], 100);
+    let (_, stdout, _) = vetflow(&store.0, &["show", &run]);
+    assert!(
+        stdout.contains("the calls to models used 120 tokens and cost 0.0015"),
+        "{stdout}"
+    );
 }
 
 #[tokio::test]
@@ -567,7 +635,11 @@ async fn without_the_key_or_after_a_shred_the_metadata_still_shows() {
     );
     let flow = Flow::new("secret").task(Task::new("t", |ctx| {
         ctx.log("a log line");
-        async move { Ok(json!("the output")) }
+        async move {
+            ctx.step("ask", "the request", |_| async { Ok(json!("the answer")) })
+                .await?;
+            Ok(json!("the output"))
+        }
     }));
     let engine = Engine::new(&store.0);
     let run = engine
@@ -592,6 +664,10 @@ async fn without_the_key_or_after_a_shred_the_metadata_still_shows() {
     assert_eq!(show["content"]["state"], "no_key");
     let (ok, stdout, _) = vetflow(&store.0, &["task", &target]);
     assert!(ok && !stdout.contains("the output"), "{stdout}");
+    assert!(stdout.contains("  ask   "), "{stdout}");
+    let task = json_of(&store.0, &["task", &target]);
+    assert_eq!(task["steps"][0]["request"], Value::Null);
+    assert_eq!(task["steps"][0]["answer"], Value::Null);
     let (ok, stdout, _) = vetflow(&store.0, &["verify", &run]);
     assert!(ok && stdout.contains("outputs not checked"), "{stdout}");
     let (ok, _, stderr) = vetflow(&store.0, &["logs", &target]);
@@ -609,6 +685,7 @@ async fn without_the_key_or_after_a_shred_the_metadata_still_shows() {
     assert!(ok && stdout.contains("was shredded"), "{stdout}");
     let task = json_of(&store.0, &["task", &target]);
     assert_eq!(task["output"], Value::Null);
+    assert_eq!(task["steps"][0]["answer"], Value::Null);
     assert_eq!(task["content"]["state"], "shredded");
     let (ok, _, stderr) = vetflow(&store.0, &["logs", &target]);
     assert!(!ok && stderr.contains("shredded"), "{stderr}");
