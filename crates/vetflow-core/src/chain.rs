@@ -2,8 +2,9 @@
 //! detectable.
 //!
 //! A run starts its chain with the hash of its own record. Every transition
-//! then stores the BLAKE3 hash of the hash before it, its own columns and the
-//! verdicts written with it, and the run keeps the newest hash as its head.
+//! then stores the BLAKE3 hash of the hash before it, its own columns, the
+//! verdicts written with it and the steps stored since the transition before
+//! it, and the run keeps the newest hash as its head.
 //! Changing, removing or reordering a row breaks the chain at that row, unless
 //! whoever changed it also recomputed every later hash and the head.
 //! [`crate::Store::verify`] walks the chain again.
@@ -27,6 +28,9 @@ pub enum Break {
     Output(i64),
     /// A verdict that belongs to no transition of the run.
     Verdict(i64),
+    /// A step that belongs to no transition of the run, or that a finished
+    /// run never covered.
+    Step(i64),
     /// Every transition matches, but the run's head names another one, so
     /// the newest transitions are missing.
     Head,
@@ -43,6 +47,7 @@ impl fmt::Display for Break {
                 "the output of transition {seq} is missing or does not match its hash"
             ),
             Self::Verdict(seq) => write!(f, "verdict {seq} belongs to no transition of the run"),
+            Self::Step(seq) => write!(f, "step {seq} belongs to no transition of the run"),
             Self::Head => write!(f, "the newest transitions of the run are missing"),
         }
     }
@@ -105,6 +110,42 @@ impl VerdictRecord<'_> {
     }
 }
 
+/// The columns of a step that the hash of the next transition covers.
+pub(crate) struct StepRecord<'a> {
+    pub task: &'a str,
+    pub attempt: u32,
+    pub name: &'a str,
+    pub nth: u32,
+    /// The request, the answer and the error as stored, sealed.
+    pub request: &'a [u8],
+    pub answer: Option<&'a [u8]>,
+    pub error: Option<&'a [u8]>,
+    pub started_at: i64,
+    pub took_ms: i64,
+    pub input_tokens: Option<u32>,
+    pub output_tokens: Option<u32>,
+    pub cost: Option<f64>,
+}
+
+impl StepRecord<'_> {
+    pub(crate) fn content(&self) -> Value {
+        json!([
+            self.task,
+            self.attempt,
+            self.name,
+            self.nth,
+            digest(self.request),
+            self.answer.map(digest),
+            self.error.map(digest),
+            self.started_at,
+            self.took_ms,
+            self.input_tokens,
+            self.output_tokens,
+            self.cost,
+        ])
+    }
+}
+
 /// The hash a run's chain starts from.
 pub(crate) fn start(run: &RunRecord<'_>) -> String {
     hash(&json!([
@@ -118,8 +159,8 @@ pub(crate) fn start(run: &RunRecord<'_>) -> String {
 }
 
 /// The hash of a transition that follows `prev`, with the content of its
-/// verdicts in the order they were written.
-pub(crate) fn link(prev: &str, t: &Link<'_>, verdicts: &[Value]) -> String {
+/// verdicts and of the steps it covers, each in the order they were written.
+pub(crate) fn link(prev: &str, t: &Link<'_>, verdicts: &[Value], steps: &[Value]) -> String {
     hash(&json!([
         prev,
         t.run_id,
@@ -131,7 +172,8 @@ pub(crate) fn link(prev: &str, t: &Link<'_>, verdicts: &[Value]) -> String {
         t.output,
         t.labels,
         t.at,
-        verdicts
+        verdicts,
+        steps
     ]))
 }
 
@@ -167,17 +209,24 @@ mod tests {
 
     #[test]
     fn a_hash_depends_on_the_one_before_it_and_on_every_value() {
-        let done = link("a", &transition("done"), &[]);
-        assert_eq!(done, link("a", &transition("done"), &[]));
-        assert_ne!(done, link("b", &transition("done"), &[]));
-        assert_ne!(done, link("a", &transition("failed"), &[]));
-        assert_ne!(done, link("a", &transition("done"), &[json!(["v"])]));
+        let done = link("a", &transition("done"), &[], &[]);
+        assert_eq!(done, link("a", &transition("done"), &[], &[]));
+        assert_ne!(done, link("b", &transition("done"), &[], &[]));
+        assert_ne!(done, link("a", &transition("failed"), &[], &[]));
+        assert_ne!(done, link("a", &transition("done"), &[json!(["v"])], &[]));
+        assert_ne!(
+            link("a", &transition("done"), &[json!(["v"])], &[]),
+            link("a", &transition("done"), &[], &[json!(["v"])])
+        );
     }
 
     #[test]
     fn a_missing_value_is_not_an_empty_one() {
         let mut empty = transition("done");
         empty.reason = Some(b"");
-        assert_ne!(link("a", &transition("done"), &[]), link("a", &empty, &[]));
+        assert_ne!(
+            link("a", &transition("done"), &[], &[]),
+            link("a", &empty, &[], &[])
+        );
     }
 }

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::Value;
 
@@ -27,7 +27,7 @@ pub struct VerifyCtx {
     pub output: Arc<Value>,
     pub inputs: Arc<BTreeMap<String, Value>>,
     pub params: Arc<Value>,
-    pub(crate) usage: Arc<Mutex<Option<Usage>>>,
+    pub(crate) usage: Meter,
 }
 
 impl VerifyCtx {
@@ -36,24 +36,36 @@ impl VerifyCtx {
     /// Limit: a verifier that fails with an error stores no verdict, so what
     /// it recorded is lost with it.
     pub fn record_usage(&self, usage: Usage) {
-        let mut total = self
-            .usage
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.usage.add(usage);
+    }
+}
+
+/// Adds up what the calls behind a verdict or a step used.
+#[derive(Clone, Default)]
+pub(crate) struct Meter(Arc<Mutex<Option<Usage>>>);
+
+impl Meter {
+    pub fn add(&self, usage: Usage) {
+        let mut total = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         *total = Some(match total.take() {
             None => usage,
             Some(before) => before.add(usage),
         });
     }
+
+    /// `None` when nothing was recorded.
+    pub fn total(&self) -> Option<Usage> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
-/// Tokens and cost of the model calls behind a verdict.
+/// Tokens and cost of the model calls behind a verdict or a step.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize)]
 pub struct Usage {
     pub input_tokens: u32,
     pub output_tokens: u32,
-    /// In whatever currency the prices given to the verifier use, and only
-    /// when it was given prices.
+    /// In whatever currency the prices it was worked out from use, and only
+    /// when there were any.
     pub cost: Option<f64>,
 }
 

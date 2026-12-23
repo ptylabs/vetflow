@@ -16,7 +16,7 @@ use crate::channel::RunKey;
 use crate::labels::{self, Labels};
 use crate::verify::Verifier;
 use crate::{
-    Error, Logger, OnReject, Policy, Secret, SecretRef, Spawner, Verdict, VerifyCtx, shape,
+    Error, Journal, Logger, OnReject, Policy, Secret, SecretRef, Spawner, Verdict, VerifyCtx, shape,
 };
 
 /// Error returned by a task body. Any `std::error::Error` converts into it.
@@ -75,6 +75,7 @@ pub struct TaskCtx {
     pub(crate) secrets: BTreeMap<String, Arc<Secret>>,
     pub(crate) logger: Logger,
     pub(crate) spawner: Spawner,
+    pub(crate) journal: Journal,
     /// The run's key pair, for the channel of `process` tasks.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) run_key: Arc<RunKey>,

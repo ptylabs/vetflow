@@ -26,7 +26,8 @@ CREATE TABLE blobs (
 
 -- Append-only history. The current state of a task (or of the run, when
 -- task IS NULL) is its last row; rows are never updated. Each row's hash
--- covers its columns, its verdicts and the hash before it in the run.
+-- covers its columns, its verdicts, the steps stored since the one before it
+-- and the hash before it in the run.
 CREATE TABLE transitions (
     seq      INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id   TEXT NOT NULL REFERENCES runs(id),
@@ -66,6 +67,31 @@ CREATE TABLE verdicts (
     cost          REAL
 );
 CREATE INDEX verdicts_by_task ON verdicts(run_id, task, seq);
+
+-- The calls to the outside world each attempt made with a step, and what
+-- they answered. A later attempt that makes the same call takes the answer
+-- from here. A step is stored in the middle of an attempt, so the hash that
+-- covers it is the one of the run's next transition, noted here with it.
+CREATE TABLE steps (
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id     TEXT NOT NULL REFERENCES runs(id),
+    transition INTEGER REFERENCES transitions(seq), -- NULL until there is one
+    task       TEXT NOT NULL,
+    attempt    INTEGER NOT NULL,
+    name       TEXT NOT NULL,
+    nth        INTEGER NOT NULL,            -- among the task's equal calls, from 1
+    request    BLOB NOT NULL,               -- JSON, sealed with the run's key
+    answer     BLOB,                        -- JSON, sealed, NULL when it failed
+    error      BLOB,                        -- why it failed, sealed
+    started_at INTEGER NOT NULL,            -- unix ms
+    took_ms    INTEGER NOT NULL,
+    -- What the call used, NULL when it recorded nothing.
+    input_tokens  INTEGER,
+    output_tokens INTEGER,
+    cost          REAL
+);
+CREATE INDEX steps_by_task ON steps(run_id, task, seq);
+CREATE INDEX steps_uncovered ON steps(run_id) WHERE transition IS NULL;
 
 -- What task bodies wrote with their log call, line by line, for each
 -- attempt. Rows are only ever added.
