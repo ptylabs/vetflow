@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{CommandFactory, Parser, Subcommand};
-use vetflow_core::{Content, Control, HistoryEntry, RunFilter, RunState, Store};
+use vetflow_core::{Content, Control, HistoryEntry, RunFilter, RunState, StepEntry, Store};
 
 #[derive(Parser)]
 #[command(name = "vetflow", version, about = "Inspect and control vetflow runs")]
@@ -71,7 +71,7 @@ enum Command {
         /// Run id or a unique prefix of it.
         run: Option<String>,
     },
-    /// One task: its full history, attempts, verdicts and output.
+    /// One task: its full history, attempts, steps, verdicts and output.
     Task {
         /// `<run>/<task>`; the run may be a unique prefix.
         target: String,
@@ -542,10 +542,12 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let run_row = view::run(&history, now);
     let tasks = view::tasks(&history, now);
     let verdicts = store.verdicts(&run_id)?;
+    let step_usage = store.step_usage(&run_id)?;
     if json {
         let out = serde_json::json!({
             "id": run_id, "project": info.project, "flow": info.flow, "params": params,
             "content": content, "run": run_row, "tasks": tasks, "verdicts": verdicts,
+            "step_usage": step_usage,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
@@ -599,7 +601,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let every_task = tasks.len();
     let tasks = if all { tasks } else { view::fold(tasks) };
     let hidden = every_task - tasks.len();
-    let usage = view::usage(&verdicts);
+    let usage = view::usage(&verdicts, &step_usage);
     let any_cached = tasks.iter().any(|t| t.cached);
     let mut headers = vec!["TASK", "STATE", "PREV", "ATTEMPT", "STARTED", "DURATION"];
     if any_cached {
@@ -650,7 +652,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     if !usage.is_empty() {
         let tokens: u64 = usage.values().map(|u| u.tokens).sum();
         let costs: Vec<f64> = usage.values().filter_map(|u| u.cost).collect();
-        print!("\nthe verifiers used {tokens} tokens");
+        print!("\nthe calls to models used {tokens} tokens");
         if !costs.is_empty() {
             print!(" and cost {}", output::cost(costs.iter().sum()));
         }
@@ -698,11 +700,13 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
         .into_iter()
         .filter(|v| v.task == name)
         .collect();
+    let steps = store.steps(&run_id, name)?;
     if json {
         let out = serde_json::json!({
             "run": run_id,
             "task": row,
             "history": history,
+            "steps": steps,
             "verdicts": verdicts,
             "input": input,
             "output": output,
@@ -740,6 +744,9 @@ fn task(store: &Store, target: &str, json: bool) -> Result {
         "{}",
         output::table(&["AT", "ATTEMPT", "STATE", "ACTOR", "REASON"], &rows)
     );
+    if !steps.is_empty() {
+        println!("\nsteps\n{}", steps_table(steps).trim_end());
+    }
     if !verdicts.is_empty() {
         let rows: Vec<Vec<String>> = verdicts
             .into_iter()
@@ -769,6 +776,42 @@ verdicts"
         println!("\noutput\n{}", serde_json::to_string_pretty(&value)?);
     }
     Ok(())
+}
+
+/// The calls a task made, with what they used when any step recorded it.
+fn steps_table(steps: Vec<StepEntry>) -> String {
+    let any_usage = steps.iter().any(|s| s.usage.is_some());
+    let mut headers = vec!["AT", "ATTEMPT", "STEP", "TOOK"];
+    if any_usage {
+        headers.extend(["TOKENS", "COST"]);
+    }
+    headers.push("RESULT");
+    let rows: Vec<Vec<String>> = steps
+        .into_iter()
+        .map(|s| {
+            let mut row = vec![
+                output::time(s.started_at),
+                s.attempt.to_string(),
+                s.step,
+                output::duration(s.took_ms),
+            ];
+            if any_usage {
+                row.push(output::or_dash(
+                    s.usage.map(|u| view::tokens(&u).to_string()),
+                ));
+                row.push(output::or_dash(
+                    s.usage.and_then(|u| u.cost).map(output::cost),
+                ));
+            }
+            row.push(match (s.failed, s.error) {
+                (false, _) => "stored".to_owned(),
+                (true, Some(error)) => format!("failed, {error}"),
+                (true, None) => "failed".to_owned(),
+            });
+            row
+        })
+        .collect();
+    output::table(&headers, &rows)
 }
 
 /// The command that starts this same `vetflow`, which is `python -m vetflow`

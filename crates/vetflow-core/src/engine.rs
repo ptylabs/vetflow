@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 use tokio::task::{Id, JoinError, JoinSet};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -14,11 +15,12 @@ use tokio_util::sync::CancellationToken;
 use crate::channel::RunKey;
 use crate::flow::{Inner, Planned};
 use crate::flow::{Plan, RunIf, TaskCtx, TaskError, is_instance, panic_message};
+use crate::journal::{Journal, SaveStep};
 use crate::logs::{LogLine, Logger};
 use crate::secret::{redact_text, redact_value};
 use crate::spawn::{Request, too_many};
 use crate::store::{Control, ControlRequest, MAX_NESTING, Transition, millis, now_ms, too_deep};
-use crate::verify::NewVerdict;
+use crate::verify::{Meter, NewVerdict};
 use crate::wake::{Doorbell, rung};
 use crate::{
     Error, Flow, HistoryEntry, Map, OnReject, RunState, Secret, SecretRef, Spawner, Store, Task,
@@ -459,6 +461,8 @@ struct Exec<'f> {
     lease: Lease,
     log_sender: Sender<LogLine>,
     log_receiver: Receiver<LogLine>,
+    step_sender: mpsc::UnboundedSender<SaveStep>,
+    step_receiver: mpsc::UnboundedReceiver<SaveStep>,
     /// Made for this execution and dropped with it, so a key never outlives
     /// the process that runs the run.
     run_key: Arc<RunKey>,
@@ -488,6 +492,7 @@ impl<'f> Exec<'f> {
     ) -> Self {
         let n = plan.tasks.len();
         let (log_sender, log_receiver) = channel();
+        let (step_sender, step_receiver) = mpsc::unbounded_channel();
         let doorbell = store.path().and_then(|path| Doorbell::open(path, &run_id));
         Self {
             store,
@@ -508,6 +513,8 @@ impl<'f> Exec<'f> {
             lease,
             log_sender,
             log_receiver,
+            step_sender,
+            step_receiver,
             run_key: Arc::new(RunKey::generate()),
             doorbell,
         }
@@ -589,12 +596,21 @@ impl<'f> Exec<'f> {
                 }
             }
             let wait = self.next_wake().min(self.lease.ttl / 3);
+            let mut step = None;
             let joined = tokio::select! {
                 joined = self.running.join_next_with_id(), if !self.running.is_empty() => joined,
+                next = self.step_receiver.recv() => {
+                    step = next;
+                    None
+                }
                 () = tokio::time::sleep(wait) => None,
                 () = rung(self.doorbell.as_ref()) => None,
             };
             self.keep_lease()?;
+            while let Some(save) = step {
+                self.save_step(save)?;
+                step = self.step_receiver.try_recv().ok();
+            }
             if let Some(joined) = joined {
                 self.finish(joined)?;
             }
@@ -1873,6 +1889,12 @@ impl<'f> Exec<'f> {
 
         let cancel = CancellationToken::new();
         let spawner = self.spawner_for(i);
+        let name = &self.nodes[i].name;
+        let recorded = if next_attempt > 1 {
+            self.store.recorded_answers(&self.run_id, name)?
+        } else {
+            HashMap::new()
+        };
         let mut ctx = TaskCtx {
             run_id: self.run_id.clone(),
             task: self.nodes[i].name.clone(),
@@ -1890,6 +1912,14 @@ impl<'f> Exec<'f> {
                 secrets: Vec::new(),
             },
             spawner: spawner.clone(),
+            journal: Journal {
+                sender: self.step_sender.clone(),
+                node: i,
+                attempt: next_attempt,
+                secrets: Vec::new(),
+                recorded: Arc::new(recorded),
+                made: Arc::default(),
+            },
             run_key: Arc::clone(&self.run_key),
         };
         let secrets = Arc::new(OnceLock::new());
@@ -1901,6 +1931,7 @@ impl<'f> Exec<'f> {
             // the body, so retries apply to it too.
             ctx.secrets = read_secrets(sources).await?;
             ctx.logger.secrets = ctx.secrets.values().cloned().collect();
+            ctx.journal.secrets = ctx.logger.secrets.clone();
             let _ = to_redact.set(ctx.logger.secrets.clone());
             body(ctx).await
         };
@@ -1981,7 +2012,7 @@ impl<'f> Exec<'f> {
             let mut verdicts = Vec::new();
             for verifier in verifiers {
                 let started = Instant::now();
-                let usage = Arc::new(Mutex::new(None));
+                let usage = Meter::default();
                 let check = (verifier.check)(VerifyCtx {
                     run_id: run_id.clone(),
                     task: name.clone(),
@@ -1989,7 +2020,7 @@ impl<'f> Exec<'f> {
                     output: Arc::clone(&output),
                     inputs: Arc::clone(&inputs),
                     params: Arc::clone(&params),
-                    usage: Arc::clone(&usage),
+                    usage: usage.clone(),
                 });
                 let result = tokio::select! {
                     biased;
@@ -2010,9 +2041,7 @@ impl<'f> Exec<'f> {
                     verifier: verifier.name,
                     verdict,
                     took_ms: millis(started.elapsed()),
-                    usage: *usage
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                    usage: usage.total(),
                 });
                 if rejected {
                     break;
@@ -2497,6 +2526,28 @@ impl<'f> Exec<'f> {
         if !lines.is_empty() {
             self.store.add_logs(&self.run_id, &lines)?;
         }
+        Ok(())
+    }
+
+    /// Stores a step and lets its task go on. One from an attempt that is over
+    /// is dropped, which tells whoever still waits for it.
+    fn save_step(&self, save: SaveStep) -> Result<(), Error> {
+        let current = match &self.slots[save.node] {
+            Slot::Running {
+                attempt,
+                checking: None,
+                ..
+            } => *attempt == save.step.attempt,
+            _ => false,
+        };
+        if !current {
+            return Ok(());
+        }
+        let task = &self.nodes[save.node].name;
+        self.store
+            .add_step(&self.run_id, task, &save.step, &self.lease.owner)?;
+        // Fails only when the attempt was stopped while it waited.
+        let _ = save.stored.send(());
         Ok(())
     }
 

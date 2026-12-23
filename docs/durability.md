@@ -15,8 +15,9 @@ that depends on it starts. So at any moment the store holds every output that
 was finished, and knows which tasks were still running.
 
 That gives a simple rule for an interrupted run. Tasks that were `done` keep
-their outputs and are not run again. Tasks that were `running` start again
-from their first line. Tasks that never started run as usual.
+their outputs and are not run again. Tasks that were `running` start again from
+their first line, except that the calls they made in a [step](steps.md) are not
+made again. Tasks that never started run as usual.
 
 ## Continuing a run
 
@@ -86,8 +87,9 @@ take them at once without waiting for the reservation to expire.
 
 All of this relies on one property of the tasks. A task that was running when
 the process died runs again from the start, so running it twice must give the
-same result as running it once. Reading is always safe. For writes, the usual
-ways are
+same result as running it once. Reading is always safe, and a slow or expensive
+call can go in a [step](steps.md) so that its answer is kept. For writes, the
+usual ways are
 
 - an upsert keyed by something stable, such as the date or the record's id,
   instead of a plain insert

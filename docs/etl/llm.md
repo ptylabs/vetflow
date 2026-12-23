@@ -43,8 +43,7 @@ class Edition(BaseModel):
 
 @vf.task(retries=2, timeout=900)
 def write(facts: dict) -> Edition:
-    answer, cost = ask_model(WRITER_PROMPT, json.dumps(facts), schema=Edition.model_json_schema())
-    record_cost(cost)
+    answer = ask_model(WRITER_PROMPT, json.dumps(facts), schema=Edition.model_json_schema())
     return Edition.model_validate(answer)
 ```
 
@@ -68,8 +67,8 @@ CHECKED = vf.judge(
 
 
 @vf.task(retries=2, timeout=900, verify=[vf.schema(), CHECKED], on_reject=vf.repair(2))
-def write(facts: dict, feedback: vf.Feedback) -> Edition:
-    return write_draft(facts, objections=feedback)
+def write(facts: dict, feedback: vf.Feedback, ctx: vf.Context) -> Edition:
+    return write_draft(facts, feedback, ctx)
 ```
 
 After the third rejection the task fails. Each rejected draft stays in the
@@ -90,16 +89,24 @@ runs without a key.
 ## Count the money
 
 Every call costs something, including the drafts that were rejected and the
-attempts that failed. The judge's calls are stored with its verdicts, but the
-writer's calls happen inside the task, where vetflow does not see them. Add up
-their cost where someone will see it, in a table or a counter, not only in the
-output of the task that succeeded.
+attempts that failed. The judge's calls are stored with its verdicts. Put the
+writer's calls in a [step](../steps.md) and record what each one used, and
+`vetflow show` adds everything up for the run.
 
 ```python
-def record_cost(usd: float) -> None:
-    with psycopg.connect(DATABASE_URL) as db:
-        db.execute("UPDATE llm_spend SET usd = usd + %s, calls = calls + 1", (usd,))
+def write_draft(facts: dict, objections: list[str], ctx: vf.Context) -> dict:
+    prompt = writer_prompt(facts, objections)
+
+    def ask() -> dict:
+        reply = ask_model(prompt, schema=Edition.model_json_schema())
+        ctx.record_usage(reply.input_tokens, reply.output_tokens, reply.cost)
+        return json.loads(reply.text)
+
+    return ctx.step("write", ask, request=prompt)
 ```
+
+The step also saves money. When a later line of the task fails, or the process
+dies, the retry takes the draft that was already paid for.
 
 Put a ceiling on each call too, if the client allows it, and keep the number
 of drafts and of retries small, since they multiply. With a small model, the

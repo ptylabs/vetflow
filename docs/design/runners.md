@@ -85,7 +85,10 @@ setting for the shim to find `node` or `python`.
 
 A Rust program can speak the channel itself with
 `vetflow_core::channel::connect_inherited`, and then send log lines and its
-output as messages without a shim in between.
+output as messages without a shim in between. `Channel::step` gives it
+[steps](../steps.md) too, so a retry does not repeat the calls that an earlier
+attempt already made. It makes one step at a time. A program behind the shim has
+no way to make a step yet.
 
 Limit: the socket is passed as a file descriptor, so `process` tasks run on
 Linux and macOS only for now. A message on the channel, such as the inputs or

@@ -12,9 +12,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
 #[cfg(unix)]
-use crate::Logger;
-#[cfg(unix)]
 use crate::channel::{self, Message};
+#[cfg(unix)]
+use crate::{Logger, OpenStep, Step, Usage};
 use crate::{Task, TaskCtx, TaskError};
 
 /// How long the program has to complete the handshake once it starts.
@@ -189,12 +189,14 @@ async fn talk(
         failures: ctx.failures.clone(),
         secrets,
     };
-    // A program may end without reading what it does not need, so a failed
-    // send is left for the exit status to explain.
+    // A program may end without reading what it is sent, so a failed send is
+    // left for the exit status to explain, here and below.
     if channel.send(&start).await.is_err() {
         return Ok(None);
     }
     drop(start);
+    // The step whose call the program is making.
+    let mut open: Option<OpenStep> = None;
     loop {
         match channel
             .recv()
@@ -205,11 +207,52 @@ async fn talk(
             Some(Message::Log { line }) => ctx.log(line),
             Some(Message::Output { value }) => return Ok(Some(value)),
             Some(Message::Error { message }) => return Err(TaskError::msg(message)),
-            Some(Message::Start { .. }) => {
-                return Err(TaskError::msg("channel: the program sent a start message"));
+            Some(Message::Step { name, request }) => {
+                if open.is_some() {
+                    return Err(TaskError::msg(format!(
+                        "channel: the program began step `{name}` inside another"
+                    )));
+                }
+                let reply = match ctx.journal.begin(&name, request)? {
+                    Step::Recorded(answer) => Message::Recorded { answer },
+                    Step::New(step) => {
+                        open = Some(step);
+                        Message::Call
+                    }
+                };
+                if channel.send(&reply).await.is_err() {
+                    return Ok(None);
+                }
+            }
+            Some(Message::Called { answer, usage }) => {
+                let answer = ended(&mut open, usage)?.succeed(answer).await?;
+                let reply = Message::Recorded { answer };
+                if channel.send(&reply).await.is_err() {
+                    return Ok(None);
+                }
+            }
+            Some(Message::CallFailed { error, usage }) => {
+                ended(&mut open, usage)?.fail(&error).await?;
+            }
+            Some(message @ (Message::Start { .. } | Message::Call | Message::Recorded { .. })) => {
+                return Err(TaskError::msg(format!(
+                    "channel: the program sent {message:?}, which only the engine sends"
+                )));
             }
         }
     }
+}
+
+/// The step the program was making a call for, with what the call used.
+#[cfg(unix)]
+fn ended(open: &mut Option<OpenStep>, usage: Option<Usage>) -> Result<OpenStep, TaskError> {
+    let step = open
+        .take()
+        .ok_or_else(|| TaskError::msg("channel: the program answered a call it did not begin"))?;
+    if let Some(usage) = usage {
+        step.ctx().record_usage(usage);
+    }
+    Ok(step)
 }
 
 #[cfg(unix)]

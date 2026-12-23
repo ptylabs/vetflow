@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use snow::params::NoiseParams;
@@ -23,8 +24,11 @@ use snow::{Builder, HandshakeState, TransportState};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use zeroize::Zeroize;
 
+use crate::journal::StepCtx;
+use crate::{TaskError, Usage};
+
 /// The protocol versions this build speaks, oldest first.
-pub const PROTOCOL_VERSIONS: &[u32] = &[1];
+pub const PROTOCOL_VERSIONS: &[u32] = &[2];
 
 const NOISE: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
 const BOOTSTRAP: &str = "vetflow-runner";
@@ -71,6 +75,18 @@ pub enum Message {
     },
     /// Task to engine: a line for the attempt's log.
     Log { line: String },
+    /// Task to engine: it reached this step, see [`Channel::step`]. The engine
+    /// answers `recorded` or `call`. One step at a time.
+    Step { name: String, request: Value },
+    /// Engine to task: no earlier attempt made this call, so make it.
+    Call,
+    /// Task to engine: the answer to the call. The engine stores it and then
+    /// sends it back as `recorded`.
+    Called { answer: Value, usage: Option<Usage> },
+    /// Task to engine: the call failed. The engine stores why and says nothing.
+    CallFailed { error: String, usage: Option<Usage> },
+    /// Engine to task: the stored answer of the step.
+    Recorded { answer: Value },
     /// Task to engine: the result, as the last message.
     Output { value: Value },
     /// Task to engine: the attempt failed, as the last message.
@@ -83,6 +99,11 @@ impl fmt::Debug for Message {
         let kind = match self {
             Self::Start { .. } => "start",
             Self::Log { .. } => "log",
+            Self::Step { .. } => "step",
+            Self::Call => "call",
+            Self::Called { .. } => "called",
+            Self::CallFailed { .. } => "call_failed",
+            Self::Recorded { .. } => "recorded",
             Self::Output { .. } => "output",
             Self::Error { .. } => "error",
         };
@@ -333,6 +354,55 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         result
     }
 
+    /// [`crate::TaskCtx::step`] for a program that speaks the channel itself.
+    /// The engine keeps the answer, so a later attempt gets it without running
+    /// `call`.
+    /// Limit: one step at a time, since the channel carries one conversation.
+    pub async fn step<T, F, Fut>(
+        &mut self,
+        name: &str,
+        request: impl Serialize,
+        call: F,
+    ) -> Result<T, TaskError>
+    where
+        T: Serialize + DeserializeOwned,
+        F: FnOnce(StepCtx) -> Fut,
+        Fut: Future<Output = Result<T, TaskError>>,
+    {
+        self.send(&Message::Step {
+            name: name.to_owned(),
+            request: serde_json::to_value(request)?,
+        })
+        .await?;
+        let mut reply = self.recv().await?;
+        if let Some(Message::Call) = reply {
+            let ctx = StepCtx::default();
+            let answer = match call(ctx.clone()).await {
+                Ok(answer) => serde_json::to_value(answer)?,
+                Err(err) => {
+                    self.send(&Message::CallFailed {
+                        error: err.to_string(),
+                        usage: ctx.usage(),
+                    })
+                    .await?;
+                    return Err(err);
+                }
+            };
+            self.send(&Message::Called {
+                answer,
+                usage: ctx.usage(),
+            })
+            .await?;
+            reply = self.recv().await?;
+        }
+        match reply {
+            Some(Message::Recorded { answer }) => Ok(T::deserialize(answer)?),
+            other => Err(TaskError::msg(format!(
+                "the engine did not answer step `{name}`, it sent {other:?}"
+            ))),
+        }
+    }
+
     async fn send_bytes(&mut self, plain: &[u8]) -> Result<(), ChannelError> {
         if plain.len() > MAX_MESSAGE {
             return Err(refused("the message is over 64 MiB"));
@@ -464,7 +534,7 @@ mod tests {
             got
         });
         let mut channel = connect(task_end, "process").await.unwrap();
-        assert_eq!(channel.version, 1);
+        assert_eq!(channel.version, 2);
         let Some(Message::Start { secrets, .. }) = channel.recv().await.unwrap() else {
             panic!("expected start");
         };
@@ -516,7 +586,7 @@ mod tests {
         let old = to_hex(&new_token());
         let why = refusal(|stream, boot| async move {
             let key = from_hex(&boot.public_key).unwrap();
-            let err = hello_and_welcome(stream, &key, &old, &[1], "process")
+            let err = hello_and_welcome(stream, &key, &old, PROTOCOL_VERSIONS, "process")
                 .await
                 .err()
                 .unwrap();
@@ -530,7 +600,14 @@ mod tests {
     async fn a_wrong_run_key_is_refused() {
         let why = refusal(|stream, boot| async move {
             let other = RunKey::generate();
-            let _ = hello_and_welcome(stream, &other.public, &boot.token, &[1], "process").await;
+            let _ = hello_and_welcome(
+                stream,
+                &other.public,
+                &boot.token,
+                PROTOCOL_VERSIONS,
+                "process",
+            )
+            .await;
         })
         .await;
         assert_eq!(
@@ -543,12 +620,12 @@ mod tests {
     async fn a_task_without_a_common_version_is_refused() {
         let why = refusal(|stream, boot| async move {
             let key = from_hex(&boot.public_key).unwrap();
-            let _ = hello_and_welcome(stream, &key, &boot.token, &[2], "process").await;
+            let _ = hello_and_welcome(stream, &key, &boot.token, &[1], "process").await;
         })
         .await;
         assert_eq!(
             why,
-            "no common protocol version, the task speaks [2] and the engine [1]"
+            "no common protocol version, the task speaks [1] and the engine [2]"
         );
     }
 
