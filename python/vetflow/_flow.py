@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import contextvars
 import copy
 import hashlib
@@ -15,10 +16,10 @@ import sys
 import threading
 import tomllib
 import typing
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar, overload
 
 import pydantic
 from pydantic_core import to_jsonable_python
@@ -35,6 +36,14 @@ RunIf = Literal["all_succeeded", "all_done", "any_failed"]
 _current_log: contextvars.ContextVar[_core.TaskLog | None] = contextvars.ContextVar(
     "vetflow_log", default=None
 )
+
+
+# The step whose call is running in this thread or this asyncio task.
+_current_step: contextvars.ContextVar[_core.OpenStep | None] = contextvars.ContextVar(
+    "vetflow_step", default=None
+)
+
+T = TypeVar("T")
 
 
 def log(message: object) -> None:
@@ -68,8 +77,8 @@ class Context:
 
     __module__ = "vetflow"
 
-    def __init__(self, spawner: _core.Spawner) -> None:
-        self._spawner = spawner
+    def __init__(self, attempt: _core.Attempt) -> None:
+        self._attempt = attempt
 
     def spawn(self, task: Task | str, input: Any) -> None:
         """Adds an instance of ``task`` to the run, which gets ``input``.
@@ -81,7 +90,133 @@ class Context:
         rejected, the instance never runs.
         """
         name = task.name if isinstance(task, Task) else task
-        self._spawner.spawn(name, _json_text(input, f"the input for {name}"))
+        self._attempt.spawn(name, _json_text(input, f"the input for {name}"))
+
+    @overload
+    def step(
+        self, name: str, call: Callable[[], Any], *, request: Any = None
+    ) -> Any: ...
+
+    @overload
+    def step(
+        self,
+        name: str,
+        call: Callable[[], Any],
+        *,
+        request: Any = None,
+        returns: type[T],
+    ) -> T: ...
+
+    def step(
+        self,
+        name: str,
+        call: Callable[[], Any],
+        *,
+        request: Any = None,
+        returns: Any = None,
+    ) -> Any:
+        """Makes a call to the outside world once and returns its answer.
+
+        The answer is stored before this returns, and a later attempt that
+        reaches a step with the same ``name`` and ``request`` gets it without
+        running ``call``. ``request`` is whatever the answer depends on, such
+        as the prompt. After a verifier or a person rejects the output, the
+        next attempt makes every call again.
+
+        The answer comes back as plain JSON data, or as a ``returns`` when one
+        is given. A step that raises, or whose answer is not a ``returns``, is
+        not kept.
+
+        Limit: a crash after the call and before its answer is stored makes the
+        call again, so it can happen twice.
+        """
+        hint = _adapter(returns)
+        step = self._attempt.begin(name, _json_text(request, f"the request of {name}"))
+        if isinstance(step, str):
+            return _answer(step, hint)
+        with _open_step(step):
+            try:
+                answer = _answer_text(name, call(), hint)
+            except Exception as err:
+                step.fail(_reason(err))
+                raise
+        return _answer(step.succeed(answer), hint)
+
+    @overload
+    async def step_async(
+        self, name: str, call: Callable[[], Awaitable[Any]], *, request: Any = None
+    ) -> Any: ...
+
+    @overload
+    async def step_async(
+        self,
+        name: str,
+        call: Callable[[], Awaitable[Any]],
+        *,
+        request: Any = None,
+        returns: type[T],
+    ) -> T: ...
+
+    async def step_async(
+        self,
+        name: str,
+        call: Callable[[], Awaitable[Any]],
+        *,
+        request: Any = None,
+        returns: Any = None,
+    ) -> Any:
+        """``step`` for ``async def`` tasks, where ``call`` returns something to
+        await."""
+        hint = _adapter(returns)
+        step = self._attempt.begin(name, _json_text(request, f"the request of {name}"))
+        if isinstance(step, str):
+            return _answer(step, hint)
+        # Storing waits for the disk, which would hold up the other tasks of
+        # the loop, so a thread does it.
+        with _open_step(step):
+            try:
+                answer = _answer_text(name, await call(), hint)
+            except Exception as err:
+                await asyncio.to_thread(step.fail, _reason(err))
+                raise
+        return _answer(await asyncio.to_thread(step.succeed, answer), hint)
+
+    def record_usage(
+        self, input_tokens: int, output_tokens: int, cost: float | None = None
+    ) -> None:
+        """Adds what a call to a language model used to the step it is in, which
+        ``vetflow task`` and ``vetflow show`` report. Only works inside the
+        ``call`` of a step.
+        """
+        step = _current_step.get()
+        if step is None:
+            raise RuntimeError("record_usage only works inside the call of a step")
+        step.record_usage(input_tokens, output_tokens, cost)
+
+
+@contextlib.contextmanager
+def _open_step(step: _core.OpenStep) -> Iterator[None]:
+    """Sends what ``record_usage`` is told to ``step``."""
+    token = _current_step.set(step)
+    try:
+        yield
+    finally:
+        _current_step.reset(token)
+
+
+def _answer_text(name: str, answer: Any, hint: pydantic.TypeAdapter[Any] | None) -> str:
+    """What the call of a step returned as JSON text, in the shape of ``hint``."""
+    if hint is not None:
+        answer = hint.dump_python(hint.validate_python(answer))
+    return _json_text(answer, f"the answer of {name}")
+
+
+def _answer(text: str, hint: pydantic.TypeAdapter[Any] | None) -> Any:
+    return json.loads(text) if hint is None else hint.validate_json(text)
+
+
+def _reason(err: Exception) -> str:
+    return f"{type(err).__name__}: {err}"
 
 
 @dataclass(frozen=True)
@@ -984,7 +1119,7 @@ class _Spec:
         failures: str,
         feedback: str,
         task_log: _core.TaskLog,
-        spawner: _core.Spawner,
+        attempt: _core.Attempt,
     ) -> concurrent.futures.Future[str]:
         """Starts the body and returns its future. Called by the engine.
 
@@ -1000,7 +1135,7 @@ class _Spec:
             failures,
             feedback,
             task_log,
-            spawner,
+            attempt,
         )
         if self.is_async:
             loop = _event_loop()
@@ -1022,12 +1157,12 @@ class _Spec:
         failures: str,
         feedback: str,
         task_log: _core.TaskLog,
-        spawner: _core.Spawner,
+        attempt: _core.Attempt,
     ) -> str:
         # Each asyncio task has its own copy of the context, so this reaches
         # only the coroutines of this attempt.
         _current_log.set(task_log)
-        kwargs = self._arguments(inputs, params, secrets, failures, feedback, spawner)
+        kwargs = self._arguments(inputs, params, secrets, failures, feedback, attempt)
         return self._output(await self.task.fn(**kwargs))
 
     def _run_plain(
@@ -1039,14 +1174,14 @@ class _Spec:
         failures: str,
         feedback: str,
         task_log: _core.TaskLog,
-        spawner: _core.Spawner,
+        attempt: _core.Attempt,
     ) -> None:
         if not future.set_running_or_notify_cancel():
             return
         _current_log.set(task_log)
         try:
             kwargs = self._arguments(
-                inputs, params, secrets, failures, feedback, spawner
+                inputs, params, secrets, failures, feedback, attempt
             )
             future.set_result(self._output(self.task.fn(**kwargs)))
         except BaseException as err:
@@ -1092,7 +1227,7 @@ class _Spec:
         secrets: dict[str, _core.Secret],
         failures: str,
         feedback: str,
-        spawner: _core.Spawner,
+        attempt: _core.Attempt,
     ) -> dict[str, Any]:
         """The keyword arguments of the body, checked against its type hints."""
         values = {**json.loads(params), **json.loads(inputs)}
@@ -1102,7 +1237,7 @@ class _Spec:
         if self.feedback_param:
             kwargs[self.feedback_param] = Feedback(json.loads(feedback))
         if self.context_param:
-            kwargs[self.context_param] = Context(spawner)
+            kwargs[self.context_param] = Context(attempt)
         return kwargs | _checked(self.inputs, values)
 
     def _output(self, result: Any) -> str:
