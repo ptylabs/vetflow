@@ -435,3 +435,15 @@ fn an_invalid_schema_is_refused_when_the_task_is_declared() {
         "{err}"
     );
 }
+
+#[tokio::test]
+async fn a_run_with_verdicts_can_be_pruned() {
+    let store = TempStore::new();
+    let task =
+        Task::new("n", |_| async { Ok(json!(1)) }).verify("any", |_| async { Ok(Verdict::Pass) });
+    let flow = Flow::new("f").task(task);
+    let run = engine(&store).run(&flow, json!({})).await.unwrap().run_id;
+    let mut s = Store::open(&store.0).unwrap();
+    assert_eq!(s.prune(i64::MAX, false).unwrap().runs, 1);
+    assert!(s.verdicts(&run).unwrap().is_empty());
+}
