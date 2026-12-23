@@ -543,11 +543,12 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let tasks = view::tasks(&history, now);
     let verdicts = store.verdicts(&run_id)?;
     let step_usage = store.step_usage(&run_id)?;
+    let mut budgets = store.budgets(&run_id)?;
     if json {
         let out = serde_json::json!({
             "id": run_id, "project": info.project, "flow": info.flow, "params": params,
             "content": content, "run": run_row, "tasks": tasks, "verdicts": verdicts,
-            "step_usage": step_usage,
+            "step_usage": step_usage, "budgets": budgets,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
@@ -601,6 +602,10 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let every_task = tasks.len();
     let tasks = if all { tasks } else { view::fold(tasks) };
     let hidden = every_task - tasks.len();
+    budgets.retain(|budget| {
+        let listed = |task: &String| tasks.iter().any(|t| t.task == *task);
+        budget.task.as_ref().is_none_or(listed)
+    });
     let usage = view::usage(&verdicts, &step_usage);
     let any_cached = tasks.iter().any(|t| t.cached);
     let mut headers = vec!["TASK", "STATE", "PREV", "ATTEMPT", "STARTED", "DURATION"];
@@ -657,6 +662,11 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
             print!(" and cost {}", output::cost(costs.iter().sum()));
         }
         println!();
+    }
+    if !budgets.is_empty() {
+        let rows: Vec<Vec<String>> = budgets.iter().flat_map(view::budget).collect();
+        let table = output::table(&["BUDGET", "LIMIT", "USED", "LEFT"], &rows);
+        print!("\n{table}");
     }
     for lines in [rejections, reasons] {
         if !lines.is_empty() {

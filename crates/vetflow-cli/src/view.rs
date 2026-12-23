@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
-use vetflow_core::{HistoryEntry, RunState, TaskState, Usage, VerdictEntry};
+use vetflow_core::{BudgetEntry, HistoryEntry, RunState, TaskState, Usage, VerdictEntry};
 
 use crate::output;
 
@@ -276,6 +276,41 @@ pub fn usage(
 /// The tokens of a call, in and out.
 pub fn tokens(used: &Usage) -> u64 {
     u64::from(used.input_tokens) + u64::from(used.output_tokens)
+}
+
+/// The rows that tell how much of a budget was used and is left, one per limit.
+pub fn budget(budget: &BudgetEntry) -> Vec<Vec<String>> {
+    let (limits, used) = (budget.limits, budget.used);
+    let whole = |limit: Option<u64>, used: u64, name: &str| {
+        limit.map(|limit| {
+            let left = limit.saturating_sub(used);
+            [
+                format!("{limit} {name}"),
+                used.to_string(),
+                left.to_string(),
+            ]
+        })
+    };
+    let cost = limits.max_cost().map(|limit| {
+        let left = (limit - used.cost).max(0.0);
+        let limit = format!("{} in cost", output::cost(limit));
+        [limit, output::cost(used.cost), output::cost(left)]
+    });
+    let time = limits.max_time().map(|limit| {
+        let limit = i64::try_from(limit.as_millis()).unwrap_or(i64::MAX);
+        [limit, used.time_ms, limit - used.time_ms].map(output::duration)
+    });
+    let rows = [
+        whole(limits.max_tokens(), used.tokens, "tokens"),
+        cost,
+        time,
+        whole(limits.max_steps(), used.steps, "steps"),
+    ];
+    let owner = budget.task.as_deref().unwrap_or("the whole run");
+    rows.into_iter()
+        .flatten()
+        .map(|[limit, used, left]| vec![owner.to_owned(), limit, used, left])
+        .collect()
 }
 
 /// Whether the attempt is over. A waiting one is, its output is only waiting

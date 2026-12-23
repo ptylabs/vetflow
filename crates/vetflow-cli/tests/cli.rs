@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Flow, Map, OnReject, RunFilter, RunState, Spawned, Store,
-    Task, TaskError, TaskState, Usage, Verdict,
+    Budget, CancellationToken, Daemon, Engine, Flow, Map, OnReject, RunFilter, RunState, Spawned,
+    Store, Task, TaskError, TaskState, Usage, Verdict,
 };
 
 struct TempStore(PathBuf);
@@ -553,6 +553,61 @@ async fn task_lists_the_steps_with_their_time_and_cost() {
         stdout.contains("the calls to models used 120 tokens and cost 0.0015"),
         "{stdout}"
     );
+}
+
+#[tokio::test]
+async fn show_tells_what_is_left_of_each_budget() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-budget-{}.db", std::process::id())),
+    );
+    let agent = |name: &str| {
+        Task::new(name, |ctx| async move {
+            ctx.step("ask", (), |step| async move {
+                step.record_usage(Usage {
+                    input_tokens: 100,
+                    output_tokens: 20,
+                    cost: Some(0.0015),
+                });
+                Ok(json!("by train"))
+            })
+            .await
+        })
+    };
+    let flow = Flow::new("f")
+        .budget(Budget::new().cost(0.05).time(Duration::from_secs(90)))
+        .task(agent("agent").budget(Budget::new().tokens(100).steps(20)))
+        .task(Task::new("list", |_| async { Ok(json!(vec![0; 21])) }))
+        .task(
+            agent("each")
+                .map(Map::over("list", "n"))
+                .after(["list"])
+                .budget(Budget::new().steps(5)),
+        );
+    let run = Engine::new(&store.0).run(&flow, json!({})).await.unwrap();
+    let show = |args: &[&str]| {
+        let (ok, stdout, stderr) = vetflow(&store.0, args);
+        assert!(ok, "{stderr}");
+        let table = stdout.split("BUDGET ").nth(1).unwrap().lines().skip(1);
+        table
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect::<Vec<String>>()
+    };
+    let rows = show(&["show", &run.run_id]);
+    assert_eq!(rows[0], "the whole run 0.0500 in cost 0.0330 0.0170");
+    assert!(rows[1].starts_with("the whole run 1m30s "), "{rows:?}");
+    assert_eq!(
+        rows[2..],
+        ["agent 100 tokens 120 0", "agent 20 steps 1 19"],
+        "the instances that went well are not listed"
+    );
+    let all = show(&["show", &run.run_id, "--all"]);
+    assert_eq!(all.len(), 4 + 21);
+    assert!(all.contains(&"each[20] 5 steps 1 4".to_owned()), "{all:?}");
+
+    let json = json_of(&store.0, &["show", &run.run_id]);
+    assert_eq!(json["budgets"][0]["task"], Value::Null);
+    assert_eq!(json["budgets"][0]["limits"]["time_ms"], 90_000);
+    assert_eq!(json["budgets"][1]["used"]["tokens"], 120);
 }
 
 #[tokio::test]
