@@ -1937,6 +1937,9 @@ impl<'f> Exec<'f> {
         };
         let timeout = task.timeout;
         let token = cancel.clone();
+        // Before the body starts, so that whatever it does has an attempt in
+        // the history, and a process that lost the run never starts it.
+        self.record_task(i, next_attempt, TaskState::Running, None, SCHEDULER, None)?;
         let handle = self.running.spawn(async move {
             let work = async {
                 let result = match timeout {
@@ -1970,7 +1973,7 @@ impl<'f> Exec<'f> {
             secrets,
             spawner: Some(spawner),
         };
-        self.record_task(i, next_attempt, TaskState::Running, None, SCHEDULER, None)
+        Ok(())
     }
 
     /// What the next attempt of task `i` spawns its tasks with.

@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -54,6 +54,30 @@ async fn respects_max_parallel() {
     let report = engine(&store).run(&flow, json!({})).await.unwrap();
     assert_eq!(report.state, RunState::Succeeded);
     assert_eq!(peak.load(Ordering::SeqCst), 2);
+}
+
+/// A process can die at any point of a body, and the history has to say that
+/// the attempt had started.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attempt_is_in_the_history_before_its_body_starts() {
+    let store = TempStore::new();
+    drop(Store::open(&store.0).unwrap());
+    // Open already, since the body has to look as soon as it starts.
+    let reader = Arc::new(Mutex::new(rusqlite::Connection::open(&store.0).unwrap()));
+    let task = Task::new("early", move |ctx| {
+        let started = reader.lock().unwrap().query_row(
+            "SELECT count(*) FROM transitions WHERE run_id = ?1 AND task = 'early' AND state = 'running'",
+            [&ctx.run_id],
+            |row| row.get::<_, i64>(0),
+        );
+        async move { Ok(json!(started?)) }
+    });
+    let flow = Flow::new("f").task(task);
+    // The body and the history used to race, so once is not enough.
+    for _ in 0..20 {
+        let report = engine(&store).run(&flow, json!({})).await.unwrap();
+        assert_eq!(report.outputs["early"], json!(1));
+    }
 }
 
 #[tokio::test]
