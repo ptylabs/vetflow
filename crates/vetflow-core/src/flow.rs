@@ -76,6 +76,7 @@ pub struct TaskCtx {
     pub(crate) logger: Logger,
     pub(crate) spawner: Spawner,
     /// The run's key pair, for the channel of `process` tasks.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) run_key: Arc<RunKey>,
 }
 
