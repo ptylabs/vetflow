@@ -7,16 +7,24 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pyo3::exceptions::{PyLookupError, PyRuntimeError, PyValueError};
+use pyo3::create_exception;
+use pyo3::exceptions::{PyException, PyLookupError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyCFunction, PyDict, PyString, PyTuple};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Error, Flow, Journal, Logger, Map, OnReject, OpenStep,
-    Overlap, Policy, RunIf, RunReport, Schedule, SecretRef, Spawned, Spawner, Step, Task, TaskCtx,
-    TaskError, Usage, Verdict, VerifyCtx,
+    Budget, CancellationToken, Daemon, Engine, Error, Flow, Journal, Logger, Map, OnReject,
+    OpenStep, Overlap, Policy, RunIf, RunReport, Schedule, SecretRef, Spawned, Spawner, Step, Task,
+    TaskCtx, TaskError, Usage, Verdict, VerifyCtx,
 };
+
+create_exception!(
+    vetflow,
+    BudgetExceeded,
+    PyException,
+    "A budget of the task or of the run is used up, so the call was not made."
+);
 
 /// A flow as declared in Python, read from the attributes of `vetflow.Flow`.
 #[derive(FromPyObject)]
@@ -25,6 +33,7 @@ struct FlowSpec {
     name: String,
     max_parallel: usize,
     max_instances: usize,
+    budget: Option<BudgetSpec>,
     policies: Vec<PolicySpec>,
     #[pyo3(attribute("_specs"))]
     tasks: Vec<TaskSpec>,
@@ -52,6 +61,7 @@ struct TaskSpec {
     retries: u32,
     retry_delay: Option<f64>,
     timeout: Option<f64>,
+    budget: Option<BudgetSpec>,
     cache: bool,
     version: String,
     secrets: Vec<(String, SecretSpec)>,
@@ -63,12 +73,23 @@ struct TaskSpec {
     removes: Vec<String>,
     sends_to: Option<Vec<String>>,
     verifiers_send_to: Vec<String>,
+    /// Whether each verifier calls a model.
+    judges: Vec<bool>,
     map: Option<MapSpec>,
     spawned: Option<SpawnedSpec>,
     inner: Option<InnerSpec>,
     instance_key: Py<PyAny>,
     call: Py<PyAny>,
     verify: Py<PyAny>,
+}
+
+/// The limits of `vf.budget`.
+#[derive(FromPyObject)]
+struct BudgetSpec {
+    tokens: Option<u64>,
+    cost: Option<f64>,
+    seconds: Option<f64>,
+    steps: Option<u64>,
 }
 
 /// How a task maps over a list, added with `Task.map`. When it is `keyed`,
@@ -187,7 +208,10 @@ impl Attempt {
         let step = self
             .journal
             .begin(name, request)
-            .map_err(|err| PyValueError::new_err(err.to_string()))?;
+            .map_err(|err| match err.is_over_budget() {
+                true => BudgetExceeded::new_err(err.to_string()),
+                false => PyValueError::new_err(err.to_string()),
+            })?;
         match step {
             Step::Recorded(answer) => {
                 Ok(PyString::new(py, &answer.to_string()).into_any().unbind())
@@ -402,6 +426,9 @@ fn build_flow(spec: FlowSpec) -> PyResult<Flow> {
         .in_project(spec.project)
         .max_parallel(spec.max_parallel)
         .max_instances(spec.max_instances);
+    if let Some(limits) = spec.budget {
+        flow = flow.budget(budget(limits)?);
+    }
     for policy in spec.policies {
         let denied = Policy::deny(policy.label);
         flow = flow.policy(match policy.to {
@@ -413,6 +440,25 @@ fn build_flow(spec: FlowSpec) -> PyResult<Flow> {
         flow = flow.task(task(task_spec)?);
     }
     Ok(flow)
+}
+
+fn budget(spec: BudgetSpec) -> PyResult<Budget> {
+    let mut budget = Budget::new();
+    if let Some(tokens) = spec.tokens {
+        budget = budget.tokens(tokens);
+    }
+    if let Some(cost) = spec.cost {
+        budget = budget.cost(cost);
+    }
+    if let Some(seconds) = spec.seconds {
+        let time = Duration::try_from_secs_f64(seconds)
+            .map_err(|err| PyValueError::new_err(format!("invalid seconds: {err}")))?;
+        budget = budget.time(time);
+    }
+    if let Some(steps) = spec.steps {
+        budget = budget.steps(steps);
+    }
+    Ok(budget)
 }
 
 fn schedule(spec: &ScheduleSpec) -> PyResult<Schedule> {
@@ -490,14 +536,24 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
             .map_err(|err| PyValueError::new_err(format!("invalid timeout: {err}")))?;
         task = task.timeout(timeout);
     }
+    if let Some(limits) = spec.budget {
+        task = task.budget(budget(limits)?);
+    }
     for (name, secret) in spec.secrets {
         task = task.secret(name, secret_ref(secret)?);
     }
     let verify = Arc::new(spec.verify);
-    for (index, name) in spec.verifiers.into_iter().enumerate() {
+    let verifiers = spec.verifiers.into_iter().zip(spec.judges);
+    for (index, (name, is_judge)) in verifiers.enumerate() {
         let verify = Arc::clone(&verify);
         task = task.verify(name, move |check| {
-            verify_python(Arc::clone(&verify), index, check)
+            let verify = Arc::clone(&verify);
+            async move {
+                if is_judge {
+                    check.check_budget()?;
+                }
+                verify_python(verify, index, check).await
+            }
         });
     }
     let (policy, times) = spec.on_reject;
@@ -607,9 +663,7 @@ async fn call_python(
             (inputs, params, secrets, failures, feedback, log, attempt),
         )
     };
-    let output: String = wait_for(start, |result| result.extract())
-        .await
-        .map_err(TaskError::msg)?;
+    let output: String = wait_for(start, |result| result.extract()).await?;
     Ok(serde_json::from_str(&output)?)
 }
 
@@ -627,9 +681,7 @@ async fn verify_python(
     let output = check.output.to_string();
     let inputs = serde_json::to_string(&*check.inputs)?;
     let start = |py: Python<'_>| verify.call1(py, (index, output, inputs));
-    let (feedback, usage): PyVerdict = wait_for(start, |result| result.extract())
-        .await
-        .map_err(TaskError::msg)?;
+    let (feedback, usage): PyVerdict = wait_for(start, |result| result.extract()).await?;
     if let Some((input_tokens, output_tokens, cost)) = usage {
         check.record_usage(Usage {
             input_tokens,
@@ -658,7 +710,7 @@ fn secrets_dict(py: Python<'_>, secrets: Vec<(String, PySecret)>) -> PyResult<Bo
 async fn wait_for<T: Send + 'static>(
     start: impl FnOnce(Python<'_>) -> PyResult<Py<PyAny>>,
     extract: fn(&Bound<'_, PyAny>) -> PyResult<T>,
-) -> Result<T, String> {
+) -> Result<T, TaskError> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let future = Python::attach(|py| -> PyResult<Py<PyAny>> {
         let future = start(py)?;
@@ -668,9 +720,10 @@ async fn wait_for<T: Send + 'static>(
             None,
             None,
             move |args: &Bound<'_, PyTuple>, _: Option<&Bound<'_, PyDict>>| -> PyResult<()> {
+                let py = args.py();
                 let outcome = match args.get_item(0)?.call_method0("result") {
-                    Ok(result) => extract(&result).map_err(|err| err.to_string()),
-                    Err(err) => Err(err.to_string()),
+                    Ok(result) => extract(&result).map_err(|err| task_error(py, &err)),
+                    Err(err) => Err(task_error(py, &err)),
                 };
                 if let Some(sender) = sender
                     .lock()
@@ -685,11 +738,20 @@ async fn wait_for<T: Send + 'static>(
         future.call_method1(py, "add_done_callback", (done,))?;
         Ok(future)
     })
-    .map_err(|err| err.to_string())?;
+    .map_err(|err| TaskError::msg(err.to_string()))?;
     let _cancel = CancelOnDrop(future);
     receiver
         .await
-        .map_err(|_| "the event loop of async tasks stopped".to_string())?
+        .map_err(|_| TaskError::msg("the event loop of async tasks stopped"))?
+}
+
+/// What an exception does to its task. No retry gives back a budget.
+fn task_error(py: Python<'_>, err: &PyErr) -> TaskError {
+    if err.is_instance_of::<BudgetExceeded>(py) {
+        TaskError::fatal(err.to_string())
+    } else {
+        TaskError::msg(err.to_string())
+    }
 }
 
 /// Cancels a `concurrent.futures.Future` when dropped. Once the future has
@@ -742,6 +804,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cli, m)?)?;
     m.add_function(wrap_pyfunction!(to_mermaid, m)?)?;
     m.add_function(wrap_pyfunction!(read_secret, m)?)?;
+    m.add("BudgetExceeded", m.py().get_type::<BudgetExceeded>())?;
     m.add_class::<PySecret>()?;
     m.add_class::<TaskLog>()?;
     m.add_class::<Attempt>()?;

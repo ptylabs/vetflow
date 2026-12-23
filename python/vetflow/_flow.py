@@ -25,6 +25,7 @@ import pydantic
 from pydantic_core import to_jsonable_python
 
 from vetflow import _core, _shape
+from vetflow._budget import Budget
 from vetflow._conditions import Condition
 from vetflow._labels import Policy, names
 from vetflow._verify import Feedback, OnReject, Verifier, _Check, _code_hash
@@ -219,6 +220,12 @@ def _reason(err: Exception) -> str:
     return f"{type(err).__name__}: {err}"
 
 
+def _checked_budget(owner: str, budget: Budget | None) -> Budget | None:
+    if budget is not None and not isinstance(budget, Budget):
+        raise TypeError(f"{owner}: budget takes vf.budget(...), not {budget!r}")
+    return budget
+
+
 @dataclass(frozen=True)
 class _Map:
     """How a task maps over a list, as ``Task.map`` was called."""
@@ -241,6 +248,7 @@ class Task:
         retries: int = 0,
         retry_delay: float | None = None,
         timeout: float | None = None,
+        budget: Budget | None = None,
         version: str | None = None,
         depends_on: Dependency | Iterable[Dependency] = (),
         secrets: Mapping[str, SecretRef] | None = None,
@@ -261,6 +269,7 @@ class Task:
         self.retries = retries
         self.retry_delay = retry_delay
         self.timeout = timeout
+        self.budget = _checked_budget(self.name, budget)
         verify = list(verify)
         for verifier in verify:
             if not isinstance(verifier, Verifier):
@@ -378,6 +387,7 @@ def task(
     retries: int = 0,
     retry_delay: float | None = None,
     timeout: float | None = None,
+    budget: Budget | None = None,
     version: str | None = None,
     depends_on: Dependency | Iterable[Dependency] = (),
     secrets: Mapping[str, SecretRef] | None = None,
@@ -397,7 +407,9 @@ def task(
     parameters are the same. ``retries`` gives extra attempts after an
     error or a timeout, with ``timeout`` in seconds. ``retry_delay`` is the
     wait in seconds before the first retry, 0.2 unless set, and it doubles
-    after each failure. ``version`` replaces the hash of the function's
+    after each failure. ``budget``, made with ``vf.budget``, limits what all the
+    attempts of the task may use together, and using it up is not retried.
+    ``version`` replaces the hash of the function's
     source in the cache key. ``depends_on`` adds tasks that must finish
     first without passing their output, and conditions such as ``vf.when``,
     ``vf.changed`` or ``vf.any_of`` that skip the task unless they hold.
@@ -444,6 +456,7 @@ def task(
             retries=retries,
             retry_delay=retry_delay,
             timeout=timeout,
+            budget=budget,
             version=version,
             depends_on=depends_on,
             secrets=secrets,
@@ -545,6 +558,9 @@ class Flow:
     one run can have together. A list that would pass it fails its task, and so
     does a task that spawns too many.
 
+    ``budget``, made with ``vf.budget``, limits what all the tasks of one run may
+    use together.
+
     ``project`` defaults to the name in the nearest ``pyproject.toml``, and two
     projects never share cached outputs.
 
@@ -559,6 +575,7 @@ class Flow:
         *,
         max_parallel: int = 4,
         max_instances: int = 10_000,
+        budget: Budget | None = None,
         project: str | None = None,
         policies: Iterable[Policy] = (),
     ) -> None:
@@ -573,6 +590,7 @@ class Flow:
         self.tasks = list(tasks)
         self.max_parallel = max_parallel
         self.max_instances = max_instances
+        self.budget = _checked_budget(name, budget)
         self.policies = list(policies)
         for policy in self.policies:
             if not isinstance(policy, Policy):
@@ -864,6 +882,7 @@ class _Spec:
         self.retries = task.retries
         self.retry_delay = task.retry_delay
         self.timeout = task.timeout
+        self.budget = task.budget
         self.cache = task.cache
         self.version = task.version
         self.run_if = task.run_if
@@ -878,6 +897,7 @@ class _Spec:
         self.verifiers_send_to = [
             v.sends_to for v in task.verifiers if v.sends_to is not None
         ]
+        self.judges = [v.sends_to is not None for v in task.verifiers]
         # The parameters, if any, that receive the failed dependencies, the
         # feedback of earlier rejections and the run.
         types = typing.get_type_hints(task.fn)

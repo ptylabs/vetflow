@@ -7,8 +7,9 @@ can be resumed with ``vf.resume`` or by the next ``vf.serve``.
 """
 
 from vetflow import secret
+from vetflow._budget import Budget, budget
 from vetflow._conditions import Condition, any_of, changed, verified, when
-from vetflow._core import Secret, __version__
+from vetflow._core import BudgetExceeded, Secret, __version__
 from vetflow._flow import (
     Context,
     Failures,
@@ -38,6 +39,8 @@ from vetflow._verify import (
 )
 
 __all__ = [
+    "Budget",
+    "BudgetExceeded",
     "Condition",
     "Context",
     "Failures",
@@ -56,6 +59,7 @@ __all__ = [
     "anthropic",
     "any_of",
     "approve",
+    "budget",
     "changed",
     "check",
     "deny",
