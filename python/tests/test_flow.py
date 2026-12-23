@@ -1,6 +1,7 @@
 """End-to-end behaviour of the Python API against a real store file."""
 
 import json
+import re
 import signal
 import sqlite3
 import subprocess
@@ -124,10 +125,12 @@ def count_rows(rows: object) -> int:
 
 
 def test_json_nested_deeper_than_the_store_reads_back_is_refused(store: Path) -> None:
+    # Pydantic stops sooner on Windows, before the engine sees the value.
+    too_nested = "recursion limit|serialization depth"
     report = vf.run(vf.Flow("deep", [too_deep]), store=store)
     assert report.tasks == {"too_deep": "failed"}
-    assert "recursion limit" in failure_reason(store, report.run_id, "too_deep")
-    with pytest.raises(ValueError, match="recursion limit"):
+    assert re.search(too_nested, failure_reason(store, report.run_id, "too_deep"))
+    with pytest.raises(ValueError, match=too_nested):
         vf.run(vf.Flow("deep", [count_rows]), store=store, rows=nested(200))
 
 
@@ -233,6 +236,7 @@ INTERRUPTED_FLOW = textwrap.dedent(
 )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT")
 def test_ctrl_c_leaves_the_run_ready_to_resume(tmp_path: Path, store: Path) -> None:
     script = tmp_path / "flow.py"
     script.write_text(INTERRUPTED_FLOW + "vf.run(flow, store=sys.argv[1])\n")

@@ -106,4 +106,4 @@ def test_a_secret_needs_a_parameter_of_the_same_name() -> None:
 
 
 def test_the_home_folder_is_expanded() -> None:
-    assert vf.secret.file("~/key").location == str(Path.home() / "key")
+    assert Path(vf.secret.file("~/key").location) == Path.home() / "key"
