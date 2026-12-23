@@ -72,7 +72,7 @@ summary-2026-10880 attempt 1 rejected by judge: [...] it says only 'poultry' gro
 summary-2026-11082 attempt 2 rejected by short_enough: more than 30 words
 ...
 
-the verifiers used 125815 tokens and cost 0.1380
+the calls to models used 125815 tokens and cost 0.1380
 ```
 
 `show` lists each task with its state and attempts, and the tokens and cost of

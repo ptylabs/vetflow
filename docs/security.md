@@ -82,17 +82,19 @@ associated data, so a sealed value moved to another run, another output or
 another column does not open.
 
 The data key of a run seals its params, its outputs, the lines its tasks log,
-the reasons in its history (task errors, retries, the reasons people give),
-the feedback of its verdicts and the reason of a pending rejection. The id of
-an output is its BLAKE3 hash keyed with a secret of the store, so it tells
-nothing about the content and two stores cannot tell that they hold the same
-data. Each run keeps its own copy of its outputs, a cache hit included, so no
-run depends on the key of another.
+the requests, answers and errors of their [steps](steps.md), the reasons in its
+history (task errors, retries, the reasons people give), the feedback of its
+verdicts and the reason of a pending rejection. The id of an output is its
+BLAKE3 hash keyed with a secret of the store, so it tells nothing about the
+content and two stores cannot tell that they hold the same data. Each run keeps
+its own copy of its outputs, a cache hit included, so no run depends on the key
+of another.
 
-Names of projects, flows, tasks and verifiers, labels, ids, states, attempts,
-who acted, times, tokens and cost stay readable. They are what scheduling
-needs, and they let `vetflow runs`, `show`, `task`, `watch` and `verify` work
-on a machine without the key, saying that the content cannot be read there.
+Names of projects, flows, tasks, steps and verifiers, labels, ids, states,
+attempts, who acted, times, tokens and cost stay readable. They are what
+scheduling needs, and they let `vetflow runs`, `show`, `task`, `watch` and
+`verify` work on a machine without the key, saying that the content cannot be
+read there.
 
 - **Rotation.** `vetflow key rotate` makes a new master key and seals every
   data key with it again without touching the data. A rotation that stops
@@ -120,15 +122,17 @@ master key is designed but not built.
 
 - Outputs are addressed by a keyed hash of their content, so a modified
   output no longer matches its id. Checking that takes the run's key.
-- The history of each run is a hash chain. A run starts it with the BLAKE3
-  hash of its own record, its project, flow, parameters and creation time.
-  Every transition then stores the hash of the one before it together with
-  its own columns and the verdicts written with it, people's decisions
-  included, and the run keeps the newest hash as its head.
-  `vetflow verify <run>` or `vetflow verify --all` walks the chain again,
-  reads every output back against its id, and names the first transition,
-  verdict or output that no longer matches. The chain covers the sealed
-  bytes, so it checks without the key, and only the outputs are left out.
+- The history of each run is a hash chain. A run starts it with the BLAKE3 hash
+  of its own record, its project, flow, parameters and creation time. Every
+  transition then stores the hash of the one before it together with its own
+  columns, the verdicts written with it, people's decisions included, and the
+  steps stored since the one before. The run keeps the newest hash as its head.
+  `vetflow verify <run>` or `vetflow verify --all` walks the chain again, reads
+  every output back against its id, and names the first transition, verdict,
+  step or output that no longer matches. A step stored after the newest
+  transition is covered once the next one is written. The chain covers the
+  sealed bytes, so it checks without the key, and only the outputs are left
+  out.
 - Approvals and manual actions are signed (Ed25519) with the actor's key, so
   "who approved this" can be proven, not just read.
 
