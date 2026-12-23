@@ -47,7 +47,8 @@ def run(*command: str | Path, **options) -> str:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         **options,
     )
     print(done.stdout, flush=True)
@@ -85,6 +86,8 @@ def main() -> None:
     if "CI" not in os.environ or sys.platform == "linux":
         sys.exit("check_platform.py: only for macOS and Windows runners in CI")
     os.environ.pop("VETFLOW_KEYRING", None)
+    # Windows writes in its old code page otherwise, which lacks what uv prints.
+    sys.stdout.reconfigure(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="vetflow-platform-") as tmp:
         tmp = Path(tmp)
         run("uv", "build", "--wheel", "--out-dir", tmp / "dist", cwd=ROOT)
