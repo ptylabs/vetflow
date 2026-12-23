@@ -107,7 +107,11 @@ vetflow runs
 
 ## Every release after that
 
-1. From a clean checkout, run the script with the kind of version you want,
+1. In Actions, run the Platforms workflow on `main`. It builds the release
+   wheels and runs the tests on macOS and Windows, which CI leaves out. When
+   GitHub cancels a job because it found no free macOS machine, run the failed
+   jobs again.
+2. From a clean checkout, run the script with the kind of version you want,
    `patch`, `minor` or `major`. Add `--dry-run` first to see which version it
    would pick.
 
@@ -122,9 +126,9 @@ vetflow runs
    has no tag yet, and when `schema.sql` changed since the last release
    without a new `STORE_FORMAT`. In that case raise it in its own pull
    request first.
-2. Merge the pull request once CI passes. The Release workflow starts on its
+3. Merge the pull request once CI passes. The Release workflow starts on its
    own and waits for you to approve the `pypi` and `crates-io` environments.
-3. Check the new version from outside as in step 7.
+4. Check the new version from outside as in step 7.
 
 The pull request is opened from your machine and not by a workflow on purpose.
 GitHub does not run CI on pull requests created with the workflow token, and

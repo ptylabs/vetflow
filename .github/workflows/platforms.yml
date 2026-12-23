@@ -1,0 +1,75 @@
+name: Platforms
+
+# Builds the release wheels and runs the tests on macOS and Windows, which CI
+# leaves out. It only runs by hand, before a release, since a macOS runner can
+# take long to appear and would hold every pull request.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The same wheels as release.yml, without publishing them.
+  wheels:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64 }
+          - { os: ubuntu-latest, target: aarch64 }
+          - { os: macos-latest, target: universal2-apple-darwin }
+          - { os: windows-latest, target: x64 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist
+          manylinux: auto
+
+  rust:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    env:
+      VETFLOW_KEYRING: "off"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+        shell: bash
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked --features vetflow-core/schema --no-fail-fast
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets --locked --features vetflow-core/schema -- -D warnings
+
+  # The Python tests against the installed wheel, and then what no test covers
+  # outside Linux, the keyring of the system and a real Ctrl-C.
+  installed:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+        shell: bash
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: python scripts/check_installed.py
+        env:
+          VETFLOW_KEYRING: "off"
+      - if: ${{ !cancelled() }}
+        run: python scripts/check_platform.py
