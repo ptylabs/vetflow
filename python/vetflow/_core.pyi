@@ -11,8 +11,16 @@ class Secret:
 class TaskLog:
     def write(self, line: str) -> None: ...
 
-class Spawner:
+class Attempt:
     def spawn(self, task: str, input: str) -> None: ...
+    def begin(self, name: str, request: str) -> str | OpenStep: ...
+
+class OpenStep:
+    def record_usage(
+        self, input_tokens: int, output_tokens: int, cost: float | None
+    ) -> None: ...
+    def succeed(self, answer: str) -> str: ...
+    def fail(self, error: str) -> None: ...
 
 class _SecretRef(Protocol):
     kind: str
@@ -83,7 +91,7 @@ class _TaskSpec(Protocol):
         failures: str,
         feedback: str,
         task_log: TaskLog,
-        spawner: Spawner,
+        attempt: Attempt,
     ) -> Future[str]: ...
     def verify(
         self, index: int, output: str, inputs: str

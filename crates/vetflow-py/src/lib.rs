@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use pyo3::exceptions::{PyLookupError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyCFunction, PyDict, PyTuple};
+use pyo3::types::{PyCFunction, PyDict, PyString, PyTuple};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Error, Flow, Logger, Map, OnReject, Overlap, Policy, RunIf,
-    RunReport, Schedule, SecretRef, Spawned, Spawner, Task, TaskCtx, TaskError, Usage, Verdict,
-    VerifyCtx,
+    CancellationToken, Daemon, Engine, Error, Flow, Journal, Logger, Map, OnReject, OpenStep,
+    Overlap, Policy, RunIf, RunReport, Schedule, SecretRef, Spawned, Spawner, Step, Task, TaskCtx,
+    TaskError, Usage, Verdict, VerifyCtx,
 };
 
 /// A flow as declared in Python, read from the attributes of `vetflow.Flow`.
@@ -160,14 +160,17 @@ impl TaskLog {
     }
 }
 
-/// What `vf.Context` spawns tasks with. `input` is JSON text.
-#[pyclass(frozen, module = "vetflow", name = "Spawner")]
-struct PySpawner {
+/// The attempt behind a `vf.Context`. Values cross as JSON text.
+#[pyclass(frozen, module = "vetflow")]
+struct Attempt {
     spawner: Spawner,
+    journal: Journal,
+    /// The engine's runtime, to wait on it from a thread of Python.
+    runtime: tokio::runtime::Handle,
 }
 
 #[pymethods]
-impl PySpawner {
+impl Attempt {
     fn spawn(&self, task: &str, input: &str) -> PyResult<()> {
         let input: Value = serde_json::from_str(input)
             .map_err(|err| PyValueError::new_err(format!("the input is not JSON: {err}")))?;
@@ -175,6 +178,83 @@ impl PySpawner {
             .spawn(task, input)
             .map_err(|err| PyRuntimeError::new_err(err.to_string()))
     }
+
+    /// The answer an earlier attempt stored for this call, or the step to
+    /// store it with once the call is made.
+    fn begin(&self, py: Python<'_>, name: &str, request: &str) -> PyResult<Py<PyAny>> {
+        let request: Value = serde_json::from_str(request)
+            .map_err(|err| PyValueError::new_err(format!("the request is not JSON: {err}")))?;
+        let step = self
+            .journal
+            .begin(name, request)
+            .map_err(|err| PyValueError::new_err(err.to_string()))?;
+        match step {
+            Step::Recorded(answer) => {
+                Ok(PyString::new(py, &answer.to_string()).into_any().unbind())
+            }
+            Step::New(step) => {
+                let step = PyStep {
+                    step: Mutex::new(Some(step)),
+                    runtime: self.runtime.clone(),
+                };
+                Ok(Py::new(py, step)?.into_any())
+            }
+        }
+    }
+}
+
+/// A step whose call is being made. `succeed` and `fail` end it, and block
+/// until it is stored.
+#[pyclass(frozen, module = "vetflow", name = "OpenStep")]
+struct PyStep {
+    step: Mutex<Option<OpenStep>>,
+    runtime: tokio::runtime::Handle,
+}
+
+#[pymethods]
+impl PyStep {
+    fn record_usage(
+        &self,
+        input_tokens: u32,
+        output_tokens: u32,
+        cost: Option<f64>,
+    ) -> PyResult<()> {
+        let step = self.step.lock().map_err(|_| step_is_over())?;
+        let step = step.as_ref().ok_or_else(step_is_over)?;
+        step.ctx().record_usage(Usage {
+            input_tokens,
+            output_tokens,
+            cost,
+        });
+        Ok(())
+    }
+
+    /// Stores the answer and returns it as later attempts will get it.
+    fn succeed(&self, py: Python<'_>, answer: &str) -> PyResult<String> {
+        let answer: Value = serde_json::from_str(answer)
+            .map_err(|err| PyValueError::new_err(format!("the answer is not JSON: {err}")))?;
+        let step = self.take()?;
+        py.detach(|| self.runtime.block_on(step.succeed(answer)))
+            .map(|stored| stored.to_string())
+            .map_err(|err| PyRuntimeError::new_err(err.to_string()))
+    }
+
+    fn fail(&self, py: Python<'_>, error: &str) -> PyResult<()> {
+        let step = self.take()?;
+        py.detach(|| self.runtime.block_on(step.fail(error)))
+            .map_err(|err| PyRuntimeError::new_err(err.to_string()))
+    }
+}
+
+impl PyStep {
+    fn take(&self) -> PyResult<OpenStep> {
+        let mut step = self.step.lock().map_err(|_| step_is_over())?;
+        step.take().ok_or_else(step_is_over)
+    }
+}
+
+fn step_is_over() -> PyErr {
+    PyRuntimeError::new_err("the step is over")
 }
 
 /// What a run returns to Python: run id, run state, the state of every task
@@ -515,14 +595,16 @@ async fn call_python(
     let log = TaskLog {
         logger: ctx.logger(),
     };
-    let spawner = PySpawner {
+    let attempt = Attempt {
         spawner: ctx.spawner(),
+        journal: ctx.journal(),
+        runtime: tokio::runtime::Handle::current(),
     };
     let start = |py: Python<'_>| {
         let secrets = secrets_dict(py, secrets)?;
         call.call1(
             py,
-            (inputs, params, secrets, failures, feedback, log, spawner),
+            (inputs, params, secrets, failures, feedback, log, attempt),
         )
     };
     let output: String = wait_for(start, |result| result.extract())
@@ -662,7 +744,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read_secret, m)?)?;
     m.add_class::<PySecret>()?;
     m.add_class::<TaskLog>()?;
-    m.add_class::<PySpawner>()?;
+    m.add_class::<Attempt>()?;
+    m.add_class::<PyStep>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }
