@@ -60,7 +60,7 @@ impl Meter {
 }
 
 /// Tokens and cost of the model calls behind a verdict or a step.
-#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Usage {
     pub input_tokens: u32,
     pub output_tokens: u32,

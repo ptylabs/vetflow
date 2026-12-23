@@ -200,7 +200,7 @@ impl OpenStep {
 }
 
 /// What the call of a step receives.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct StepCtx {
     usage: Meter,
 }
@@ -210,6 +210,11 @@ impl StepCtx {
     /// step even when it fails.
     pub fn record_usage(&self, usage: Usage) {
         self.usage.add(usage);
+    }
+
+    /// What was recorded so far.
+    pub(crate) fn usage(&self) -> Option<Usage> {
+        self.usage.total()
     }
 }
 
