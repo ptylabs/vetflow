@@ -19,6 +19,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Cache, retries with their delay, timeouts | Yes | Yes |
 | Resume after a crash | Yes | Yes |
 | [Calls that a retry does not repeat](steps.md) | `ctx.step` | `ctx.step` and `ctx.step_async` |
+| [Budgets](budgets.md) for tokens, cost, time and steps | `Task::budget` and `Flow::budget` | `budget` on the task and the flow, with `vf.budget` |
 | Daemon with cron schedules | Yes | Yes, `vf.serve` |
 | Secrets from the environment, a file or the OS keyring | Yes | Yes |
 | [Labels on data](labels.md) and policies on where it may go | `labels`, `removes`, `sends_to`, `Flow::policy` | The same options on the task, `policies` with `vf.deny` |

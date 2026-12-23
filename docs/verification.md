@@ -100,7 +100,9 @@ Task::new("summary", |ctx| async move { write_summary(&ctx).await })
 
 A judge from Rust is a verifier like any other, written with the HTTP client
 the program already uses. `check.record_usage` stores the tokens of the call,
-and its cost if you know the prices, with the verdict. This one uses
+and its cost if you know the prices, with the verdict. `check.check_budget` fails
+when the [budget](budgets.md) of the task or the run has nothing left, so call
+it before asking. This one uses
 `reqwest` and the Anthropic API.
 
 ```rust
@@ -113,6 +115,7 @@ and its cost if you know the prices, with the verdict. This one uses
              Answer with pass true or false and a short reason.",
             check.output, check.inputs["source"],
         );
+        check.check_budget()?;
         let reply: Value = http
             .post("https://api.anthropic.com/v1/messages")
             .header("x-api-key", key.expose())

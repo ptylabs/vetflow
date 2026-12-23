@@ -108,6 +108,13 @@ def write_draft(facts: dict, objections: list[str], ctx: vf.Context) -> dict:
 The step also saves money. When a later line of the task fails, or the process
 dies, the retry takes the draft that was already paid for.
 
+Give the task a [budget](../budgets.md), so that a bad night has a price you
+chose. It covers the writer and the judge, over every draft and every retry.
+
+```python
+@vf.task(retries=2, budget=vf.budget(cost=0.10), verify=[CHECKED], on_reject=vf.repair(2))
+```
+
 Put a ceiling on each call too, if the client allows it, and keep the number
 of drafts and of retries small, since they multiply. With a small model, the
 newsroom test spent 0.21 dollars on 34 calls in one night, about six tenths of

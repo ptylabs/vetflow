@@ -69,7 +69,9 @@ says `hit` for the tasks that did not have to run, which is `cached` in
 which labels. When the verifiers or the [steps](steps.md) of a task recorded
 what they used, `show` also gives the tokens and the cost for each task and for
 the whole run, rejected attempts included. A call that a task makes outside a
-step is not counted, since vetflow does not see it. `task` shows the full
+step is not counted, since vetflow does not see it. When a task or the flow has
+a [budget](budgets.md), `show` says how much of it was used and how much is
+left. `task` shows the full
 history of one task and its stored output, with the time of its last attempt
 and the total since the first one, retries and their waits included. `--json`
 gives both as `attempt_ms` and `duration_ms`. When the task made calls in

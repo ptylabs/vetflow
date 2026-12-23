@@ -132,7 +132,7 @@ let answer: String = ctx
 ```
 
 `vetflow show` adds them to what the verifiers used, for each task and for the
-run. With `--json`, `task` also has the request and the answer of every step.
+run, and a [budget](budgets.md) puts a limit on the total. With `--json`, `task` also has the request and the answer of every step.
 
 Requests, answers and errors are encrypted with the key of the run, like its
 outputs, and `vetflow shred` leaves none of them readable. The task's secrets

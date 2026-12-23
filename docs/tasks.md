@@ -569,6 +569,7 @@ closure can take a clone of `ctx.cancel` and stop early when
 | `name` | The task's name, the function's name unless set. |
 | `cache` | Reuse a stored result when the cache key matches. |
 | `retries`, `retry_delay`, `timeout` | Retry on error, waiting `retry_delay` seconds before the first retry (0.2 unless set) and twice as long after each further failure, and fail after a time limit. |
+| `budget` | What all its attempts may use together, see [Limiting what a run spends](budgets.md). |
 | `version` | Replaces the hash of the code in the cache key. |
 | `secrets` | Keys and passwords the task receives, see [Secrets](secrets.md). |
 | `depends_on` | Tasks that must finish first without passing their output, and conditions for tasks that [run only sometimes](conditions.md). |
@@ -577,8 +578,8 @@ closure can take a clone of `ctx.cancel` and stop early when
 
 In Rust each option is a method of `Task`, as in `.cache(true)`,
 `.retries(3)`, `.retry_delay(Duration::from_secs(5))`,
-`.timeout(Duration::from_secs(60))`, `.version("2")`,
+`.timeout(Duration::from_secs(60))`, `.budget(Budget::new().steps(20))`,
+`.version("2")`,
 `.secret(name, source)`, `.run_if(RunIf::AllDone)`, `.verify(name, check)`
 and `.on_reject(OnReject::Repair(2))`. `Task::process` runs another program
-as a task, see [Runners](design/runners.md). Budgets are designed but not
-built, and are described in [Design and roadmap](design/README.md).
+as a task, see [Runners](design/runners.md).

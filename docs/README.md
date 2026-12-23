@@ -47,8 +47,8 @@ retries, pause, cancel, task logs, schedules, the daemon, secrets, the
 supervisor, the Python API, the CLI, process tasks from Rust, flows of
 commands in TOML manifests, verifiers, approval by people, conditions, tasks
 created at runtime, calls that a retry does not repeat, a hash-chained history
-and encryption at rest work today. Budgets for agents are designed but
-not built yet. The API and the store format can change between versions until
+and encryption at rest work today, and so do budgets on what a task or a run
+may spend. The API and the store format can change between versions until
 1.0.
 
 The code, the issues and the roadmap are on
