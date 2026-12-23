@@ -857,12 +857,13 @@ impl Store {
             [before],
         )?;
         // A cache entry whose newest copy was in a deleted run goes with it.
+        // What points at another table goes before it.
         tx.execute_batch(
             "DELETE FROM cache WHERE run_id IN (SELECT id FROM pruned_runs);
+             DELETE FROM verdicts WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM transitions WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM controls WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM logs WHERE run_id IN (SELECT id FROM pruned_runs);
-             DELETE FROM verdicts WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM run_keys WHERE run_id IN (SELECT id FROM pruned_runs);",
         )?;
         let blobs = tx.execute(
