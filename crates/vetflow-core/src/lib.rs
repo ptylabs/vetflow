@@ -13,6 +13,8 @@ mod location;
 mod logs;
 mod process;
 mod replay;
+#[cfg(target_os = "linux")]
+mod sandbox;
 mod schedule;
 mod schema;
 mod secret;
@@ -33,7 +35,7 @@ pub use keys::KeyLocation;
 pub use labels::Policy;
 pub use location::{default_store, older_default_stores};
 pub use logs::{LogEntry, Logger};
-pub use process::Process;
+pub use process::{Allow, Process};
 pub use replay::{Replay, ReplayInfo};
 pub use schedule::{Overlap, Schedule};
 pub use schema::STORE_FORMAT;

@@ -60,6 +60,11 @@ zeroize.workspace = true
 command-fds.workspace = true
 rustix.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock.workspace = true
+libc.workspace = true
+seccompiler.workspace = true
+
 [dev-dependencies]
 proptest.workspace = true
 tokio = { workspace = true, features = ["test-util", "signal"] }

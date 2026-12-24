@@ -3,6 +3,8 @@
 //! runner channel on file descriptor 3.
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::path::Path;
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::time::Duration;
@@ -38,6 +40,52 @@ pub struct Process {
     args: Vec<String>,
     env: BTreeMap<String, String>,
     dir: Option<PathBuf>,
+    // Left out when unset, so that the version of the task stays the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allow: Option<Allow>,
+}
+
+/// What a program may reach besides its own temporary folder and the programs
+/// and libraries of the system. See [`Process::allow`].
+///
+/// ```no_run
+/// use vetflow_core::{Allow, Process};
+///
+/// let resize = Process::new("/srv/app/resize")
+///     .dir("/srv/app")
+///     .allow(Allow::new().read("photos").write("thumbnails"));
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Allow {
+    pub(crate) read: Vec<PathBuf>,
+    pub(crate) write: Vec<PathBuf>,
+    pub(crate) network: bool,
+}
+
+impl Allow {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Lets the program read and run this file, or everything in this folder.
+    /// A relative path starts at the folder the program runs in.
+    pub fn read(mut self, path: impl Into<PathBuf>) -> Self {
+        self.read.push(path.into());
+        self
+    }
+
+    /// Lets the program read and change this file, or everything in this
+    /// folder. It has to exist before the task starts.
+    pub fn write(mut self, path: impl Into<PathBuf>) -> Self {
+        self.write.push(path.into());
+        self
+    }
+
+    /// Lets the program connect to any host, and to this machine.
+    pub fn network(mut self) -> Self {
+        self.network = true;
+        self
+    }
 }
 
 impl Process {
@@ -47,6 +95,7 @@ impl Process {
             args: Vec::new(),
             env: BTreeMap::new(),
             dir: None,
+            allow: None,
         }
     }
 
@@ -74,6 +123,15 @@ impl Process {
     /// Runs the program in this folder instead of a new empty one.
     pub fn dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.dir = Some(dir.into());
+        self
+    }
+
+    /// Denies the program, and those it starts, the files and the network
+    /// that `allow` does not list. Without this it can reach whatever the
+    /// user can. It needs Linux 6.2 or later, and where it cannot be enforced
+    /// the task fails without starting the program.
+    pub fn allow(mut self, allow: Allow) -> Self {
+        self.allow = Some(allow);
         self
     }
 }
@@ -106,19 +164,26 @@ async fn run(process: &Process, ctx: TaskCtx) -> Result<Value, TaskError> {
     let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
     // Kept until the attempt ends, then deleted with what the program left.
     let scratch = tempfile::Builder::new().prefix("vetflow-task-").tempdir()?;
+    let dir = process.dir.as_deref().unwrap_or(scratch.path());
     let mut command = tokio::process::Command::new(&process.program);
     command
         .args(&process.args)
         .env_clear()
         .envs(&process.env)
-        .current_dir(process.dir.as_deref().unwrap_or(scratch.path()))
+        .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     pass_as_fd_3(&mut command, theirs);
-    let mut child = command
-        .spawn()
+    if process.allow.is_some() && !process.env.contains_key("TMPDIR") {
+        command.env("TMPDIR", scratch.path());
+    }
+    let spawned = match &process.allow {
+        Some(allow) => spawn_limited(&mut command, &process.program, allow, dir, scratch.path())?,
+        None => command.spawn(),
+    };
+    let mut child = spawned
         .map_err(|err| TaskError::fatal(format!("cannot start {}: {err}", process.program)))?;
     // The command still holds the program's end of the socket. Dropping it
     // means the channel ends as soon as the program does.
@@ -155,6 +220,42 @@ async fn run(process: &Process, ctx: TaskCtx) -> Result<Value, TaskError> {
             process.program
         ))),
     }
+}
+
+/// Starts the program with no more access than `allow` gives. The limits go on
+/// a thread that only lives for this, since what it starts inherits them and
+/// nothing can lift them afterwards.
+#[cfg(target_os = "linux")]
+fn spawn_limited(
+    command: &mut tokio::process::Command,
+    program: &str,
+    allow: &Allow,
+    dir: &Path,
+    scratch: &Path,
+) -> Result<std::io::Result<tokio::process::Child>, TaskError> {
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::scope(|scope| {
+        let limited = scope.spawn(|| {
+            let _runtime = runtime.enter();
+            crate::sandbox::limit_this_thread(program, allow, dir, scratch)?;
+            Ok(command.spawn())
+        });
+        limited.join().expect("limiting a thread does not panic")
+    })
+    .map_err(|why: String| TaskError::fatal(format!("cannot limit {program}: {why}")))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn spawn_limited(
+    _: &mut tokio::process::Command,
+    program: &str,
+    _: &Allow,
+    _: &Path,
+    _: &Path,
+) -> Result<std::io::Result<tokio::process::Child>, TaskError> {
+    Err(TaskError::fatal(format!(
+        "cannot limit {program}: only Linux can enforce what a program is allowed"
+    )))
 }
 
 /// Runs the attempt over the channel. `None` means the program closed it
