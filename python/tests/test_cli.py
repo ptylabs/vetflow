@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -79,3 +80,35 @@ def test_the_service_starts_the_supervisor_through_python(tmp_path: Path) -> Non
     )
     expected = f'ExecStart="{sys.executable}" "-m" "vetflow" "supervise"'
     assert expected in out.stdout
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux can limit a program")
+def test_a_limited_command_of_a_manifest_starts_from_python(tmp_path: Path) -> None:
+    flows, store = tmp_path / "flows", tmp_path / "runs.db"
+    flows.mkdir()
+    (tmp_path / "secret").write_text("hunter2")
+    script = "cat ../secret; echo tried"
+    (flows / "limited.toml").write_text(
+        '[[schedule]]\ncron = "* * * * * *"\n\n'
+        f'[[task]]\nname = "try"\ncmd = ["/bin/sh", "-c", "{script}"]\nallow = {{}}\n'
+    )
+    serve = subprocess.Popen(
+        [sys.executable, "-m", "vetflow", "--store", str(store), "serve", str(flows)],
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 20
+        runs: list[dict[str, str]] = []
+        while not any(r["state"] in ("succeeded", "failed") for r in runs):
+            assert time.monotonic() < deadline, "no run finished in time"
+            time.sleep(0.2)
+            listed = vetflow("--store", str(store), "--json", "runs")
+            runs = json.loads(listed.stdout) if listed.returncode == 0 else []
+    finally:
+        serve.terminate()
+        serve.wait(timeout=20)
+    done = next(r for r in runs if r["state"] in ("succeeded", "failed"))
+    logs = vetflow("--store", str(store), "logs", f"{done['id']}/try").stdout
+    assert done["state"] == "succeeded", logs
+    assert "tried" in logs
+    assert "hunter2" not in logs

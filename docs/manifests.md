@@ -70,6 +70,7 @@ optional.
 | `dir` | Folder to run in, relative to the manifest's folder, which is the default. |
 | `env` | Variables for the command, whose environment is otherwise empty. |
 | `output` | `log` by default, or `json` to make stdout the task's output. |
+| `allow` | What the command may reach, on Linux only. Without it, whatever the user can. |
 
 ## How the commands run
 
@@ -87,6 +88,23 @@ attempt's log, which `vetflow logs <run>/<task>` shows, and the task has no
 output. With `output = "json"`, stdout must be JSON and becomes the output,
 which the tasks after it receive. Stderr always goes to the log, and an exit
 status other than 0 fails the attempt, which is retried if `retries` allows.
+
+With `allow` a command reaches only the files listed and the programs and
+libraries of the system. `allow = {}` lets it reach nothing else.
+
+```toml
+[[task]]
+name = "thumbnails"
+cmd = ["./resize.sh"]
+allow = { read = ["resize.sh", "photos"], write = ["thumbnails"], network = false }
+```
+
+`read`, `write` and `network` may be left out. Relative paths start at the
+folder the command runs in, which is not readable itself unless listed. Where
+the limits cannot be enforced the task fails without running the command.
+[Runners](design/runners.md#limiting-what-a-program-can-reach) has the details
+and what each system enforces. When vetflow was installed with `pip`, the
+command can also read the folders of that Python installation.
 
 The [example](https://github.com/ptylabs/vetflow/blob/main/examples/manifests/files.toml)
 counts the files of its folder every minute in one task and passes the number
