@@ -141,6 +141,13 @@ def run(
     store: str | PathLike[str] | None,
     run_id: str | None = None,
 ) -> tuple[str, str, list[tuple[str, str]], str]: ...
+def replay(
+    flow: _FlowSpec,
+    run_id: str,
+    start: str | None,
+    live: bool,
+    store: str | PathLike[str] | None,
+) -> tuple[str, str, list[tuple[str, str]], str]: ...
 def serve(
     flows: list[_FlowSpec], store: str | PathLike[str] | None, max_runs: int | None
 ) -> None: ...
