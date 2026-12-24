@@ -21,6 +21,7 @@
 - [Crashes and resume](durability.md)
 - [Calls that are not repeated](steps.md)
 - [Limiting what a run spends](budgets.md)
+- [Running a run again without its calls](replay.md)
 - [Projects and the store](store.md)
 - [Secrets](secrets.md)
 - [Where data may go](labels.md)

@@ -88,7 +88,8 @@ file, store it somewhere and return where it is.
   attempt makes every call again. The answers led to an output that was not
   good, and repeating them would lead to the same one.
 - A new run starts with nothing. To share results between runs, use
-  [the cache](cache.md).
+  [the cache](cache.md), and to run an old one again with its answers,
+  [a replay](replay.md).
 
 ## A call can still happen twice
 

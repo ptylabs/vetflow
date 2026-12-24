@@ -763,8 +763,39 @@ def resume(
     return _run(flow, store, "{}", run_id)
 
 
+def replay(
+    flow: Flow,
+    run_id: str,
+    *,
+    start: Task | str | None = None,
+    live: bool = False,
+    store: str | os.PathLike[str] | None = None,
+) -> Report:
+    """Runs a finished run again as a new one, with the parameters it had and
+    the answers that its steps and judges recorded, and returns how it went.
+
+    The code of the tasks runs, but no step makes its call. The first one that
+    the old run has no answer for, because the code or a prompt changed, fails
+    the new run and the reason of its task names it. No secret is read either,
+    and a task gets ``[redacted]`` in place of each. With ``live`` the calls
+    without an answer are made and the secrets are read.
+
+    With ``start`` only that task and those that depend on it run, and the
+    others keep how they ended in the old run.
+
+    Limit: what a task does outside its steps happens again, and a task that
+    waited for a person waits again.
+    """
+    name = start.name if isinstance(start, Task) else start
+    return _report(_core.replay(flow, run_id, name, live, store))
+
+
 def _run(flow: Flow, store: Any, params: str, run_id: str | None) -> Report:
-    run_id, state, tasks, outputs = _core.run(flow, params, store, run_id)
+    return _report(_core.run(flow, params, store, run_id))
+
+
+def _report(ended: tuple[str, str, list[tuple[str, str]], str]) -> Report:
+    run_id, state, tasks, outputs = ended
     return Report(run_id, state, dict(tasks), json.loads(outputs))
 
 

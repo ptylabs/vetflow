@@ -18,6 +18,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
 use crate::budget::Accounts;
+use crate::replay::Replaying;
 use crate::secret::{redact_text, redact_value};
 use crate::store::{MAX_NESTING, millis, now_ms, too_deep};
 use crate::verify::Meter;
@@ -85,8 +86,11 @@ pub struct Journal {
     /// The verifier that makes the calls, `None` for the body.
     pub(crate) verifier: Option<String>,
     pub(crate) secrets: Vec<Arc<Secret>>,
-    /// The answers that earlier attempts left.
-    pub(crate) recorded: Arc<HashMap<Call, Value>>,
+    /// The answers that earlier attempts left, or the run being replayed. A
+    /// call that only failed there has its error.
+    pub(crate) recorded: Arc<HashMap<Call, Result<Value, String>>>,
+    /// Set in a replay that makes no calls.
+    pub(crate) replay: Option<Arc<Replaying>>,
     /// How many times this attempt has made each call, by step and request.
     pub(crate) made: Arc<Mutex<HashMap<(String, String), u32>>>,
     pub(crate) accounts: Accounts,
@@ -132,8 +136,14 @@ impl Journal {
             request,
             nth,
         };
-        if let Some(answer) = self.recorded.get(&call) {
-            return Ok(Step::Recorded(answer.clone()));
+        match self.recorded.get(&call) {
+            Some(Ok(answer)) => return Ok(Step::Recorded(answer.clone())),
+            Some(Err(error)) => return Err(TaskError::msg(error)),
+            None => {}
+        }
+        if let Some(replay) = &self.replay {
+            let message = replay.diverge(self.node, &call, &self.recorded);
+            return Err(TaskError::fatal(message));
         }
         self.accounts.take_step()?;
         Ok(Step::New(OpenStep {

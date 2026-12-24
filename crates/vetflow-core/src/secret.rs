@@ -15,6 +15,12 @@ pub const REDACTED: &str = "[redacted]";
 pub struct Secret(SecretString);
 
 impl Secret {
+    /// Stands for a secret nobody read, with the text that replaces its value
+    /// wherever it would be stored.
+    pub(crate) fn redacted() -> Self {
+        Self(SecretString::from(REDACTED))
+    }
+
     pub fn expose(&self) -> &str {
         self.0.expose_secret()
     }

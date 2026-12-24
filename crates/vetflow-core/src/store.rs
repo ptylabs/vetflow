@@ -16,7 +16,7 @@ use crate::journal::{Call, NewStep, StepEntry};
 use crate::keys::{self, Key, KeyLocation};
 use crate::logs::{LogEntry, LogLine};
 use crate::verify::{NewVerdict, Usage, Verdict, VerdictEntry};
-use crate::{Error, Overlap, RunState, TaskState, schema};
+use crate::{Error, Overlap, Replay, ReplayInfo, RunState, TaskState, schema};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -177,6 +177,8 @@ pub struct TaskSnapshot {
 pub struct RunInfo {
     pub project: String,
     pub flow: String,
+    /// The run it replays, if it is a replay.
+    pub replay: Option<ReplayInfo>,
 }
 
 /// Whether the content of a run (params, outputs, logs, reasons, feedback)
@@ -530,7 +532,44 @@ impl Store {
     ) -> Result<String, Error> {
         let master = self.master()?.clone();
         let tx = self.conn.transaction()?;
-        let id = insert_run(&tx, &master, project, flow, params, cause)?;
+        let id = insert_run(&tx, &master, project, flow, params, cause, None)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Creates the run that replays the finished run `run_id`, with the same
+    /// params, and returns its id. [`Engine::resume`](crate::Engine::resume)
+    /// executes it, or a daemon that has the flow.
+    pub fn replay(&mut self, run_id: &str, replay: &Replay) -> Result<String, Error> {
+        let info = self.run_info(run_id)?;
+        if !self.run_state(run_id)?.is_some_and(|s| s.is_terminal()) {
+            return Err(Error::RunNotFinished(run_id.into()));
+        }
+        if let Some(from) = &replay.from
+            && !self.task_states(run_id)?.iter().any(|t| t.task == *from)
+        {
+            return Err(Error::InvalidFlow(format!(
+                "run {run_id} has no task `{from}` to replay from"
+            )));
+        }
+        let params = self.params(run_id)?;
+        let of = ReplayInfo {
+            run: run_id.into(),
+            from: replay.from.clone(),
+            live: replay.live,
+        };
+        let master = self.master()?.clone();
+        let cause = format!("replay of run {run_id}");
+        let tx = self.conn.transaction()?;
+        let id = insert_run(
+            &tx,
+            &master,
+            &info.project,
+            &info.flow,
+            &params,
+            Some(&cause),
+            Some(&of),
+        )?;
         tx.commit()?;
         Ok(id)
     }
@@ -656,7 +695,7 @@ impl Store {
             tx.commit()?;
             return Ok(Fired::Skipped);
         }
-        let id = insert_run(&tx, &master, project, flow, params, Some(name))?;
+        let id = insert_run(&tx, &master, project, flow, params, Some(name), None)?;
         tx.commit()?;
         Ok(Fired::Started(id))
     }
@@ -697,16 +736,21 @@ impl Store {
     }
 
     pub fn run_info(&self, run_id: &str) -> Result<RunInfo, Error> {
-        let row: Option<(String, String)> = self
-            .conn
+        self.conn
             .query_row(
-                "SELECT project, flow FROM runs WHERE id = ?1",
+                "SELECT project, flow, replay_of, replay_from, replay_live
+                 FROM runs WHERE id = ?1",
                 [run_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| {
+                    Ok(RunInfo {
+                        project: r.get(0)?,
+                        flow: r.get(1)?,
+                        replay: replay_at(r, 2)?,
+                    })
+                },
             )
-            .optional()?;
-        let (project, flow) = row.ok_or_else(|| Error::RunNotFound(run_id.into()))?;
-        Ok(RunInfo { project, flow })
+            .optional()?
+            .ok_or_else(|| Error::RunNotFound(run_id.into()))
     }
 
     /// The params a run was started with, opened with its key.
@@ -1140,24 +1184,80 @@ impl Store {
     }
 
     /// The answers that the next attempt of `task` can take instead of
-    /// calling again, which are those since its last rejected output.
+    /// calling again, which are those since its last rejected output. In a
+    /// replay, those of the old run at the same point come with them, and the
+    /// calls that only failed there with their error.
     pub(crate) fn recorded_answers(
         &self,
         run_id: &str,
         task: &str,
-    ) -> Result<HashMap<Call, Value>, Error> {
+    ) -> Result<HashMap<Call, Result<Value, String>>, Error> {
+        let round = self.rejected_attempts(run_id, task)?.len();
+        let mut answers = match self.run_info(run_id)?.replay {
+            Some(replay) => self.answers_of_round(&replay.run, task, round)?,
+            None => HashMap::new(),
+        };
+        let own = self.own_answers(run_id, task, round)?;
+        answers.extend(own.into_iter().filter(|(_, result)| result.is_ok()));
+        Ok(answers)
+    }
+
+    /// What the calls of `task` answered between its rejection number `round`
+    /// and the next one. A replay has the answers of the run it replays too.
+    fn answers_of_round(
+        &self,
+        run_id: &str,
+        task: &str,
+        round: usize,
+    ) -> Result<HashMap<Call, Result<Value, String>>, Error> {
+        let mut answers = match self.run_info(run_id)?.replay {
+            Some(replay) => self.answers_of_round(&replay.run, task, round)?,
+            None => HashMap::new(),
+        };
+        answers.extend(self.own_answers(run_id, task, round)?);
+        Ok(answers)
+    }
+
+    /// The attempts of `task` whose output was rejected, oldest first.
+    fn rejected_attempts(&self, run_id: &str, task: &str) -> Result<Vec<u32>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT name, nth, request, answer FROM steps
-             WHERE run_id = ?1 AND task = ?2 AND answer IS NOT NULL
-               AND attempt > (SELECT COALESCE(MAX(attempt), 0) FROM verdicts
-                              WHERE run_id = ?1 AND task = ?2 AND passed = 0)",
+            "SELECT DISTINCT attempt FROM verdicts
+             WHERE run_id = ?1 AND task = ?2 AND passed = 0 ORDER BY attempt",
         )?;
-        let mut rows = stmt.query([run_id, task])?;
+        let attempts = stmt.query_map([run_id, task], |r| r.get(0))?;
+        Ok(attempts.collect::<Result<_, _>>()?)
+    }
+
+    /// The answers of one round that are in the journal of `run_id` itself. A
+    /// call that failed and was made again has its answer.
+    fn own_answers(
+        &self,
+        run_id: &str,
+        task: &str,
+        round: usize,
+    ) -> Result<HashMap<Call, Result<Value, String>>, Error> {
+        let rejected = self.rejected_attempts(run_id, task)?;
+        let after = match round.checked_sub(1) {
+            None => Some(0),
+            Some(before) => rejected.get(before).copied(),
+        };
+        let Some(after) = after else {
+            return Ok(HashMap::new());
+        };
+        let until = rejected.get(round).copied().unwrap_or(u32::MAX);
+        // Failures first, so that an answer to the same call replaces them.
+        let mut stmt = self.conn.prepare(
+            "SELECT name, nth, request, answer, error FROM steps
+             WHERE run_id = ?1 AND task = ?2 AND attempt > ?3 AND attempt <= ?4
+             ORDER BY answer IS NOT NULL, seq",
+        )?;
+        let mut rows = stmt.query(params![run_id, task, after, until])?;
         let mut opener = TextOpener::new(self, run_id);
         let mut answers = HashMap::new();
         while let Some(r) = rows.next()? {
             let request: Vec<u8> = r.get(2)?;
-            let answer: Vec<u8> = r.get(3)?;
+            let answer: Option<Vec<u8>> = r.get(3)?;
+            let error: Option<Vec<u8>> = r.get(4)?;
             let call = Call {
                 step: r.get(0)?,
                 nth: r.get(1)?,
@@ -1165,10 +1265,13 @@ impl Store {
                     .open(Some(&request), REQUEST_CONTEXT)?
                     .unwrap_or_default(),
             };
-            let answer = opener
-                .open(Some(&answer), ANSWER_CONTEXT)?
-                .unwrap_or_default();
-            answers.insert(call, serde_json::from_str(&answer)?);
+            let result = match opener.open(answer.as_deref(), ANSWER_CONTEXT)? {
+                Some(answer) => Ok(serde_json::from_str(&answer)?),
+                None => Err(opener
+                    .open(error.as_deref(), STEP_ERROR_CONTEXT)?
+                    .unwrap_or_default()),
+            };
+            answers.insert(call, result);
         }
         Ok(answers)
     }
@@ -1421,21 +1524,19 @@ impl Store {
         // One read transaction, so a run still being written is checked as
         // of a single moment.
         let tx = self.conn.unchecked_transaction()?;
-        let run: Option<(String, String, Vec<u8>, i64, String)> = tx
-            .query_row(
-                "SELECT project, flow, params, created_at, head FROM runs WHERE id = ?1",
-                [run_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )
-            .optional()?;
-        let (project, flow, params, created_at, head) =
-            run.ok_or_else(|| Error::RunNotFound(run_id.into()))?;
+        let info = self.run_info(run_id)?;
+        let (params, created_at, head): (Vec<u8>, i64, String) = tx.query_row(
+            "SELECT params, created_at, head FROM runs WHERE id = ?1",
+            [run_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
         let mut prev = chain::start(&chain::RunRecord {
             id: run_id,
-            project: &project,
-            flow: &flow,
+            project: &info.project,
+            flow: &info.flow,
             params: &params,
             created_at,
+            replay: info.replay.as_ref(),
         });
         // The chain covers what is stored, sealed, so it needs no key. Only
         // the outputs are opened, and without the run's key they are not
@@ -1589,7 +1690,7 @@ impl Store {
     }
 
     /// The last run of the same flow and params that succeeded before
-    /// `run_id`, when `task` had the same output there as it has in `run_id`.
+    /// `run_id`, or before the run it replays, when `task` had the same output there as it has in `run_id`.
     /// Limit: params are encrypted, so it opens those of each earlier run
     /// until some match, which is slow after thousands of runs with others.
     pub(crate) fn same_output_before(
@@ -1598,14 +1699,18 @@ impl Store {
         task: &str,
     ) -> Result<Option<String>, Error> {
         let params = self.params(run_id)?;
+        let mut original = run_id.to_owned();
+        while let Some(replay) = self.run_info(&original)?.replay {
+            original = replay.run;
+        }
         let mut stmt = self.conn.prepare(
             "SELECT r.id FROM runs r JOIN runs this ON this.id = ?1
              WHERE r.project = this.project AND r.flow = this.flow AND r.id < this.id
-               AND (SELECT state FROM transitions
+               AND r.replay_of IS NULL AND (SELECT state FROM transitions
                     WHERE run_id = r.id AND task IS NULL ORDER BY seq DESC LIMIT 1) = ?2
              ORDER BY r.id DESC",
         )?;
-        let earlier = stmt.query_map([run_id, RunState::Succeeded.as_str()], |r| {
+        let earlier = stmt.query_map([original.as_str(), RunState::Succeeded.as_str()], |r| {
             r.get::<_, String>(0)
         })?;
         for id in earlier {
@@ -1862,7 +1967,7 @@ pub(crate) enum Fired {
 fn has_unfinished_run(conn: &Connection, project: &str, flow: &str) -> Result<bool, Error> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM active_runs a JOIN runs r ON r.id = a.run_id
-                        WHERE r.project = ?1 AND r.flow = ?2)",
+                        WHERE r.project = ?1 AND r.flow = ?2 AND r.replay_of IS NULL)",
         [project, flow],
         |r| r.get(0),
     )?)
@@ -1875,6 +1980,7 @@ fn insert_run(
     flow: &str,
     params: &Value,
     cause: Option<&str>,
+    replay: Option<&ReplayInfo>,
 ) -> Result<String, Error> {
     if too_deep(params) {
         return Err(Error::TooDeep("the params".into()));
@@ -1889,11 +1995,23 @@ fn insert_run(
         flow,
         params: &params,
         created_at,
+        replay,
     });
     conn.execute(
-        "INSERT INTO runs (id, project, flow, params, created_at, head)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![id, project, flow, params, created_at, head],
+        "INSERT INTO runs (id, project, flow, params, created_at, head,
+                           replay_of, replay_from, replay_live)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            id,
+            project,
+            flow,
+            params,
+            created_at,
+            head,
+            replay.map(|r| &r.run),
+            replay.and_then(|r| r.from.as_ref()),
+            replay.is_some_and(|r| r.live),
+        ],
     )?;
     conn.execute("INSERT INTO active_runs (run_id) VALUES (?1)", [&id])?;
     conn.execute(
@@ -1959,6 +2077,18 @@ fn stored_bytes(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Ve
         }
         other => Some(format!("{other:?}").into_bytes()),
     })
+}
+
+/// The replay in three columns of a row of `runs` from `first` on.
+fn replay_at(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Option<ReplayInfo>> {
+    let Some(run) = row.get(first)? else {
+        return Ok(None);
+    };
+    Ok(Some(ReplayInfo {
+        run,
+        from: row.get(first + 1)?,
+        live: row.get(first + 2)?,
+    }))
 }
 
 /// The usage in three columns of a row from `first` on.

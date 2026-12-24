@@ -8,6 +8,11 @@ CREATE TABLE runs (
     flow        TEXT NOT NULL,
     params      BLOB NOT NULL,              -- JSON, sealed with the run's key
     created_at  INTEGER NOT NULL,           -- unix ms
+    -- For a replay, the run whose answers it takes, which may be deleted since,
+    -- the task it starts from, NULL for all, and whether it may make new calls.
+    replay_of   TEXT,
+    replay_from TEXT,
+    replay_live INTEGER NOT NULL DEFAULT 0,
     -- The hash of the newest transition, or of this row's own columns before
     -- the first one. See the hash chain in chain.rs.
     head        TEXT NOT NULL

@@ -15,8 +15,8 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
     Budget, CancellationToken, Daemon, Engine, Error, Flow, Journal, Logger, Map, OnReject,
-    OpenStep, Overlap, Policy, RunIf, RunReport, Schedule, SecretRef, Spawned, Spawner, Step, Task,
-    TaskCtx, TaskError, Usage, Verdict, VerifyCtx,
+    OpenStep, Overlap, Policy, Replay, RunIf, RunReport, Schedule, SecretRef, Spawned, Spawner,
+    Step, Task, TaskCtx, TaskError, Usage, Verdict, VerifyCtx,
 };
 
 create_exception!(
@@ -312,10 +312,41 @@ fn run(
     let flow = build_flow(flow)?;
     let params: Value = serde_json::from_str(&params)
         .map_err(|err| PyValueError::new_err(format!("params are not JSON: {err}")))?;
+    execute(py, start_or_resume(&engine, &flow, params, run_id))
+}
 
+/// Replays `run_id` as a new run and blocks until that one ends, like `run`.
+#[pyfunction]
+#[pyo3(signature = (flow, run_id, start, live, store))]
+fn replay(
+    py: Python<'_>,
+    flow: FlowSpec,
+    run_id: String,
+    start: Option<String>,
+    live: bool,
+    store: Option<PathBuf>,
+) -> PyResult<Report> {
+    let engine = Engine::new(store_or_default(store)?);
+    let flow = build_flow(flow)?;
+    let mut how = Replay::new();
+    if let Some(task) = start {
+        how = how.from(task);
+    }
+    if live {
+        how = how.live();
+    }
+    execute(py, engine.replay(&flow, &run_id, how))
+}
+
+/// Waits for a run, or for the exception of a signal, which leaves it to be
+/// resumed.
+fn execute(
+    py: Python<'_>,
+    run: impl Future<Output = Result<RunReport, Error>> + Send,
+) -> PyResult<Report> {
     let outcome = block_on(py, async {
         tokio::select! {
-            result = start_or_resume(&engine, &flow, params, run_id) => Ok(result),
+            result = run => Ok(result),
             interrupt = interrupted() => Err(interrupt),
         }
     })?;
@@ -802,6 +833,7 @@ fn to_py_err(err: Error) -> PyErr {
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run, m)?)?;
+    m.add_function(wrap_pyfunction!(replay, m)?)?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
     m.add_function(wrap_pyfunction!(cli, m)?)?;
     m.add_function(wrap_pyfunction!(to_mermaid, m)?)?;
