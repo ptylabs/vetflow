@@ -54,3 +54,8 @@ zeroize = "1.9.2"
 # Same version as [workspace.package]. crates.io needs it to publish the crates.
 vetflow-core = { path = "crates/vetflow-core", version = "0.5.0", default-features = false }
 vetflow-cli = { path = "crates/vetflow-cli", version = "0.5.0" }
+
+[profile.dev]
+# Backtraces keep their line numbers, and the build folder takes less than half
+# the disk. For a debugger, build with CARGO_PROFILE_DEV_DEBUG=full.
+debug = "line-tables-only"
