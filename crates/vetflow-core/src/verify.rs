@@ -6,10 +6,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::TaskError;
 use crate::budget::Accounts;
+use crate::journal::{Journal, StepCtx};
 
 /// What a verifier says about an output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,26 +31,37 @@ pub struct VerifyCtx {
     pub output: Arc<Value>,
     pub inputs: Arc<BTreeMap<String, Value>>,
     pub params: Arc<Value>,
-    pub(crate) usage: Meter,
+    pub(crate) journal: Journal,
 }
 
 impl VerifyCtx {
-    /// Adds what a call to a model provider used to this verdict, which
-    /// stores it. A verifier that calls twice records twice.
-    /// Limit: a verifier that fails with an error stores no verdict, so what
-    /// it recorded is lost with it.
-    pub fn record_usage(&self, usage: Usage) {
-        self.usage.add(usage);
+    /// Makes a call to the outside world once, like [`TaskCtx::step`]. It is
+    /// stored among the steps of the task as `<verifier>/<name>`, counts
+    /// against the same [budget](crate::Budget), and is answered from the
+    /// store when a later attempt gives the verifier the same `request`.
+    ///
+    /// [`TaskCtx::step`]: crate::TaskCtx::step
+    pub async fn step<T, F, Fut>(
+        &self,
+        name: &str,
+        request: impl Serialize,
+        call: F,
+    ) -> Result<T, TaskError>
+    where
+        T: Serialize + DeserializeOwned,
+        F: FnOnce(StepCtx) -> Fut,
+        Fut: Future<Output = Result<T, TaskError>>,
+    {
+        self.journal.step(name, request, call).await
     }
 
-    /// Fails when the [budget](crate::Budget) of the task or of the run is
-    /// used up. A verifier that calls a model asks before it does.
-    pub fn check_budget(&self) -> Result<(), TaskError> {
-        self.usage.accounts.check()
+    /// A copy of the journal, for code that runs apart from the verifier.
+    pub fn journal(&self) -> Journal {
+        self.journal.clone()
     }
 }
 
-/// Adds up what the calls behind a verdict or a step used, here and in the
+/// Adds up what the calls of a step used, here and in the
 /// budgets they count for.
 #[derive(Clone, Default)]
 pub(crate) struct Meter {
@@ -78,7 +92,7 @@ impl Meter {
     }
 }
 
-/// Tokens and cost of the model calls behind a verdict or a step.
+/// Tokens and cost of the model calls of a step.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Usage {
     pub input_tokens: u32,
@@ -144,8 +158,6 @@ pub struct VerdictEntry {
     pub took_ms: i64,
     /// Unix ms.
     pub at: i64,
-    /// What the model calls behind it used, if the verifier recorded it.
-    pub usage: Option<Usage>,
 }
 
 /// A verdict about to be stored.
@@ -153,7 +165,6 @@ pub(crate) struct NewVerdict {
     pub verifier: String,
     pub verdict: Verdict,
     pub took_ms: i64,
-    pub usage: Option<Usage>,
 }
 
 #[cfg(feature = "schema")]

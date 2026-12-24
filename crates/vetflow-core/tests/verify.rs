@@ -9,7 +9,7 @@ use std::time::Duration;
 use common::TempStore;
 use serde_json::{Value, json};
 use vetflow_core::{
-    Engine, Flow, OnReject, RunFilter, RunState, Store, Task, TaskError, TaskState, Usage, Verdict,
+    Engine, Flow, OnReject, RunFilter, RunState, Store, Task, TaskError, TaskState, Verdict,
     VerifyCtx,
 };
 
@@ -73,45 +73,6 @@ async fn repair_gives_the_task_every_earlier_rejection_until_it_passes() {
         .unwrap();
     let passed: Vec<(u32, bool)> = verdicts.iter().map(|v| (v.attempt, v.passed)).collect();
     assert_eq!(passed, [(1, false), (2, false), (3, true)]);
-}
-
-#[tokio::test]
-async fn a_verdict_keeps_the_tokens_and_cost_its_verifier_recorded() {
-    let store = TempStore::new();
-    let flow = Flow::new("f").task(
-        Task::new("draft", |_| async { Ok(json!("text")) })
-            .verify("free", |_| async { Ok(Verdict::Pass) })
-            .verify("judge", |ctx| async move {
-                // Two calls, and only the second was given prices.
-                ctx.record_usage(Usage {
-                    input_tokens: 100,
-                    output_tokens: 10,
-                    cost: None,
-                });
-                ctx.record_usage(Usage {
-                    input_tokens: 50,
-                    output_tokens: 5,
-                    cost: Some(0.25),
-                });
-                Ok(Verdict::Pass)
-            }),
-    );
-    let report = engine(&store).run(&flow, json!({})).await.unwrap();
-    assert_eq!(report.tasks["draft"], TaskState::Verified);
-
-    let verdicts = Store::open(&store.0)
-        .unwrap()
-        .verdicts(&report.run_id)
-        .unwrap();
-    assert_eq!(verdicts[0].usage, None);
-    assert_eq!(
-        verdicts[1].usage,
-        Some(Usage {
-            input_tokens: 150,
-            output_tokens: 15,
-            cost: Some(0.25),
-        })
-    );
 }
 
 #[tokio::test]

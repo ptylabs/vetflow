@@ -73,8 +73,6 @@ struct TaskSpec {
     removes: Vec<String>,
     sends_to: Option<Vec<String>>,
     verifiers_send_to: Vec<String>,
-    /// Whether each verifier calls a model.
-    judges: Vec<bool>,
     map: Option<MapSpec>,
     spawned: Option<SpawnedSpec>,
     inner: Option<InnerSpec>,
@@ -185,6 +183,13 @@ impl TaskLog {
 #[pyclass(frozen, module = "vetflow")]
 struct Attempt {
     spawner: Spawner,
+    calls: Calls,
+}
+
+/// What stores the steps of a body or of a verifier.
+#[pyclass(frozen, module = "vetflow")]
+#[derive(Clone)]
+struct Calls {
     journal: Journal,
     /// The engine's runtime, to wait on it from a thread of Python.
     runtime: tokio::runtime::Handle,
@@ -200,6 +205,13 @@ impl Attempt {
             .map_err(|err| PyRuntimeError::new_err(err.to_string()))
     }
 
+    fn begin(&self, py: Python<'_>, name: &str, request: &str) -> PyResult<Py<PyAny>> {
+        self.calls.begin(py, name, request)
+    }
+}
+
+#[pymethods]
+impl Calls {
     /// The answer an earlier attempt stored for this call, or the step to
     /// store it with once the call is made.
     fn begin(&self, py: Python<'_>, name: &str, request: &str) -> PyResult<Py<PyAny>> {
@@ -543,17 +555,11 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
         task = task.secret(name, secret_ref(secret)?);
     }
     let verify = Arc::new(spec.verify);
-    let verifiers = spec.verifiers.into_iter().zip(spec.judges);
-    for (index, (name, is_judge)) in verifiers.enumerate() {
+    for (index, name) in spec.verifiers.into_iter().enumerate() {
         let verify = Arc::clone(&verify);
         task = task.verify(name, move |check| {
             let verify = Arc::clone(&verify);
-            async move {
-                if is_judge {
-                    check.check_budget()?;
-                }
-                verify_python(verify, index, check).await
-            }
+            async move { verify_python(verify, index, check).await }
         });
     }
     let (policy, times) = spec.on_reject;
@@ -653,8 +659,10 @@ async fn call_python(
     };
     let attempt = Attempt {
         spawner: ctx.spawner(),
-        journal: ctx.journal(),
-        runtime: tokio::runtime::Handle::current(),
+        calls: Calls {
+            journal: ctx.journal(),
+            runtime: tokio::runtime::Handle::current(),
+        },
     };
     let start = |py: Python<'_>| {
         let secrets = secrets_dict(py, secrets)?;
@@ -667,12 +675,9 @@ async fn call_python(
     Ok(serde_json::from_str(&output)?)
 }
 
-/// What a Python verifier gives back: the feedback of a rejection or `None`,
-/// and the input tokens, output tokens and cost of its model calls, if any.
-type PyVerdict = (Option<String>, Option<(u32, u32, Option<f64>)>);
-
 /// Runs the Python verifier at `index` on the output, on a thread of its own
-/// like a body. An exception in it fails the attempt.
+/// like a body, which gives back the feedback of a rejection or `None`. An
+/// exception in it fails the attempt.
 async fn verify_python(
     verify: Arc<Py<PyAny>>,
     index: usize,
@@ -680,15 +685,12 @@ async fn verify_python(
 ) -> Result<Verdict, TaskError> {
     let output = check.output.to_string();
     let inputs = serde_json::to_string(&*check.inputs)?;
-    let start = |py: Python<'_>| verify.call1(py, (index, output, inputs));
-    let (feedback, usage): PyVerdict = wait_for(start, |result| result.extract()).await?;
-    if let Some((input_tokens, output_tokens, cost)) = usage {
-        check.record_usage(Usage {
-            input_tokens,
-            output_tokens,
-            cost,
-        });
-    }
+    let calls = Calls {
+        journal: check.journal(),
+        runtime: tokio::runtime::Handle::current(),
+    };
+    let start = |py: Python<'_>| verify.call1(py, (index, output, inputs, calls));
+    let feedback: Option<String> = wait_for(start, |result| result.extract()).await?;
     Ok(match feedback {
         None => Verdict::Pass,
         Some(feedback) => Verdict::Reject(feedback),

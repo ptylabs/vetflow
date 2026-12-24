@@ -13,6 +13,8 @@ from typing import Any, Literal
 
 import pydantic
 
+from vetflow import _core
+
 
 class Feedback(list[str]):
     """Why earlier outputs of the task were rejected, oldest first, as
@@ -24,13 +26,14 @@ class Feedback(list[str]):
 
 
 class _Check:
-    """What one verifier call receives, and what its model calls used."""
+    """What one verifier call receives."""
 
     def __init__(
         self,
         output: Any,
         hint: pydantic.TypeAdapter[Any] | None,
         inputs: dict[str, Any],
+        calls: _core.Calls,
     ) -> None:
         # The output as plain JSON data.
         self.output = output
@@ -38,13 +41,8 @@ class _Check:
         self.hint = hint
         # The outputs of the tasks it ran after, by task name.
         self.inputs = inputs
-        self.usage: tuple[int, int, float | None] | None = None
-
-    def record_usage(
-        self, input_tokens: int, output_tokens: int, cost: float | None
-    ) -> None:
-        """Stores what the verifier's model call used with its verdict."""
-        self.usage = (input_tokens, output_tokens, cost)
+        # Stores its calls to a model as steps of the task.
+        self.calls = calls
 
 
 class Verifier:

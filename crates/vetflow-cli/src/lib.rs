@@ -606,7 +606,6 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
         let listed = |task: &String| tasks.iter().any(|t| t.task == *task);
         budget.task.as_ref().is_none_or(listed)
     });
-    let usage = view::usage(&verdicts, &step_usage);
     let any_cached = tasks.iter().any(|t| t.cached);
     let mut headers = vec!["TASK", "STATE", "PREV", "ATTEMPT", "STARTED", "DURATION"];
     if any_cached {
@@ -616,13 +615,13 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     if any_labels {
         headers.push("LABELS");
     }
-    if !usage.is_empty() {
+    if !step_usage.is_empty() {
         headers.extend(["TOKENS", "COST"]);
     }
     let rows: Vec<Vec<String>> = tasks
         .into_iter()
         .map(|t| {
-            let used = usage.get(t.task.as_str());
+            let used = step_usage.get(t.task.as_str());
             let mut row = vec![
                 t.task,
                 t.state,
@@ -638,8 +637,8 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
                 let labels = t.labels.join(", ");
                 row.push(output::or_dash((!labels.is_empty()).then_some(labels)));
             }
-            if !usage.is_empty() {
-                row.push(output::or_dash(used.map(|u| u.tokens.to_string())));
+            if !step_usage.is_empty() {
+                row.push(output::or_dash(used.map(|u| view::tokens(u).to_string())));
                 row.push(output::or_dash(used.and_then(|u| u.cost).map(output::cost)));
             }
             row
@@ -654,9 +653,9 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
             "{hidden} that succeeded or have not started are not listed, `vetflow show {run_id} --all` lists them"
         );
     }
-    if !usage.is_empty() {
-        let tokens: u64 = usage.values().map(|u| u.tokens).sum();
-        let costs: Vec<f64> = usage.values().filter_map(|u| u.cost).collect();
+    if !step_usage.is_empty() {
+        let tokens: u64 = step_usage.values().map(view::tokens).sum();
+        let costs: Vec<f64> = step_usage.values().filter_map(|u| u.cost).collect();
         print!("\nthe calls to models used {tokens} tokens");
         if !costs.is_empty() {
             print!(" and cost {}", output::cost(costs.iter().sum()));

@@ -169,7 +169,8 @@ def test_a_judge_is_not_asked_once_the_budget_is_used_up(
     # A check calls nobody, so it still runs.
     assert len(checked) == 3
     reason = failure_reason(store, report.run_id, "text")
-    assert reason == "verifier `judge`: the task used up its budget of 200 tokens"
+    used_up = "BudgetExceeded: the task used up its budget of 200 tokens"
+    assert reason == f"verifier `judge`: {used_up}"
 
 
 @pytest.mark.parametrize(

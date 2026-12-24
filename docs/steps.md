@@ -131,7 +131,8 @@ let answer: String = ctx
     .await?;
 ```
 
-`vetflow show` adds them to what the verifiers used, for each task and for the
+A [judge](verification.md) stores its calls the same way, so they are in the
+list too, with names such as `judge/ask`. `vetflow show` adds everything up, for each task and for the
 run, and a [budget](budgets.md) puts a limit on the total. With `--json`, `task` also has the request and the answer of every step.
 
 Requests, answers and errors are encrypted with the key of the run, like its

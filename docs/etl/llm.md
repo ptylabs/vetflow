@@ -89,7 +89,7 @@ runs without a key.
 ## Count the money
 
 Every call costs something, including the drafts that were rejected and the
-attempts that failed. The judge's calls are stored with its verdicts. Put the
+attempts that failed. `vf.judge` stores what its calls used by itself. Put the
 writer's calls in a [step](../steps.md) and record what each one used, and
 `vetflow show` adds everything up for the run.
 

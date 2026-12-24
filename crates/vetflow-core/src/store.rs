@@ -1211,7 +1211,8 @@ impl Store {
         Ok(steps)
     }
 
-    /// What the steps of each task of a run used, over all its attempts. Tasks
+    /// What the steps of each task of a run and of its verifiers used, over
+    /// all its attempts. Tasks
     /// whose steps recorded nothing are left out.
     pub fn step_usage(&self, run_id: &str) -> Result<BTreeMap<String, Usage>, Error> {
         let mut stmt = self.conn.prepare(
@@ -1323,18 +1324,15 @@ impl Store {
         let mut calls = CallsOf::new();
         // The time of a step says when an interrupted attempt was still alive.
         let mut stmt = self.conn.prepare(
-            "SELECT task, attempt, 1, started_at + took_ms, input_tokens, output_tokens, cost
-             FROM steps WHERE run_id = ?1
-             UNION ALL
-             SELECT task, attempt, 0, 0, input_tokens, output_tokens, cost
-             FROM verdicts WHERE run_id = ?1",
+            "SELECT task, attempt, started_at + took_ms, input_tokens, output_tokens, cost
+             FROM steps WHERE run_id = ?1",
         )?;
         let mut rows = stmt.query([run_id])?;
         while let Some(r) = rows.next()? {
             let (spent, last): &mut (Spent, i64) = calls.entry((r.get(0)?, r.get(1)?)).or_default();
-            spent.steps += r.get::<_, u64>(2)?;
-            *last = (*last).max(r.get(3)?);
-            if let Some(usage) = usage_at(r, 4)? {
+            spent.steps += 1;
+            *last = (*last).max(r.get(2)?);
+            if let Some(usage) = usage_at(r, 3)? {
                 spent.add(usage);
             }
         }
@@ -1393,8 +1391,7 @@ impl Store {
     /// feedback is `None`, as [`Store::content`] tells.
     pub fn verdicts(&self, run_id: &str) -> Result<Vec<VerdictEntry>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT seq, task, attempt, verifier, passed, feedback, took_ms, at,
-                    input_tokens, output_tokens, cost
+            "SELECT seq, task, attempt, verifier, passed, feedback, took_ms, at
              FROM verdicts WHERE run_id = ?1 ORDER BY seq",
         )?;
         let mut rows = stmt.query([run_id])?;
@@ -1412,7 +1409,6 @@ impl Store {
                 feedback,
                 took_ms: r.get(6)?,
                 at: r.get(7)?,
-                usage: usage_at(r, 8)?,
             });
         }
         Ok(verdicts)
@@ -1454,8 +1450,7 @@ impl Store {
         let mut verdicts: BTreeMap<i64, Vec<(i64, Value)>> = BTreeMap::new();
         {
             let mut stmt = tx.prepare(
-                "SELECT seq, transition, task, attempt, verifier, passed, feedback, took_ms, at,
-                        input_tokens, output_tokens, cost
+                "SELECT seq, transition, task, attempt, verifier, passed, feedback, took_ms, at
                  FROM verdicts WHERE run_id = ?1 ORDER BY seq",
             )?;
             let mut rows = stmt.query([run_id])?;
@@ -1471,9 +1466,6 @@ impl Store {
                     feedback: feedback.as_deref(),
                     took_ms: r.get(7)?,
                     at: r.get(8)?,
-                    input_tokens: r.get(9)?,
-                    output_tokens: r.get(10)?,
-                    cost: r.get(11)?,
                 }
                 .content();
                 verdicts
@@ -2082,9 +2074,6 @@ fn append(
             feedback: feedback.as_deref(),
             took_ms: v.took_ms,
             at,
-            input_tokens: v.usage.map(|u| u.input_tokens),
-            output_tokens: v.usage.map(|u| u.output_tokens),
-            cost: v.usage.and_then(|u| u.cost),
         })
         .collect();
     let contents: Vec<Value> = records.iter().map(chain::VerdictRecord::content).collect();
@@ -2119,23 +2108,12 @@ fn append(
     }
     let mut stmt = conn.prepare(
         "INSERT INTO verdicts (run_id, transition, task, attempt, verifier, passed, feedback,
-                               took_ms, at, input_tokens, output_tokens, cost)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                               took_ms, at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
     for v in &records {
         stmt.execute(params![
-            t.run_id,
-            seq,
-            v.task,
-            v.attempt,
-            v.verifier,
-            v.passed,
-            v.feedback,
-            v.took_ms,
-            v.at,
-            v.input_tokens,
-            v.output_tokens,
-            v.cost,
+            t.run_id, seq, v.task, v.attempt, v.verifier, v.passed, v.feedback, v.took_ms, v.at,
         ])?;
     }
     conn.execute(
@@ -2680,7 +2658,6 @@ mod tests {
             verifier: "v".into(),
             verdict: Verdict::Reject("no".into()),
             took_ms: 1,
-            usage: None,
         };
         assert!(store.claim_run(&run, "a", Duration::ZERO).unwrap());
         store.record(&started, "a").unwrap();

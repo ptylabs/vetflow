@@ -487,3 +487,87 @@ async fn instances_do_not_share_their_answers() {
     assert_eq!(report.outputs["fetch"], json!(["oslo", "lima"]));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
+
+/// A verifier that asks the world about the output and passes from the
+/// attempt `from` on.
+fn asks_about(task: Task, name: &'static str, world: &World, from: u32) -> Task {
+    let world = world.clone();
+    task.verify(name, move |check| {
+        let world = world.clone();
+        async move {
+            let ask = |_| async move { world.ask(name).await };
+            let _: String = check.step("ask", &*check.output, ask).await?;
+            Ok(match check.attempt >= from {
+                true => Verdict::Pass,
+                false => Verdict::Reject("not yet".into()),
+            })
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_verifier_takes_the_answers_an_earlier_attempt_left() {
+    let (store, world) = (TempStore::new(), World::default());
+    // The body makes the same call under the name the verifier gives it.
+    let task = agent(&world, |ctx, world| async move {
+        let ask = |_| world.ask("body");
+        let _: String = ctx.step("ask", "text", ask).await?;
+        Ok(json!("text"))
+    });
+    let task = asks_about(task, "first", &world, 1).verify("second", |check| async move {
+        match check.attempt {
+            1 => Err(TaskError::msg("the provider is down")),
+            _ => Ok(Verdict::Pass),
+        }
+    });
+    let flow = Flow::new("f").task(task.retries(1));
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+
+    assert_eq!(report.tasks["agent"], TaskState::Verified);
+    assert_eq!(world.asked(), ["body", "first"]);
+    let s = open(&store);
+    let steps = s.steps(&report.run_id, "agent").unwrap();
+    let seen: Vec<_> = steps.iter().map(|s| (s.attempt, &*s.step)).collect();
+    assert_eq!(seen, [(1, "ask"), (1, "first/ask")]);
+    assert_eq!(steps[1].request, Some(json!("text")));
+    assert_eq!(s.verify(&report.run_id).unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_rejected_output_makes_the_verifiers_ask_again() {
+    let (store, world) = (TempStore::new(), World::default());
+    let task = agent(&world, |_, _| async { Ok(json!("text")) });
+    let task = asks_about(task, "judge", &world, 2).on_reject(OnReject::Retry(1));
+    let flow = Flow::new("f").task(task);
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+
+    assert_eq!(report.tasks["agent"], TaskState::Verified);
+    assert_eq!(world.asked(), ["judge", "judge"]);
+}
+
+#[tokio::test]
+async fn a_process_that_died_while_verifying_does_not_ask_again() {
+    let (store, world) = (TempStore::new(), World::default());
+    let checked = |slow: bool| {
+        let task = agent(&world, |_, _| async { Ok(json!("text")) });
+        let task = asks_about(task, "first", &world, 1);
+        Flow::new("f").task(task.verify("second", move |_| async move {
+            if slow {
+                std::future::pending::<()>().await;
+            }
+            Ok(Verdict::Pass)
+        }))
+    };
+    let (e, flow) = (engine(&store), checked(true));
+    let died = tokio::time::timeout(Duration::from_millis(300), e.run(&flow, json!({})));
+    assert!(died.await.is_err());
+    assert_eq!(world.asked(), ["first"]);
+
+    let run = open(&store).runs(1, Default::default()).unwrap().remove(0);
+    let report = engine(&store)
+        .resume(&checked(false), &run.id)
+        .await
+        .unwrap();
+    assert_eq!(report.tasks["agent"], TaskState::Verified);
+    assert_eq!(world.asked(), ["first"]);
+}

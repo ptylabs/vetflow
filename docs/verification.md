@@ -99,11 +99,11 @@ Task::new("summary", |ctx| async move { write_summary(&ctx).await })
 ```
 
 A judge from Rust is a verifier like any other, written with the HTTP client
-the program already uses. `check.record_usage` stores the tokens of the call,
-and its cost if you know the prices, with the verdict. `check.check_budget` fails
-when the [budget](budgets.md) of the task or the run has nothing left, so call
-it before asking. This one uses
-`reqwest` and the Anthropic API.
+the program already uses. Make the call inside `check.step`, which works like
+[the steps of a task](steps.md). The answer is stored, so a later attempt with
+the same output does not pay for it again, the tokens are recorded with it, and
+the call is not made when the [budget](budgets.md) of the task or of the run is
+used up. This one uses `reqwest` and the Anthropic API.
 
 ```rust
 .verify("judge", move |check| {
@@ -115,32 +115,36 @@ it before asking. This one uses
              Answer with pass true or false and a short reason.",
             check.output, check.inputs["source"],
         );
-        check.check_budget()?;
-        let reply: Value = http
-            .post("https://api.anthropic.com/v1/messages")
-            .header("x-api-key", key.expose())
-            .header("anthropic-version", "2023-06-01")
-            .json(&json!({
-                "model": "claude-haiku-5-5",
-                "max_tokens": 1024,
-                "messages": [{"role": "user", "content": prompt}],
-                "tools": [{"name": "verdict", "input_schema": {
-                    "type": "object",
-                    "properties": {"reason": {"type": "string"}, "pass": {"type": "boolean"}},
-                    "required": ["reason", "pass"],
-                }}],
-                "tool_choice": {"type": "tool", "name": "verdict"},
-            }))
-            .send().await?
-            .error_for_status()?
-            .json().await?;
-        let tokens = |field: &str| reply["usage"][field].as_u64().unwrap_or(0) as u32;
-        check.record_usage(Usage {
-            input_tokens: tokens("input_tokens"),
-            output_tokens: tokens("output_tokens"),
-            cost: None,
+        let request = json!({
+            "model": "claude-haiku-5-5",
+            "max_tokens": 1024,
+            "messages": [{"role": "user", "content": prompt}],
+            "tools": [{"name": "verdict", "input_schema": {
+                "type": "object",
+                "properties": {"reason": {"type": "string"}, "pass": {"type": "boolean"}},
+                "required": ["reason", "pass"],
+            }}],
+            "tool_choice": {"type": "tool", "name": "verdict"},
         });
-        let answer = &reply["content"][0]["input"];
+        let answer: Value = check
+            .step("ask", &request, |step| async {
+                let reply: Value = http
+                    .post("https://api.anthropic.com/v1/messages")
+                    .header("x-api-key", key.expose())
+                    .header("anthropic-version", "2023-06-01")
+                    .json(&request)
+                    .send().await?
+                    .error_for_status()?
+                    .json().await?;
+                let tokens = |field: &str| reply["usage"][field].as_u64().unwrap_or(0) as u32;
+                step.record_usage(Usage {
+                    input_tokens: tokens("input_tokens"),
+                    output_tokens: tokens("output_tokens"),
+                    cost: None,
+                });
+                Ok(reply["content"][0]["input"].clone())
+            })
+            .await?;
         Ok(match answer["pass"].as_bool() {
             Some(true) => Verdict::Pass,
             Some(false) => Verdict::Reject(answer["reason"].as_str().unwrap_or("").into()),
@@ -253,21 +257,28 @@ answer, 1024 by default.
 ## What is stored
 
 Every verdict is stored with the verifier's name, whether it passed, its
-feedback and how long it took. A judge also stores the input and output
-tokens of its call, and its cost when its model was given `price`, the cost
-of a million input tokens and of a million output tokens, in whatever
+feedback and how long it took.
+
+The call of a judge is stored as a [step](steps.md) of the task it checks,
+named after the judge, such as `judge/ask`. It keeps the question, the answer,
+the input and output tokens, and the cost when the model was given `price`, the
+cost of a million input tokens and of a million output tokens, in whatever
 currency you give it. Take the numbers from the provider's price list, since
-they change.
+they change. The question holds the output and what `sees` adds to it, and is
+encrypted like them.
 
 Providers report tokens but not money, so without a price only the tokens are
 stored, and vetflow keeps no price list that would go stale. From Rust,
-`Store::verdicts(run_id)` reads them back, and the `verdicts` table of the
-store holds them for any other tool.
+`Store::verdicts(run_id)` reads the verdicts back and `Store::steps(run_id, task)`
+the calls. The `verdicts` and `steps` tables of the store hold them for any
+other tool.
 
 ```sql
-SELECT task, attempt, verifier, passed, input_tokens, output_tokens, cost
-FROM verdicts WHERE run_id = '01JF...' ORDER BY seq;
+SELECT task, attempt, name, input_tokens, output_tokens, cost
+FROM steps WHERE run_id = '01JF...' ORDER BY seq;
 ```
 
 A crash while the verifiers run only repeats the verifiers, because the
-output is already stored.
+output is already stored, and a judge that had its answer is not asked again.
+The same happens when another verifier fails with an error and the retry gives
+the same output. After a rejection every judge is asked again.

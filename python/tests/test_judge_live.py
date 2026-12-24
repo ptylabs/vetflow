@@ -63,7 +63,8 @@ def test_a_real_judge_passes_a_faithful_summary_and_rejects_a_wrong_one(
     assert report.tasks["wrong"] == "failed"
     by_task = {v["task"]: v for v in history.verdicts(store, report.run_id)}
     assert not by_task["wrong"]["passed"] and by_task["wrong"]["feedback"]
+    usage = history.vetflow_json(store, "show", report.run_id)["step_usage"]
     assert all(
-        v["usage"]["input_tokens"] > 0 and v["usage"]["output_tokens"] > 0
-        for v in by_task.values()
+        used["input_tokens"] > 0 and used["output_tokens"] > 0
+        for used in (usage["faithful"], usage["wrong"])
     )

@@ -506,10 +506,6 @@ class Report:
 
 
 # Task states in the order a report counts them.
-# What a Python verifier gives the engine: the feedback of a rejection or None,
-# and the input tokens, output tokens and cost of its model calls, if any.
-_Verdict = tuple[str | None, tuple[int, int, float | None] | None]
-
 _TASK_STATES = [
     "done",
     "verified",
@@ -897,7 +893,6 @@ class _Spec:
         self.verifiers_send_to = [
             v.sends_to for v in task.verifiers if v.sends_to is not None
         ]
-        self.judges = [v.sends_to is not None for v in task.verifiers]
         # The parameters, if any, that receive the failed dependencies, the
         # feedback of earlier rejections and the run.
         types = typing.get_type_hints(task.fn)
@@ -1209,16 +1204,16 @@ class _Spec:
 
     # Called from an engine thread, like ``call``.
     def verify(  # pragma: no cover
-        self, index: int, output: str, inputs: str
-    ) -> concurrent.futures.Future[_Verdict]:
+        self, index: int, output: str, inputs: str, calls: _core.Calls
+    ) -> concurrent.futures.Future[str | None]:
         """Starts verifier ``index`` on the output and inputs, as JSON text, on
         a daemon thread and returns its future: the feedback of a rejection or
-        None, and what its model calls used. Called by the engine.
+        None. ``calls`` stores its calls to a model. Called by the engine.
         """
-        future: concurrent.futures.Future[_Verdict] = concurrent.futures.Future()
+        future: concurrent.futures.Future[str | None] = concurrent.futures.Future()
         threading.Thread(
             target=self._run_verifier,
-            args=(future, index, output, inputs),
+            args=(future, index, output, inputs, calls),
             name=f"vetflow {self.name} verifier",
             daemon=True,
         ).start()
@@ -1226,17 +1221,17 @@ class _Spec:
 
     def _run_verifier(
         self,
-        future: concurrent.futures.Future[_Verdict],
+        future: concurrent.futures.Future[str | None],
         index: int,
         output: str,
         inputs: str,
+        calls: _core.Calls,
     ) -> None:
         if not future.set_running_or_notify_cancel():
             return
         try:
-            check = _Check(json.loads(output), self.output, json.loads(inputs))
-            feedback = self.task.verifiers[index].fn(check)
-            future.set_result((feedback, check.usage))
+            check = _Check(json.loads(output), self.output, json.loads(inputs), calls)
+            future.set_result(self.task.verifiers[index].fn(check))
         except BaseException as err:
             future.set_exception(err)
 

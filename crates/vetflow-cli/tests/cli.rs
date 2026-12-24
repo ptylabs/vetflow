@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use vetflow_core::{
     Budget, CancellationToken, Daemon, Engine, Flow, Map, OnReject, RunFilter, RunState, Spawned,
-    Store, Task, TaskError, TaskState, Usage, Verdict,
+    StepCtx, Store, Task, TaskError, TaskState, Usage, Verdict,
 };
 
 struct TempStore(PathBuf);
@@ -445,11 +445,15 @@ async fn show_tells_what_was_rejected_and_what_the_verifiers_cost() {
             )
             .after(["source"])
             .verify("judge", |check| async move {
-                check.record_usage(Usage {
-                    input_tokens: 100,
-                    output_tokens: 20,
-                    cost: Some(0.0015),
-                });
+                let ask = |step: StepCtx| async move {
+                    step.record_usage(Usage {
+                        input_tokens: 100,
+                        output_tokens: 20,
+                        cost: Some(0.0015),
+                    });
+                    Ok(())
+                };
+                check.step("ask", &*check.output, ask).await?;
                 Ok(if *check.output == json!(0) {
                     Verdict::Reject("the date is wrong".into())
                 } else {
@@ -484,7 +488,9 @@ async fn show_tells_what_was_rejected_and_what_the_verifiers_cost() {
 
     let show = json_of(&store.0, &["show", &run]);
     assert_eq!(show["verdicts"].as_array().unwrap().len(), 2);
-    assert_eq!(show["verdicts"][0]["usage"]["input_tokens"], 100);
+    assert_eq!(show["step_usage"]["summary"]["input_tokens"], 200);
+    let task = json_of(&store.0, &["task", &format!("{run}/summary")]);
+    assert_eq!(task["steps"][0]["step"], "judge/ask");
 }
 
 #[tokio::test]

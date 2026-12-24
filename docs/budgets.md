@@ -35,7 +35,7 @@ let flow = Flow::new("research")
 | --- | --- |
 | `tokens` | The tokens that steps and judges record, input and output together. |
 | `cost` | What those calls cost, in the currency they record it in. |
-| `steps` | The calls made with `ctx.step`, without those answered from an earlier attempt. |
+| `steps` | The calls made with `ctx.step` and those of judges, without those answered from an earlier attempt. |
 | `seconds`, `time` in Rust | The time with an attempt of the task running. |
 
 vetflow only knows about a call that goes through a [step](steps.md), and only
@@ -90,7 +90,7 @@ def sources(topic: str, ctx: vf.Context) -> list[str]:
 ```
 
 When the output goes to a judge, leave room for it, because a judge is not
-asked once the tokens or the cost are used up, and the task fails. A `vf.check`
+asked once the tokens, the cost or the steps are used up, and the task fails. A `vf.check`
 or a `vf.schema` calls nobody and still runs.
 
 When the budget of a flow is used up, tasks that make no calls still run, so a

@@ -56,7 +56,8 @@ impl Budget {
         self
     }
 
-    /// Calls made with [`crate::TaskCtx::step`]. Those answered from an
+    /// Calls that the task makes with [`crate::TaskCtx::step`] and its
+    /// verifiers with [`crate::VerifyCtx::step`]. Those answered from an
     /// earlier attempt do not count.
     pub fn steps(mut self, steps: u64) -> Self {
         self.steps = Some(steps);
@@ -328,13 +329,6 @@ impl Account {
 pub(crate) struct Accounts(pub Vec<Arc<Account>>);
 
 impl Accounts {
-    /// Fails when a budget leaves no room for another call to a model.
-    pub fn check(&self) -> Result<(), TaskError> {
-        self.0
-            .iter()
-            .try_for_each(|account| account.check(&account.state()))
-    }
-
     /// Counts a step that is about to make its call, or fails when it may not.
     pub fn take_step(&self) -> Result<(), TaskError> {
         for account in &self.0 {

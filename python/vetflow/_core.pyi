@@ -13,6 +13,9 @@ class Secret:
 class TaskLog:
     def write(self, line: str) -> None: ...
 
+class Calls:
+    def begin(self, name: str, request: str) -> str | OpenStep: ...
+
 class Attempt:
     def spawn(self, task: str, input: str) -> None: ...
     def begin(self, name: str, request: str) -> str | OpenStep: ...
@@ -91,7 +94,6 @@ class _TaskSpec(Protocol):
     removes: list[str]
     sends_to: list[str] | None
     verifiers_send_to: list[str]
-    judges: list[bool]
     map: _MapSpec | None
     spawned: _SpawnedSpec | None
     inner: _InnerSpec | None
@@ -108,8 +110,8 @@ class _TaskSpec(Protocol):
         attempt: Attempt,
     ) -> Future[str]: ...
     def verify(
-        self, index: int, output: str, inputs: str
-    ) -> Future[tuple[str | None, tuple[int, int, float | None] | None]]: ...
+        self, index: int, output: str, inputs: str, calls: Calls
+    ) -> Future[str | None]: ...
 
 class _PolicySpec(Protocol):
     @property

@@ -88,9 +88,6 @@ pub(crate) struct VerdictRecord<'a> {
     pub feedback: Option<&'a [u8]>,
     pub took_ms: i64,
     pub at: i64,
-    pub input_tokens: Option<u32>,
-    pub output_tokens: Option<u32>,
-    pub cost: Option<f64>,
 }
 
 impl VerdictRecord<'_> {
@@ -103,9 +100,6 @@ impl VerdictRecord<'_> {
             self.feedback.map(digest),
             self.took_ms,
             self.at,
-            self.input_tokens,
-            self.output_tokens,
-            self.cost,
         ])
     }
 }
