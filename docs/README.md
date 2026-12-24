@@ -42,11 +42,12 @@ Everything outside the last part works in the current release.
 
 ## Status
 
-vetflow is at an early stage, in version 0.3. The engine, the cache, resume,
+vetflow is at an early stage, in version 0.5. The engine, the cache, resume,
 retries, pause, cancel, task logs, schedules, the daemon, secrets, the
 supervisor, the Python API, the CLI, process tasks from Rust, flows of
-commands in TOML manifests, verifiers, approval by people, a hash-chained
-history and encryption at rest work today. Budgets for agents are designed but
+commands in TOML manifests, verifiers, approval by people, conditions, tasks
+created at runtime, calls that a retry does not repeat, a hash-chained history
+and encryption at rest work today. Budgets for agents are designed but
 not built yet. The API and the store format can change between versions until
 1.0.
 
