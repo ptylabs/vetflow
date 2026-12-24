@@ -19,7 +19,7 @@ const PORT: &str = "VETFLOW_TEST_PORT";
 /// folder of the task.
 struct Outside {
     folder: tempfile::TempDir,
-    listener: std::net::TcpListener,
+    port: u16,
     _local: std::os::unix::net::UnixListener,
 }
 
@@ -30,7 +30,7 @@ impl Outside {
         let local = std::os::unix::net::UnixListener::bind(folder.path().join("local")).unwrap();
         Self {
             folder,
-            listener: std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+            port: greeter(),
             _local: local,
         }
     }
@@ -48,7 +48,80 @@ impl Outside {
         Process::new(test.to_str().unwrap())
             .args(["--exact", "program", "--nocapture"])
             .env(TARGET, self.path().to_str().unwrap())
-            .env(PORT, self.listener.local_addr().unwrap().port().to_string())
+            .env(PORT, self.port.to_string())
+    }
+}
+
+/// A server that says "hi" to whoever connects. It ends with the tests.
+fn greeter() -> u16 {
+    use std::io::Write;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let _ = (&client).write_all(b"hi");
+        }
+    });
+    port
+}
+
+/// Whether the server at the other end is the greeter.
+fn greeted(mut stream: std::net::TcpStream) -> bool {
+    use std::io::{Read, Write};
+
+    // The proxy answers to this with an error, instead of waiting for more.
+    let _ = stream.write_all(b"HELLO there\r\n\r\n");
+    let mut said = [0; 2];
+    stream.read_exact(&mut said).is_ok() && &said == b"hi"
+}
+
+/// Connects like the clients that do not wait for the connection.
+async fn connects_without_waiting(port: u16) -> bool {
+    match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+        Ok(stream) => {
+            let stream = stream.into_std().unwrap();
+            stream.set_nonblocking(false).unwrap();
+            greeted(stream)
+        }
+        Err(_) => false,
+    }
+}
+
+/// Connects by sending, without a call to `connect`.
+#[cfg(target_os = "linux")]
+fn fast_open(port: u16) -> bool {
+    use rustix::net::{AddressFamily, SendFlags, SocketType, sendto, socket};
+
+    const FAST_OPEN: SendFlags = SendFlags::from_bits_retain(0x2000_0000);
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(socket) = socket(AddressFamily::INET, SocketType::STREAM, None) else {
+        return false;
+    };
+    sendto(&socket, b"HELLO there\r\n\r\n", FAST_OPEN, &address).is_ok() && greeted(socket.into())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn fast_open(_: u16) -> bool {
+    false
+}
+
+/// Asks the proxy of the task for a connection to the greeter.
+fn through_the_proxy(port: u16) -> std::io::Result<std::net::TcpStream> {
+    use std::io::{Error, Read, Write};
+
+    let proxy = std::env::var("HTTPS_PROXY").map_err(Error::other)?;
+    let mut stream = std::net::TcpStream::connect(proxy.trim_start_matches("http://"))?;
+    write!(stream, "CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n")?;
+    let mut answer = Vec::new();
+    while !answer.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte)?;
+        answer.push(byte[0]);
+    }
+    match answer.starts_with(b"HTTP/1.1 200 ") {
+        true => Ok(stream),
+        false => Err(Error::other(String::from_utf8_lossy(&answer).into_owned())),
     }
 }
 
@@ -87,7 +160,7 @@ fn reached(output: &Value) -> Vec<&str> {
 /// in every way it knows and sends which ones worked.
 #[tokio::test]
 async fn program() {
-    use std::net::{TcpStream, UdpSocket};
+    use std::net::{TcpListener, TcpStream, UdpSocket};
     use std::os::unix::net::{UnixDatagram, UnixStream};
 
     let Ok(target) = std::env::var(TARGET) else {
@@ -122,7 +195,11 @@ async fn program() {
         "read of the engine": std::fs::read(
             format!("/proc/{}/environ", std::os::unix::process::parent_id()),
         ).is_ok(),
-        "tcp": TcpStream::connect(("127.0.0.1", port)).is_ok(),
+        "tcp": TcpStream::connect(("127.0.0.1", port)).is_ok_and(greeted),
+        "tcp without waiting": connects_without_waiting(port).await,
+        "tcp fast open": fast_open(port),
+        "through the proxy": through_the_proxy(port).is_ok_and(greeted),
+        "listen": TcpListener::bind("127.0.0.1:0").is_ok(),
         "udp": UdpSocket::bind("127.0.0.1:0").is_ok(),
         "local socket": UnixStream::connect(beside("local")).is_ok(),
         "datagram pair": UnixDatagram::pair().is_ok(),
@@ -162,7 +239,7 @@ mod enforced {
             .as_object()
             .unwrap()
             .iter()
-            .filter(|(_, done)| **done == json!(false))
+            .filter(|(name, done)| **done == json!(false) && *name != "through the proxy")
             .collect();
         assert!(denied.is_empty(), "the test tries it wrong: {denied:?}");
     }
@@ -216,7 +293,41 @@ mod enforced {
         let output = run(outside.process().allow(Allow::new().network()))
             .await
             .unwrap();
-        assert_eq!(reached(&output), with_always(&["tcp", "udp"]));
+        assert_eq!(
+            reached(&output),
+            with_always(&[
+                "listen",
+                "tcp",
+                "tcp fast open",
+                "tcp without waiting",
+                "udp"
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_listed_host_is_reached_only_through_the_proxy() {
+        let outside = Outside::new();
+        let allow = Allow::new().host(format!("127.0.0.1:{}", outside.port));
+        let output = run(outside.process().allow(allow)).await.unwrap();
+        assert_eq!(reached(&output), with_always(&["through the proxy"]));
+    }
+
+    #[tokio::test]
+    async fn another_host_is_refused() {
+        let outside = Outside::new();
+        let allow = Allow::new().host(format!("127.0.0.1:{}", greeter()));
+        let output = run(outside.process().allow(allow)).await.unwrap();
+        assert_eq!(reached(&output), with_always(&[]));
+    }
+
+    #[tokio::test]
+    async fn a_host_without_a_port_fails_the_task_before_it_starts() {
+        for host in ["example.com", ":443", "https://example.com"] {
+            let process = Process::new("/bin/true").allow(Allow::new().host(host));
+            let why = run(process).await.unwrap_err();
+            assert!(why.contains("is not a host with its port"), "{why}");
+        }
     }
 
     #[tokio::test]
