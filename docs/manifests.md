@@ -96,10 +96,10 @@ libraries of the system. `allow = {}` lets it reach nothing else.
 [[task]]
 name = "thumbnails"
 cmd = ["./resize.sh"]
-allow = { read = ["resize.sh", "photos"], write = ["thumbnails"], network = false }
+allow = { read = ["resize.sh", "photos"], write = ["thumbnails"], hosts = ["example.com:443"] }
 ```
 
-`read`, `write` and `network` may be left out. Relative paths start at the
+All the keys may be left out, and `network = true` opens every host. Relative paths start at the
 folder the command runs in, which is not readable itself unless listed. Where
 the limits cannot be enforced the task fails without running the command.
 [Runners](design/runners.md#limiting-what-a-program-can-reach) has the details

@@ -148,15 +148,15 @@ the cache are outside the chain, and a pruned run leaves no trace at all.
 
 ### 5. Isolation and egress
 
-A `process` task can list the files it may use and whether it may use the
-network, and Linux denies it the rest. [Runners](design/runners.md#limiting-what-a-program-can-reach)
-says what each system enforces. The lists of hosts, the `wasm` and `container`
-runners and the Python side shown below are not built yet.
+A `process` task can list the files and the hosts it may use, and Linux denies
+it the rest. [Runners](design/runners.md#limiting-what-a-program-can-reach)
+says what each system enforces. The `wasm` and `container` runners and the
+Python side shown below are not built yet.
 
 | Runner | Isolation |
 | --- | --- |
 | `inline` | None: same process |
-| `process` | Empty environment and own working directory. With `.allow()`, on Linux, only the files listed and no network |
+| `process` | Empty environment and own working directory. With `.allow()`, on Linux, only the files and hosts listed |
 | `wasm` | WASI capabilities: no network or files unless granted |
 | `container` | Rootless, no network unless granted |
 
@@ -188,7 +188,7 @@ details.
 
 This checks what tasks declare, so it finds mistakes and not a task that lies.
 Stopping one that opens a connection it did not declare takes a runner that
-controls the network, which comes with the egress allowlists of milestone 4.
+controls the network, such as a [`process` task with a list of hosts](design/runners.md#limiting-the-hosts).
 
 ### 7. Telemetry
 
