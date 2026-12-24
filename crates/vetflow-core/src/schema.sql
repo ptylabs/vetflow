@@ -93,6 +93,20 @@ CREATE TABLE steps (
 CREATE INDEX steps_by_task ON steps(run_id, task, seq);
 CREATE INDEX steps_uncovered ON steps(run_id) WHERE transition IS NULL;
 
+-- What each task, or the whole run when task IS NULL, may use at most, as
+-- the flow declared it the last time a process took the run. Whatever has no
+-- limit is NULL. What was used comes from verdicts, steps and transitions.
+CREATE TABLE budgets (
+    run_id   TEXT NOT NULL REFERENCES runs(id),
+    task     TEXT,
+    is_flow  INTEGER NOT NULL,              -- 1 when it covers several tasks
+    tokens   INTEGER,
+    cost     REAL,
+    time_ms  INTEGER,
+    steps    INTEGER
+);
+CREATE INDEX budgets_by_run ON budgets(run_id);
+
 -- What task bodies wrote with their log call, line by line, for each
 -- attempt. Rows are only ever added.
 CREATE TABLE logs (

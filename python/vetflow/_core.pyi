@@ -4,6 +4,8 @@ from typing import Protocol, final
 
 __version__: str
 
+class BudgetExceeded(Exception): ...
+
 @final
 class Secret:
     def expose(self) -> str: ...
@@ -27,6 +29,16 @@ class _SecretRef(Protocol):
     location: str
     account: str | None
     version: str | None
+
+class _BudgetSpec(Protocol):
+    @property
+    def tokens(self) -> int | None: ...
+    @property
+    def cost(self) -> float | None: ...
+    @property
+    def seconds(self) -> float | None: ...
+    @property
+    def steps(self) -> int | None: ...
 
 class _MapSpec(Protocol):
     @property
@@ -68,6 +80,7 @@ class _TaskSpec(Protocol):
     retries: int
     retry_delay: float | None
     timeout: float | None
+    budget: _BudgetSpec | None
     cache: bool
     version: str
     secrets: list[tuple[str, _SecretRef]]
@@ -78,6 +91,7 @@ class _TaskSpec(Protocol):
     removes: list[str]
     sends_to: list[str] | None
     verifiers_send_to: list[str]
+    judges: list[bool]
     map: _MapSpec | None
     spawned: _SpawnedSpec | None
     inner: _InnerSpec | None
@@ -114,6 +128,7 @@ class _FlowSpec(Protocol):
     name: str
     max_parallel: int
     max_instances: int
+    budget: _BudgetSpec | None
     policies: list[_PolicySpec]
     _specs: list[_TaskSpec]
     _schedules: list[_ScheduleSpec]

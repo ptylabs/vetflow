@@ -12,6 +12,7 @@ use tokio::task::{Id, JoinError, JoinSet};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::budget::{Account, Accounts, AttemptUse, Declared, INTERRUPTED, Spent};
 use crate::channel::RunKey;
 use crate::flow::{Inner, Planned};
 use crate::flow::{Plan, RunIf, TaskCtx, TaskError, is_instance, panic_message};
@@ -23,8 +24,8 @@ use crate::store::{Control, ControlRequest, MAX_NESTING, Transition, millis, now
 use crate::verify::{Meter, NewVerdict};
 use crate::wake::{Doorbell, rung};
 use crate::{
-    Error, Flow, HistoryEntry, Map, OnReject, RunState, Secret, SecretRef, Spawner, Store, Task,
-    TaskState, Verdict, VerifyCtx,
+    Budget, Error, Flow, HistoryEntry, Map, OnReject, RunState, Secret, SecretRef, Spawner, Store,
+    Task, TaskState, Verdict, VerifyCtx,
 };
 
 const SCHEDULER: &str = "scheduler";
@@ -149,6 +150,7 @@ impl Engine {
         let snapshot = exec.store.task_states(run_id)?;
         let history = exec.store.history(run_id)?;
         let tries = tries_by_task(&history);
+        exec.open_budgets(&history)?;
         if snapshot.is_empty() {
             exec.begin()?;
             return exec.drive(shutdown).await;
@@ -222,7 +224,7 @@ impl Engine {
                             i,
                             snap.attempt,
                             TaskState::Pending,
-                            Some("interrupted; restarting"),
+                            Some(INTERRUPTED),
                             SCHEDULER,
                             None,
                         )?;
@@ -391,7 +393,7 @@ struct NewInstance {
 
 /// Who a spawned instance's creation is recorded under, followed by the name
 /// of the task that spawned it. A resume finds that task by it.
-const SPAWNED_BY: &str = "task:";
+pub(crate) const SPAWNED_BY: &str = "task:";
 
 impl Slot {
     /// A task that never ran.
@@ -426,6 +428,15 @@ impl Outcome {
         Self::Err {
             message: message.into(),
             retry: true,
+        }
+    }
+}
+
+impl From<TaskError> for Outcome {
+    fn from(err: TaskError) -> Self {
+        Self::Err {
+            message: err.to_string(),
+            retry: err.retry,
         }
     }
 }
@@ -468,6 +479,11 @@ struct Exec<'f> {
     run_key: Arc<RunKey>,
     /// Rung when someone writes a request for this run.
     doorbell: Option<Doorbell>,
+    /// What each task with a budget has used of it, and each flow by the task
+    /// that stands for it, `None` for the run.
+    accounts: HashMap<Option<usize>, Arc<Account>>,
+    /// What the attempts of earlier executions used.
+    earlier: Vec<AttemptUse>,
 }
 
 /// Frees the run at once on an error or a dropped future. If that fails the
@@ -517,6 +533,8 @@ impl<'f> Exec<'f> {
             step_receiver,
             run_key: Arc::new(RunKey::generate()),
             doorbell,
+            accounts: HashMap::new(),
+            earlier: Vec::new(),
         }
     }
 
@@ -544,6 +562,77 @@ impl<'f> Exec<'f> {
             self.record_task(i, 0, TaskState::Pending, None, SCHEDULER, None)?;
         }
         Ok(())
+    }
+
+    /// Stores the budgets the flow declares and opens the accounts of those
+    /// that cover several tasks, with what earlier executions used.
+    fn open_budgets(&mut self, history: &[HistoryEntry]) -> Result<(), Error> {
+        let of_run = self.flow.budget.map(|limits| {
+            let declared = Declared {
+                name: None,
+                is_flow: true,
+                limits,
+            };
+            (None, declared)
+        });
+        let of_tasks = self.nodes.iter().enumerate().filter_map(|(i, node)| {
+            let inner = node.task.inner.as_ref();
+            let limits = inner.map_or(node.task.budget, |inner| inner.flow.budget)?;
+            let declared = Declared {
+                name: Some(node.name.clone()),
+                is_flow: inner.is_some(),
+                limits,
+            };
+            Some((Some(i), declared))
+        });
+        let (owners, declared): (Vec<_>, Vec<_>) = of_run.into_iter().chain(of_tasks).unzip();
+        // An earlier execution may have left some that the flow no longer has.
+        if declared.is_empty() && history.is_empty() {
+            return Ok(());
+        }
+        self.store
+            .set_budgets(&self.run_id, &declared, &self.lease.owner)?;
+        self.earlier = self.store.uses(&self.run_id, history)?;
+        for (owner, declared) in owners.into_iter().zip(declared) {
+            if declared.is_flow {
+                let name = match &declared.name {
+                    Some(name) => format!("the flow `{name}`"),
+                    None => "the run".to_owned(),
+                };
+                let spent = declared.used(&self.earlier);
+                self.accounts
+                    .insert(owner, Account::new(name, declared.limits, spent));
+            }
+        }
+        Ok(())
+    }
+
+    /// The budgets that count for task `i`, its own and those of the flows
+    /// around it.
+    fn accounts_for(&mut self, i: usize) -> Accounts {
+        if let Some(limits) = self.nodes[i].task.budget
+            && !self.accounts.contains_key(&Some(i))
+        {
+            let declared = Declared {
+                name: Some(self.nodes[i].name.clone()),
+                is_flow: false,
+                limits,
+            };
+            let spent = declared.used(&self.earlier);
+            self.reset_account(i, limits, spent);
+        }
+        let flows = self.flows_around(i).map(Some);
+        let owners = std::iter::once(Some(i)).chain(flows).chain([None]);
+        Accounts(
+            owners
+                .filter_map(|owner| self.accounts.get(&owner).cloned())
+                .collect(),
+        )
+    }
+
+    fn reset_account(&mut self, i: usize, limits: Budget, spent: Spent) {
+        let account = Account::new("the task".into(), limits, spent);
+        self.accounts.insert(Some(i), account);
     }
 
     async fn drive(&mut self, shutdown: Shutdown) -> Result<RunReport, Error> {
@@ -785,6 +874,9 @@ impl<'f> Exec<'f> {
             let attempt = last.copied().unwrap_or(0);
             let reason = if task == i { "retried" } else { &because };
             self.nodes[task].admitted = false;
+            if let Some(limits) = self.nodes[task].task.budget {
+                self.reset_account(task, limits, Spent::default());
+            }
             // It has its list or its params already, so it goes back to what
             // it started.
             if self.nodes[task].has_started_others() {
@@ -1887,6 +1979,7 @@ impl<'f> Exec<'f> {
             _ => Vec::new(),
         };
 
+        let accounts = self.accounts_for(i);
         let cancel = CancellationToken::new();
         let spawner = self.spawner_for(i);
         let name = &self.nodes[i].name;
@@ -1919,6 +2012,7 @@ impl<'f> Exec<'f> {
                 secrets: Vec::new(),
                 recorded: Arc::new(recorded),
                 made: Arc::default(),
+                accounts: accounts.clone(),
             },
             run_key: Arc::clone(&self.run_key),
         };
@@ -1941,20 +2035,23 @@ impl<'f> Exec<'f> {
         // the history, and a process that lost the run never starts it.
         self.record_task(i, next_attempt, TaskState::Running, None, SCHEDULER, None)?;
         let handle = self.running.spawn(async move {
+            let _clock = accounts.start_clock();
+            let timed_out =
+                timeout.map(|limit| (limit, TaskError::msg(format!("timed out after {limit:?}"))));
+            let first_limit = timed_out
+                .into_iter()
+                .chain(accounts.time_left())
+                .min_by_key(|(left, _)| *left);
             let work = async {
-                let result = match timeout {
-                    Some(limit) => match tokio::time::timeout(limit, work).await {
-                        Ok(result) => result,
-                        Err(_) => return Outcome::failed(format!("timed out after {limit:?}")),
-                    },
+                let result = match first_limit {
+                    // A timeout would still run the body up to its first wait.
+                    Some((Duration::ZERO, err)) => Err(err),
+                    Some((left, err)) => tokio::time::timeout(left, work).await.unwrap_or(Err(err)),
                     None => work.await,
                 };
                 match result {
                     Ok(value) => Outcome::Ok(value),
-                    Err(err) => Outcome::Err {
-                        message: err.to_string(),
-                        retry: err.retry,
-                    },
+                    Err(err) => Outcome::from(err),
                 }
             };
             tokio::select! {
@@ -2002,6 +2099,7 @@ impl<'f> Exec<'f> {
         };
         let task = self.nodes[i].task;
         let verifiers = task.verifiers.clone();
+        let accounts = self.accounts_for(i);
         let output = Arc::new(self.outputs[i].clone().unwrap_or(Value::Null));
         let inputs = Arc::new(self.inputs_of(i));
         let (run_id, name, params) = (
@@ -2015,7 +2113,7 @@ impl<'f> Exec<'f> {
             let mut verdicts = Vec::new();
             for verifier in verifiers {
                 let started = Instant::now();
-                let usage = Meter::default();
+                let usage = Meter::new(accounts.clone());
                 let check = (verifier.check)(VerifyCtx {
                     run_id: run_id.clone(),
                     task: name.clone(),

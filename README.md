@@ -10,8 +10,8 @@ Durable, verifiable task orchestration for Rust and Python, with no server.
 > `vetflow serve` runs. Outputs can be checked by verifiers and approved by
 > people, tasks can run under a condition or be created at runtime, and a retry
 > does not repeat the calls that were already answered. The history shows if it
-> was changed, and everything in it is encrypted. Budgets are designed but not
-> built.
+> was changed, and everything in it is encrypted. Budgets on what a task or a
+> run may spend are on `main` and come with the next version.
 
 ## See it work
 

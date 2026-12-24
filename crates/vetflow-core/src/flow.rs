@@ -16,7 +16,8 @@ use crate::channel::RunKey;
 use crate::labels::{self, Labels};
 use crate::verify::Verifier;
 use crate::{
-    Error, Journal, Logger, OnReject, Policy, Secret, SecretRef, Spawner, Verdict, VerifyCtx, shape,
+    Budget, Error, Journal, Logger, OnReject, Policy, Secret, SecretRef, Spawner, Verdict,
+    VerifyCtx, shape,
 };
 
 /// Error returned by a task body. Any `std::error::Error` converts into it.
@@ -24,6 +25,7 @@ use crate::{
 pub struct TaskError {
     message: String,
     pub(crate) retry: bool,
+    over_budget: bool,
 }
 
 impl TaskError {
@@ -31,6 +33,7 @@ impl TaskError {
         Self {
             message: message.into(),
             retry: true,
+            over_budget: false,
         }
     }
 
@@ -40,7 +43,21 @@ impl TaskError {
         Self {
             message: message.into(),
             retry: false,
+            over_budget: false,
         }
+    }
+
+    pub(crate) fn over_budget(message: impl Into<String>) -> Self {
+        Self {
+            over_budget: true,
+            ..Self::fatal(message)
+        }
+    }
+
+    /// Whether a [`Budget`] did not let a call start. A body can catch it to
+    /// return what it has so far, and otherwise the task fails without retries.
+    pub fn is_over_budget(&self) -> bool {
+        self.over_budget
     }
 }
 
@@ -324,6 +341,7 @@ pub struct Task {
     pub(crate) retries: u32,
     pub(crate) retry_delay: Duration,
     pub(crate) timeout: Option<Duration>,
+    pub(crate) budget: Option<Budget>,
     pub(crate) cache: bool,
     pub(crate) version: String,
     pub(crate) secrets: BTreeMap<String, SecretRef>,
@@ -364,6 +382,7 @@ impl Task {
             retries: 0,
             retry_delay: Duration::from_millis(200),
             timeout: None,
+            budget: None,
             cache: false,
             version: "1".into(),
             secrets: BTreeMap::new(),
@@ -519,6 +538,18 @@ impl Task {
 
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    /// Limits what all its attempts in a run may use together, verifiers
+    /// included. Once it is used up no other step makes its call, which fails
+    /// the task without retries, and someone who retries it by hand gives it
+    /// the whole budget again. Each instance of a mapped or spawned task has
+    /// its own, so a limit for all of them goes on the flow.
+    /// Limit: a call says what it used once it was made, so the last one can
+    /// go past the budget, and so can several made at the same time.
+    pub fn budget(mut self, budget: Budget) -> Self {
+        self.budget = Some(budget);
         self
     }
 
@@ -728,6 +759,10 @@ impl Task {
         let options = [
             (self.retries > 0, "retries"),
             (self.timeout.is_some(), "a timeout"),
+            (
+                self.budget.is_some(),
+                "a budget, which goes on the flow itself",
+            ),
             (self.cache, "a cache entry"),
             (!self.secrets.is_empty(), "secrets"),
             (!self.verifiers.is_empty(), "verifiers"),
@@ -810,6 +845,7 @@ pub struct Flow {
     pub(crate) name: String,
     pub(crate) max_parallel: usize,
     pub(crate) max_instances: usize,
+    pub(crate) budget: Option<Budget>,
     pub(crate) policies: Vec<Policy>,
     pub(crate) tasks: Vec<Task>,
 }
@@ -822,6 +858,7 @@ impl Flow {
             name: name.into(),
             max_parallel: 4,
             max_instances: 10_000,
+            budget: None,
             policies: Vec::new(),
             tasks: Vec::new(),
         }
@@ -852,6 +889,15 @@ impl Flow {
     /// task, and so does a task that spawns too many.
     pub fn max_instances(mut self, n: usize) -> Self {
         self.max_instances = n;
+        self
+    }
+
+    /// Limits what a run of this flow may use, all its tasks together. See
+    /// [`Task::budget`]. Tasks that make no calls still run once it is used
+    /// up, except that no attempt outlives its time. It also holds when the
+    /// flow is a task of another one.
+    pub fn budget(mut self, budget: Budget) -> Self {
+        self.budget = Some(budget);
         self
     }
 
@@ -967,6 +1013,9 @@ impl Flow {
         if self.max_parallel == 0 {
             return invalid("max_parallel must be at least 1".into());
         }
+        if let Some(why) = self.budget.as_ref().and_then(Budget::unfit) {
+            return invalid(format!("it has {why}"));
+        }
         if let Some(why) = self.policies.iter().find_map(Policy::unfit) {
             return invalid(why);
         }
@@ -989,6 +1038,9 @@ impl Flow {
         }
         for task in &self.tasks {
             let name = &task.name;
+            if let Some(why) = task.budget.as_ref().and_then(Budget::unfit) {
+                return invalid(format!("task `{name}` has {why}"));
+            }
             if task.after_any.iter().any(Vec::is_empty) {
                 return invalid(format!("task `{name}` runs after any of no tasks"));
             }

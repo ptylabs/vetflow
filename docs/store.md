@@ -13,9 +13,9 @@ in Rust, uses the same file.
 
 | System | Default store |
 | --- | --- |
-| Linux | `$XDG_DATA_HOME/vetflow/store-v5.db`, or `~/.local/share/vetflow/store-v5.db` |
-| macOS | `~/Library/Application Support/vetflow/store-v5.db` |
-| Windows | `%LOCALAPPDATA%\vetflow\store-v5.db` |
+| Linux | `$XDG_DATA_HOME/vetflow/store-v6.db`, or `~/.local/share/vetflow/store-v6.db` |
+| macOS | `~/Library/Application Support/vetflow/store-v6.db` |
+| Windows | `%LOCALAPPDATA%\vetflow\store-v6.db` |
 
 Sharing one file is what lets `vetflow runs` list the runs of every project
 from any folder, and lets one supervisor look after all of them. Another file
@@ -99,7 +99,7 @@ A copy of the file taken while runs are writing may be inconsistent. The
 `sqlite3` tool makes a safe copy at any time.
 
 ```sh
-sqlite3 ~/.local/share/vetflow/store-v5.db ".backup 'vetflow-backup.db'"
+sqlite3 ~/.local/share/vetflow/store-v6.db ".backup 'vetflow-backup.db'"
 ```
 
 The content of every run is encrypted with the run's own key, so the file

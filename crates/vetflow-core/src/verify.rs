@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::Value;
 
 use crate::TaskError;
+use crate::budget::Accounts;
 
 /// What a verifier says about an output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,15 +39,33 @@ impl VerifyCtx {
     pub fn record_usage(&self, usage: Usage) {
         self.usage.add(usage);
     }
+
+    /// Fails when the [budget](crate::Budget) of the task or of the run is
+    /// used up. A verifier that calls a model asks before it does.
+    pub fn check_budget(&self) -> Result<(), TaskError> {
+        self.usage.accounts.check()
+    }
 }
 
-/// Adds up what the calls behind a verdict or a step used.
+/// Adds up what the calls behind a verdict or a step used, here and in the
+/// budgets they count for.
 #[derive(Clone, Default)]
-pub(crate) struct Meter(Arc<Mutex<Option<Usage>>>);
+pub(crate) struct Meter {
+    total: Arc<Mutex<Option<Usage>>>,
+    accounts: Accounts,
+}
 
 impl Meter {
+    pub fn new(accounts: Accounts) -> Self {
+        Self {
+            total: Arc::default(),
+            accounts,
+        }
+    }
+
     pub fn add(&self, usage: Usage) {
-        let mut total = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        self.accounts.add(usage);
+        let mut total = self.total.lock().unwrap_or_else(PoisonError::into_inner);
         *total = Some(match total.take() {
             None => usage,
             Some(before) => before.add(usage),
@@ -55,7 +74,7 @@ impl Meter {
 
     /// `None` when nothing was recorded.
     pub fn total(&self) -> Option<Usage> {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.total.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

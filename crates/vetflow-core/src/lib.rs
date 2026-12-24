@@ -1,5 +1,6 @@
 //! The engine behind the `vetflow` crate, which re-exports all of it.
 
+mod budget;
 mod chain;
 pub mod channel;
 mod daemon;
@@ -21,6 +22,7 @@ mod store;
 mod verify;
 mod wake;
 
+pub use budget::{Budget, BudgetEntry, Spent};
 pub use chain::Break;
 pub use daemon::Daemon;
 pub use engine::{Engine, RunReport};

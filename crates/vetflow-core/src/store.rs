@@ -1,6 +1,6 @@
 //! The SQLite store. Its format is in `schema.rs`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -9,7 +9,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
+use crate::budget::{self, AttemptUse, Budget, BudgetEntry, CallsOf, Declared, Spent};
 use crate::chain::{self, Break};
+use crate::flow::is_instance;
 use crate::journal::{Call, NewStep, StepEntry};
 use crate::keys::{self, Key, KeyLocation};
 use crate::logs::{LogEntry, LogLine};
@@ -869,6 +871,7 @@ impl Store {
              DELETE FROM transitions WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM controls WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM logs WHERE run_id IN (SELECT id FROM pruned_runs);
+             DELETE FROM budgets WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM run_keys WHERE run_id IN (SELECT id FROM pruned_runs);",
         )?;
         let blobs = tx.execute(
@@ -1222,6 +1225,120 @@ impl Store {
             by_task.extend(usage.map(|usage| (task, usage)));
         }
         Ok(by_task)
+    }
+
+    /// Keeps the budgets the flow of a run declares, in place of those it had.
+    pub(crate) fn set_budgets(
+        &self,
+        run_id: &str,
+        budgets: &[Declared],
+        owner: &str,
+    ) -> Result<(), Error> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        ensure_owner(&tx, run_id, owner)?;
+        tx.execute("DELETE FROM budgets WHERE run_id = ?1", [run_id])?;
+        for Declared {
+            name,
+            is_flow,
+            limits,
+        } in budgets
+        {
+            tx.execute(
+                "INSERT INTO budgets (run_id, task, is_flow, tokens, cost, time_ms, steps)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    run_id,
+                    name,
+                    is_flow,
+                    limits.tokens,
+                    limits.cost,
+                    limits.time.map(millis),
+                    limits.steps,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The budgets of a run and what was used of each. A mapped or spawned
+    /// task has one per instance that ran.
+    pub fn budgets(&self, run_id: &str) -> Result<Vec<BudgetEntry>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT task, is_flow, tokens, cost, time_ms, steps FROM budgets
+             WHERE run_id = ?1 ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([run_id], |r| {
+            let time: Option<u64> = r.get(4)?;
+            Ok(Declared {
+                name: r.get(0)?,
+                is_flow: r.get(1)?,
+                limits: Budget {
+                    tokens: r.get(2)?,
+                    cost: r.get(3)?,
+                    time: time.map(Duration::from_millis),
+                    steps: r.get(5)?,
+                },
+            })
+        })?;
+        let declared: Vec<Declared> = rows.collect::<Result<_, _>>()?;
+        if declared.is_empty() {
+            return Ok(Vec::new());
+        }
+        let uses = self.uses(run_id, &self.history(run_id)?)?;
+        let tasks: BTreeSet<&str> = uses.iter().map(|used| used.task.as_str()).collect();
+        let mut budgets = Vec::new();
+        for budget in declared {
+            let instances = tasks.iter().filter(|task| match &budget.name {
+                Some(name) if !budget.is_flow => is_instance(task, name),
+                _ => false,
+            });
+            let mut each: Vec<Declared> = instances
+                .map(|instance| Declared {
+                    name: Some((*instance).to_owned()),
+                    ..budget
+                })
+                .collect();
+            if each.is_empty() {
+                each.push(budget);
+            }
+            budgets.extend(each.into_iter().map(|budget| BudgetEntry {
+                used: budget.used(&uses),
+                limits: budget.limits,
+                task: budget.name,
+            }));
+        }
+        Ok(budgets)
+    }
+
+    /// What each attempt of a run used, given its history.
+    pub(crate) fn uses(
+        &self,
+        run_id: &str,
+        history: &[HistoryEntry],
+    ) -> Result<Vec<AttemptUse>, Error> {
+        let mut calls = CallsOf::new();
+        // The time of a step says when an interrupted attempt was still alive.
+        let mut stmt = self.conn.prepare(
+            "SELECT task, attempt, 1, started_at + took_ms, input_tokens, output_tokens, cost
+             FROM steps WHERE run_id = ?1
+             UNION ALL
+             SELECT task, attempt, 0, 0, input_tokens, output_tokens, cost
+             FROM verdicts WHERE run_id = ?1",
+        )?;
+        let mut rows = stmt.query([run_id])?;
+        while let Some(r) = rows.next()? {
+            let (spent, last): &mut (Spent, i64) = calls.entry((r.get(0)?, r.get(1)?)).or_default();
+            spent.steps += r.get::<_, u64>(2)?;
+            *last = (*last).max(r.get(3)?);
+            if let Some(usage) = usage_at(r, 4)? {
+                spent.add(usage);
+            }
+        }
+        Ok(budget::uses(history, calls))
     }
 
     /// Adds a transition while `owner` still holds the run, and fails with

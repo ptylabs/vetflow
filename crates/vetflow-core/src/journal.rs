@@ -16,6 +16,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
+use crate::budget::Accounts;
 use crate::secret::{redact_text, redact_value};
 use crate::store::{MAX_NESTING, millis, now_ms, too_deep};
 use crate::verify::Meter;
@@ -83,6 +84,7 @@ pub struct Journal {
     pub(crate) recorded: Arc<HashMap<Call, Value>>,
     /// How many times this attempt has made each call, by step and request.
     pub(crate) made: Arc<Mutex<HashMap<(String, String), u32>>>,
+    pub(crate) accounts: Accounts,
 }
 
 /// What [`Journal::begin`] finds.
@@ -95,7 +97,8 @@ pub enum Step {
 
 impl Journal {
     /// Starts the step `name`, whose call sends `request`, `()` for none. The
-    /// request is stored with the task's secrets replaced.
+    /// request is stored with the task's secrets replaced. Fails with
+    /// [`TaskError::is_over_budget`] when a budget leaves no room for the call.
     /// Limit: names are metadata, readable without the master key, so a name
     /// must not hold private data.
     pub fn begin(&self, name: &str, request: impl Serialize) -> Result<Step, TaskError> {
@@ -123,10 +126,11 @@ impl Journal {
         if let Some(answer) = self.recorded.get(&call) {
             return Ok(Step::Recorded(answer.clone()));
         }
+        self.accounts.take_step()?;
         Ok(Step::New(OpenStep {
             journal: self.clone(),
             call,
-            usage: Meter::default(),
+            usage: Meter::new(self.accounts.clone()),
             started_at: now_ms(),
             started: Instant::now(),
         }))

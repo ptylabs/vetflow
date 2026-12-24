@@ -20,6 +20,7 @@
 - [The cache](cache.md)
 - [Crashes and resume](durability.md)
 - [Calls that are not repeated](steps.md)
+- [Limiting what a run spends](budgets.md)
 - [Projects and the store](store.md)
 - [Secrets](secrets.md)
 - [Where data may go](labels.md)

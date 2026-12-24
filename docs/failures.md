@@ -13,6 +13,7 @@ An attempt fails when the task
 - raises an exception in Python, or returns an error in Rust
 - returns a value that does not match its return type hint
 - takes longer than its `timeout`
+- needs a call that its [budget](budgets.md) has no room for, which is not retried
 - panics, in Rust
 - needs a secret that cannot be read
 
