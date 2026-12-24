@@ -112,21 +112,23 @@ pub(crate) fn stop_at_connect() -> io::Result<OwnedFd> {
         len: steps.len() as u16,
         filter: steps.as_mut_ptr(),
     };
-    // SAFETY: the kernel copies the filter during the call, while `steps` is
-    // alive, and gives a new descriptor that nobody else owns.
+    // SAFETY: the kernel only reads `filter` and the `steps` it points to, and
+    // both are alive during the call.
     #[allow(unsafe_code)]
-    unsafe {
-        let fd = libc::syscall(
+    let fd = unsafe {
+        libc::syscall(
             libc::SYS_seccomp,
             libc::SECCOMP_SET_MODE_FILTER,
             libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
             &filter,
-        );
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(OwnedFd::from_raw_fd(fd as RawFd))
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
     }
+    // SAFETY: the kernel has just opened it for us, so nobody else owns it.
+    #[allow(unsafe_code)]
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
 }
 
 /// The kernel writes as many bytes as its own version of the struct has, so
@@ -138,45 +140,54 @@ struct Room {
 }
 
 fn receive(listener: &OwnedFd) -> io::Result<libc::seccomp_notif> {
-    // SAFETY: all of it is numbers, for which zero is a value, and the kernel
-    // asks for zeros. It writes only inside `room`.
+    let nothing = libc::seccomp_data {
+        nr: 0,
+        arch: 0,
+        instruction_pointer: 0,
+        args: [0; 6],
+    };
+    // The kernel asks for zeros.
+    let mut room = Room {
+        call: libc::seccomp_notif {
+            id: 0,
+            pid: 0,
+            flags: 0,
+            data: nothing,
+        },
+        more: [0; 32],
+    };
+    let (fd, request) = (listener.as_raw_fd(), libc::SECCOMP_IOCTL_NOTIF_RECV);
+    // SAFETY: the kernel writes only numbers, and only inside `room`.
     #[allow(unsafe_code)]
-    unsafe {
-        let mut room: Room = std::mem::zeroed();
-        let fd = listener.as_raw_fd();
-        match libc::ioctl(fd, libc::SECCOMP_IOCTL_NOTIF_RECV, &mut room) {
-            0 => Ok(room.call),
-            _ => Err(io::Error::last_os_error()),
-        }
-    }
+    let result = unsafe { libc::ioctl(fd, request, &mut room) };
+    succeeded(result).map(|()| room.call)
 }
 
 fn is_waiting(listener: &OwnedFd, id: u64) -> bool {
+    let (fd, request) = (listener.as_raw_fd(), libc::SECCOMP_IOCTL_NOTIF_ID_VALID);
     // SAFETY: the kernel only reads `id`.
     #[allow(unsafe_code)]
-    unsafe {
-        libc::ioctl(
-            listener.as_raw_fd(),
-            libc::SECCOMP_IOCTL_NOTIF_ID_VALID,
-            &id,
-        ) == 0
-    }
+    let result = unsafe { libc::ioctl(fd, request, &id) };
+    result == 0
 }
 
 fn answer(listener: &OwnedFd, id: u64, result: Result<(), rustix::io::Errno>) -> io::Result<()> {
-    let mut answer = libc::seccomp_notif_resp {
+    let answer = libc::seccomp_notif_resp {
         id,
         val: 0,
         error: result.err().map_or(0, |err| -err.raw_os_error()),
         flags: 0,
     };
-    // SAFETY: the kernel only reads and writes inside `answer`.
+    let (fd, request) = (listener.as_raw_fd(), libc::SECCOMP_IOCTL_NOTIF_SEND);
+    // SAFETY: the kernel only reads `answer`.
     #[allow(unsafe_code)]
-    unsafe {
-        let fd = listener.as_raw_fd();
-        match libc::ioctl(fd, libc::SECCOMP_IOCTL_NOTIF_SEND, &mut answer) {
-            0 => Ok(()),
-            _ => Err(io::Error::last_os_error()),
-        }
+    let result = unsafe { libc::ioctl(fd, request, &answer) };
+    succeeded(result)
+}
+
+fn succeeded(result: i32) -> io::Result<()> {
+    match result {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
     }
 }
