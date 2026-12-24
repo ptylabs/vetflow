@@ -47,6 +47,50 @@ another attempt would fail the same way. A program that cannot be started
 fails the same way. Once the handshake is done, errors are retried like any
 other.
 
+## Limiting what a program can reach
+
+A program can read every file of the user and connect anywhere, like any
+other program the user starts. `.allow()` changes that. The program, and
+those it starts, can then reach only what is listed, the folder it was given
+for the attempt and the programs and libraries of the system.
+
+```rust
+use vetflow_core::{Allow, Process, Task};
+
+let resize = Task::process(
+    "resize",
+    Process::new("/srv/app/resize")
+        .dir("/srv/app")
+        .allow(Allow::new().read("photos").write("thumbnails")),
+);
+```
+
+`read` lets it read and run a file or everything in a folder, and `write` also
+lets it change them. A relative path starts at the folder of `.dir()`, which
+is not itself readable unless you list it, with `read(".")` for example.
+`network` lets it connect to any host. Everything it may use has to exist when
+the task starts, and `TMPDIR` points to the folder of the attempt, which it can
+always write to. The list is part of the task's version.
+
+A program found through `PATH` outside the folders of the system needs its own
+folder in the list, and so does a language installed in the home of the user.
+
+When the system cannot enforce the list, the task fails without starting the
+program, and it is not retried. It never runs with less than it asked for.
+
+| | Linux 6.2 or later | macOS and Windows |
+| --- | --- | --- |
+| Files that are not listed | Cannot be read, changed or run | The task does not start |
+| Network without `network` | No connection, in or out | The task does not start |
+| Local sockets, such as those of the desktop or Docker | Always denied | The task does not start |
+| Memory and environment of other programs | Cannot be read | The task does not start |
+| Signals to other programs | Denied from Linux 6.12 on | The task does not start |
+
+Limit: the program can still see whether a path exists and change the
+permissions of files that belong to the user. With `network` it reaches every
+host, this machine included, since a list of hosts is not built yet. Memory
+and processor time have no limit besides the task's `timeout`.
+
 ## Programs that know nothing about vetflow
 
 Most programs will not speak the channel themselves. `vetflow shim` does it

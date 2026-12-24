@@ -148,12 +148,15 @@ the cache are outside the chain, and a pruned run leaves no trace at all.
 
 ### 5. Isolation and egress
 
-Each runner declares what it may reach; anything not granted is denied.
+A `process` task can list the files it may use and whether it may use the
+network, and Linux denies it the rest. [Runners](design/runners.md#limiting-what-a-program-can-reach)
+says what each system enforces. The lists of hosts, the `wasm` and `container`
+runners and the Python side shown below are not built yet.
 
 | Runner | Isolation |
 | --- | --- |
 | `inline` | None: same process |
-| `process` | Empty environment, own working directory; Landlock and seccomp on Linux where available |
+| `process` | Empty environment and own working directory. With `.allow()`, on Linux, only the files listed and no network |
 | `wasm` | WASI capabilities: no network or files unless granted |
 | `container` | Rootless, no network unless granted |
 

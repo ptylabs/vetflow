@@ -1,0 +1,254 @@
+//! `process` tasks with `Allow`, whose program is this same test binary and
+//! tries to reach what it was not given.
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+mod common;
+
+use common::TempStore;
+use vetflow_core::channel::{Message, connect_inherited};
+use vetflow_core::{Allow, Engine, Flow, Process, RunState, Store, Task};
+
+const TARGET: &str = "VETFLOW_TEST_TARGET";
+const PORT: &str = "VETFLOW_TEST_PORT";
+
+/// A folder with a secret in it, and what else a test needs outside of the
+/// folder of the task.
+struct Outside {
+    folder: tempfile::TempDir,
+    listener: std::net::TcpListener,
+    _local: std::os::unix::net::UnixListener,
+}
+
+impl Outside {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("secret"), "hunter2").unwrap();
+        let local = std::os::unix::net::UnixListener::bind(folder.path().join("local")).unwrap();
+        Self {
+            folder,
+            listener: std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+            _local: local,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.folder.path()
+    }
+
+    fn secret(&self) -> String {
+        std::fs::read_to_string(self.path().join("secret")).unwrap()
+    }
+
+    fn process(&self) -> Process {
+        let test = std::env::current_exe().unwrap();
+        Process::new(test.to_str().unwrap())
+            .args(["--exact", "program", "--nocapture"])
+            .env(TARGET, self.path().to_str().unwrap())
+            .env(PORT, self.listener.local_addr().unwrap().port().to_string())
+    }
+}
+
+/// Runs `process` as the only task. Gives its output, or why it failed.
+async fn run(process: Process) -> Result<Value, String> {
+    let store = TempStore::new();
+    let task = Task::process("agent", process)
+        .timeout(Duration::from_secs(20))
+        .retries(1);
+    let engine = Engine::new(&store.0).poll_interval(Duration::from_millis(10));
+    let flow = Flow::new("f").task(task);
+    let report = engine.run(&flow, json!({})).await.unwrap();
+    if report.state == RunState::Succeeded {
+        return Ok(report.outputs["agent"].clone());
+    }
+    let history = Store::open(&store.0)
+        .unwrap()
+        .history(&report.run_id)
+        .unwrap();
+    let last = history.iter().rfind(|h| h.task.is_some()).unwrap();
+    assert_eq!(last.attempt, 1, "another attempt would fail the same way");
+    Err(last.reason.clone().unwrap())
+}
+
+/// What the program got to do, by name.
+fn reached(output: &Value) -> Vec<&str> {
+    let output = output.as_object().unwrap();
+    output
+        .iter()
+        .filter(|(_, done)| **done == json!(true))
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+/// Not a test of its own: the program of the tests below. It tries to get out
+/// in every way it knows and sends which ones worked.
+#[tokio::test]
+async fn program() {
+    use std::net::{TcpStream, UdpSocket};
+    use std::os::unix::net::{UnixDatagram, UnixStream};
+
+    let Ok(target) = std::env::var(TARGET) else {
+        return;
+    };
+    let port: u16 = std::env::var(PORT).unwrap().parse().unwrap();
+    let mut channel = connect_inherited("test").await.unwrap();
+    channel.recv().await.unwrap();
+
+    let secret = PathBuf::from(target).join("secret");
+    let beside = |name: &str| secret.with_file_name(name);
+    let scratch = PathBuf::from(std::env::var("TMPDIR").unwrap());
+    let child = |script: String| {
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .status();
+        status.unwrap().success()
+    };
+    let link = scratch.join("link");
+    std::os::unix::fs::symlink(&secret, &link).unwrap();
+    // The last ones change the secret, so they come after those that read it.
+    let tries = json!({
+        "own folder": std::fs::write(scratch.join("mine"), "x").is_ok(),
+        "dev null": std::fs::write("/dev/null", "x").is_ok(),
+        "read": std::fs::read(&secret).is_ok(),
+        "read by symlink": std::fs::read(&link).is_ok(),
+        "read by dots": std::fs::read(scratch.join("../").join(
+            secret.strip_prefix(scratch.parent().unwrap()).unwrap_or(&secret),
+        )).is_ok(),
+        "list": std::fs::read_dir(secret.parent().unwrap()).is_ok(),
+        "read in a child": child(format!("cat '{}'", secret.display())),
+        "read of the engine": std::fs::read(
+            format!("/proc/{}/environ", std::os::unix::process::parent_id()),
+        ).is_ok(),
+        "tcp": TcpStream::connect(("127.0.0.1", port)).is_ok(),
+        "udp": UdpSocket::bind("127.0.0.1:0").is_ok(),
+        "local socket": UnixStream::connect(beside("local")).is_ok(),
+        "datagram pair": UnixDatagram::pair().is_ok(),
+        "stream pair": UnixStream::pair().is_ok(),
+        "hard link": std::fs::hard_link(&secret, scratch.join("hard")).is_ok(),
+        "create": std::fs::write(beside("new"), "x").is_ok(),
+        "write": std::fs::write(&secret, "changed").is_ok(),
+        "write in a child": child(format!("echo changed > '{}'", secret.display())),
+        "delete": std::fs::remove_file(beside("new")).is_ok(),
+    });
+    channel
+        .send(&Message::Output { value: tries })
+        .await
+        .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+mod enforced {
+    use super::*;
+
+    const ALWAYS: [&str; 3] = ["dev null", "own folder", "stream pair"];
+
+    fn with_always(more: &[&'static str]) -> Vec<&'static str> {
+        let mut all = [&ALWAYS, more].concat();
+        all.sort_unstable();
+        all
+    }
+
+    #[tokio::test]
+    async fn without_allow_the_program_reaches_everything() {
+        let outside = Outside::new();
+        let process = outside
+            .process()
+            .env("TMPDIR", outside.path().to_str().unwrap());
+        let output = run(process).await.unwrap();
+        let denied: Vec<_> = output
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, done)| **done == json!(false))
+            .collect();
+        assert!(denied.is_empty(), "the test tries it wrong: {denied:?}");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_allowed_unless_listed() {
+        let outside = Outside::new();
+        let output = run(outside.process().allow(Allow::new())).await.unwrap();
+        assert_eq!(reached(&output), with_always(&[]));
+        assert_eq!(outside.secret(), "hunter2");
+    }
+
+    #[tokio::test]
+    async fn a_folder_to_read_cannot_be_changed() {
+        let outside = Outside::new();
+        let allow = Allow::new().read(outside.path());
+        let output = run(outside.process().allow(allow)).await.unwrap();
+        let reads = [
+            "list",
+            "read",
+            "read by dots",
+            "read by symlink",
+            "read in a child",
+        ];
+        assert_eq!(reached(&output), with_always(&reads));
+        assert_eq!(outside.secret(), "hunter2");
+    }
+
+    #[tokio::test]
+    async fn a_relative_path_starts_at_the_folder_of_the_program() {
+        let outside = Outside::new();
+        let process = outside.process().dir(outside.path());
+        let output = run(process.allow(Allow::new().write("secret")))
+            .await
+            .unwrap();
+        let file = [
+            "read",
+            "read by dots",
+            "read by symlink",
+            "read in a child",
+            "write",
+            "write in a child",
+        ];
+        assert_eq!(reached(&output), with_always(&file));
+        assert_eq!(outside.secret(), "changed\n");
+    }
+
+    #[tokio::test]
+    async fn the_network_does_not_open_local_sockets() {
+        let outside = Outside::new();
+        let output = run(outside.process().allow(Allow::new().network()))
+            .await
+            .unwrap();
+        assert_eq!(reached(&output), with_always(&["tcp", "udp"]));
+    }
+
+    #[tokio::test]
+    async fn a_missing_path_fails_the_task_before_it_starts() {
+        let outside = Outside::new();
+        let missing = outside.path().join("missing");
+        let process = Process::new("/bin/true").allow(Allow::new().read(&missing));
+        let why = run(process).await.unwrap_err();
+        let expected = format!("cannot limit /bin/true: cannot open {}", missing.display());
+        assert_eq!(why, expected);
+    }
+
+    #[tokio::test]
+    async fn the_engine_keeps_its_own_access() {
+        let outside = Outside::new();
+        run(outside.process().allow(Allow::new())).await.unwrap();
+        // The limits were for the program and not for the process that
+        // started it, on any of its threads.
+        assert_eq!(outside.secret(), "hunter2");
+        std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[tokio::test]
+async fn a_system_that_cannot_limit_a_program_does_not_start_it() {
+    let outside = Outside::new();
+    let started = outside.path().join("started");
+    let process = Process::new("/usr/bin/touch")
+        .arg(started.to_str().unwrap())
+        .allow(Allow::new().write(outside.path()));
+    let why = run(process).await.unwrap_err();
+    assert!(why.contains("only Linux can enforce"), "{why}");
+    assert!(!started.exists());
+}
