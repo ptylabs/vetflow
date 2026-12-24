@@ -56,7 +56,8 @@ impl Budget {
         self
     }
 
-    /// Calls made with [`crate::TaskCtx::step`]. Those answered from an
+    /// Calls that the task makes with [`crate::TaskCtx::step`] and its
+    /// verifiers with [`crate::VerifyCtx::step`]. Those answered from an
     /// earlier attempt do not count.
     pub fn steps(mut self, steps: u64) -> Self {
         self.steps = Some(steps);
