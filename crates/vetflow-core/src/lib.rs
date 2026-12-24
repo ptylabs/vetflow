@@ -4,6 +4,8 @@ mod budget;
 mod chain;
 pub mod channel;
 mod daemon;
+#[cfg(target_os = "linux")]
+mod divert;
 mod engine;
 mod flow;
 mod journal;
@@ -12,6 +14,8 @@ mod labels;
 mod location;
 mod logs;
 mod process;
+#[cfg(target_os = "linux")]
+mod proxy;
 mod replay;
 #[cfg(target_os = "linux")]
 mod sandbox;

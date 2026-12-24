@@ -68,7 +68,8 @@ let resize = Task::process(
 `read` lets it read and run a file or everything in a folder, and `write` also
 lets it change them. A relative path starts at the folder of `.dir()`, which
 is not itself readable unless you list it, with `read(".")` for example.
-`network` lets it connect to any host. Everything it may use has to exist when
+`network` lets it connect to any host, and `host` to those you name, as the
+next section explains. Everything it may use has to exist when
 the task starts, and `TMPDIR` points to the folder of the attempt, which it can
 always write to. The list is part of the task's version.
 
@@ -81,15 +82,38 @@ program, and it is not retried. It never runs with less than it asked for.
 | | Linux 6.2 or later | macOS and Windows |
 | --- | --- | --- |
 | Files that are not listed | Cannot be read, changed or run | The task does not start |
-| Network without `network` | No connection, in or out | The task does not start |
+| Network without `host` or `network` | No connection, in or out | The task does not start |
+| Hosts that are not listed with `host` | Cannot be reached, nor can anyone connect to the program | The task does not start |
 | Local sockets, such as those of the desktop or Docker | Always denied | The task does not start |
 | Memory and environment of other programs | Cannot be read | The task does not start |
 | Signals to other programs | Denied from Linux 6.12 on | The task does not start |
 
 Limit: the program can still see whether a path exists and change the
 permissions of files that belong to the user. With `network` it reaches every
-host, this machine included, since a list of hosts is not built yet. Memory
+host, this machine included. Memory
 and processor time have no limit besides the task's `timeout`.
+
+## Limiting the hosts
+
+`.host("api.example.com:443")` lets the program open https connections to that
+host and port. Call it once for each host. The names have to match exactly, so
+a subdomain needs an entry of its own.
+
+```rust
+Process::new("/srv/app/agent").allow(Allow::new().host("api.example.com:443"))
+```
+
+vetflow starts a small proxy for the attempt and tells the program where it is
+in `HTTPS_PROXY`. curl, Python and Node 24 follow it without doing anything,
+and other clients may need to be told to. The proxy looks up the names, since
+the program cannot. Every connection that the program opens ends in the proxy,
+whatever address it asked for, so one that ignores the proxy gets nowhere. The
+log of the attempt has a line for each host that was refused.
+
+Limit: only https connections work, or others that a client opens with
+`CONNECT`. The proxy sees which host is asked for and not what is sent, so a
+listed host can receive anything the program knows. It also trusts what the
+name of a listed host points to, even if that is this machine.
 
 ## Programs that know nothing about vetflow
 

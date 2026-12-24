@@ -60,6 +60,8 @@ pub struct Allow {
     pub(crate) read: Vec<PathBuf>,
     pub(crate) write: Vec<PathBuf>,
     pub(crate) network: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) hosts: Vec<String>,
 }
 
 impl Allow {
@@ -81,7 +83,17 @@ impl Allow {
         self
     }
 
-    /// Lets the program connect to any host, and to this machine.
+    /// Lets the program open https connections to `host`, written with its
+    /// port as in `api.example.com:443`. They go through a proxy that the
+    /// program finds in `HTTPS_PROXY`, and one that ignores it connects to
+    /// nothing. Calling it again adds another host.
+    pub fn host(mut self, host: impl Into<String>) -> Self {
+        self.hosts.push(host.into());
+        self
+    }
+
+    /// Lets the program connect to any host, and to this machine, whatever
+    /// the list of [`Allow::host`] says.
     pub fn network(mut self) -> Self {
         self.network = true;
         self
@@ -179,8 +191,20 @@ async fn run(process: &Process, ctx: TaskCtx) -> Result<Value, TaskError> {
     if process.allow.is_some() && !process.env.contains_key("TMPDIR") {
         command.env("TMPDIR", scratch.path());
     }
+    // Dropping it when the attempt ends closes the connections it has open.
+    let mut _egress = None;
     let spawned = match &process.allow {
-        Some(allow) => spawn_limited(&mut command, &process.program, allow, dir, scratch.path())?,
+        Some(allow) => {
+            let limited = Limited {
+                program: &process.program,
+                allow,
+                dir,
+                scratch: scratch.path(),
+            };
+            let (spawned, egress) = limited.spawn(&mut command, ctx.logger()).await?;
+            _egress = egress;
+            spawned
+        }
         None => command.spawn(),
     };
     let mut child = spawned
@@ -222,40 +246,103 @@ async fn run(process: &Process, ctx: TaskCtx) -> Result<Value, TaskError> {
     }
 }
 
-/// Starts the program with no more access than `allow` gives. The limits go on
-/// a thread that only lives for this, since what it starts inherits them and
-/// nothing can lift them afterwards.
-#[cfg(target_os = "linux")]
-fn spawn_limited(
-    command: &mut tokio::process::Command,
-    program: &str,
-    allow: &Allow,
-    dir: &Path,
-    scratch: &Path,
-) -> Result<std::io::Result<tokio::process::Child>, TaskError> {
-    let runtime = tokio::runtime::Handle::current();
-    std::thread::scope(|scope| {
-        let limited = scope.spawn(|| {
-            let _runtime = runtime.enter();
-            crate::sandbox::limit_this_thread(program, allow, dir, scratch)?;
-            Ok(command.spawn())
-        });
-        limited.join().expect("limiting a thread does not panic")
-    })
-    .map_err(|why: String| TaskError::fatal(format!("cannot limit {program}: {why}")))
+/// A program to start with no more access than `allow` gives.
+#[cfg(unix)]
+struct Limited<'a> {
+    program: &'a str,
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+    allow: &'a Allow,
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+    dir: &'a Path,
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+    scratch: &'a Path,
 }
 
+/// What lets a program reach the hosts on its list and no others.
+#[cfg(target_os = "linux")]
+type Egress = (crate::proxy::Proxy, crate::divert::Diverted);
 #[cfg(all(unix, not(target_os = "linux")))]
-fn spawn_limited(
-    _: &mut tokio::process::Command,
-    program: &str,
-    _: &Allow,
-    _: &Path,
-    _: &Path,
-) -> Result<std::io::Result<tokio::process::Child>, TaskError> {
-    Err(TaskError::fatal(format!(
-        "cannot limit {program}: only Linux can enforce what a program is allowed"
-    )))
+type Egress = ();
+
+#[cfg(unix)]
+type Spawned = (std::io::Result<tokio::process::Child>, Option<Egress>);
+
+#[cfg(target_os = "linux")]
+impl Limited<'_> {
+    async fn spawn(
+        &self,
+        command: &mut tokio::process::Command,
+        logger: Logger,
+    ) -> Result<Spawned, TaskError> {
+        let Allow { hosts, network, .. } = self.allow;
+        if let Some(why) = hosts.iter().find_map(|host| crate::proxy::unfit(host)) {
+            return Err(self.cannot(&why));
+        }
+        if hosts.is_empty() || *network {
+            let (child, _) = self.spawn_from_a_limited_thread(command)?;
+            return Ok((child, None));
+        }
+        let proxy = crate::proxy::Proxy::start(hosts, logger).await?;
+        let url = format!("http://{}", proxy.address);
+        // Node looks at the proxy only when told to.
+        command
+            .env("HTTPS_PROXY", &url)
+            .env("https_proxy", &url)
+            .env("NODE_USE_ENV_PROXY", "1");
+        let (child, connects) = self.spawn_from_a_limited_thread(command)?;
+        let connects = connects.expect("a list of hosts stops the program at each connect");
+        let diverted = crate::divert::divert(connects, proxy.address)?;
+        Ok((child, Some((proxy, diverted))))
+    }
+
+    /// The limits go on a thread that only lives for this, since what it
+    /// starts inherits them and nothing can lift them afterwards.
+    fn spawn_from_a_limited_thread(
+        &self,
+        command: &mut tokio::process::Command,
+    ) -> Result<LimitedChild, TaskError> {
+        let runtime = tokio::runtime::Handle::current();
+        std::thread::scope(|scope| {
+            let limited = scope.spawn(|| {
+                let _runtime = runtime.enter();
+                let connects = crate::sandbox::limit_this_thread(
+                    self.program,
+                    self.allow,
+                    self.dir,
+                    self.scratch,
+                )?;
+                Ok((command.spawn(), connects))
+            });
+            limited.join().expect("limiting a thread does not panic")
+        })
+        .map_err(|why: String| self.cannot(&why))
+    }
+}
+
+/// The program, and where its calls to `connect` are announced if it has a
+/// list of hosts.
+#[cfg(target_os = "linux")]
+type LimitedChild = (
+    std::io::Result<tokio::process::Child>,
+    Option<std::os::fd::OwnedFd>,
+);
+
+#[cfg(all(unix, not(target_os = "linux")))]
+impl Limited<'_> {
+    async fn spawn(
+        &self,
+        _: &mut tokio::process::Command,
+        _: Logger,
+    ) -> Result<Spawned, TaskError> {
+        Err(self.cannot("only Linux can enforce what a program is allowed"))
+    }
+}
+
+#[cfg(unix)]
+impl Limited<'_> {
+    fn cannot(&self, why: &str) -> TaskError {
+        TaskError::fatal(format!("cannot limit {}: {why}", self.program))
+    }
 }
 
 /// Runs the attempt over the channel. `None` means the program closed it
