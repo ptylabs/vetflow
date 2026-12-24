@@ -27,6 +27,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Task logs | `ctx.log` | `vf.log` |
 | Programs as tasks, with the `process` runner | `Task::process` | Not yet |
 | Limits on the files and the network of a program | `Process::allow` | Not yet |
+| WebAssembly components as tasks | `Task::wasm`, with the `wasm` feature | Not yet |
 | Cooperative cancellation (`ctx.cancel`) | Yes | Not yet |
 | Verifiers and reject policies | Yes | Yes, with `vf.check`, `vf.schema` and `vf.judge` |
 | Approval by a person, and escalation of rejections | `.approve(by)`, `OnReject::Escalate` | `vf.approve`, `vf.escalate` |
