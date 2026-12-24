@@ -11,7 +11,16 @@ use crate::{Result, manifest, projects};
 pub fn serve(store: &Path, folder: &Path, max_runs: Option<usize>) -> Result {
     let folder = std::path::absolute(folder)?;
     let project = projects::project_name(&folder)?;
-    let served = manifest::load_folder(&folder, &project, &crate::this_vetflow()?)?;
+    // From Python, the shim is this interpreter with `-m vetflow`, and these
+    // are the folders with its modules.
+    let folders = std::env::var_os("VETFLOW_PYTHON_FOLDERS").unwrap_or_default();
+    let shim = manifest::Shim {
+        command: crate::this_vetflow()?,
+        folders: std::env::split_paths(&folders)
+            .filter(|folder| folder.is_dir())
+            .collect(),
+    };
+    let served = manifest::load_folder(&folder, &project, &shim)?;
     let _ = tracing_subscriber::fmt()
         .with_target(false)
         .with_writer(std::io::stderr)

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use toml::Spanned;
-use vetflow_core::{Flow, Overlap, Process, Schedule, Task};
+use vetflow_core::{Allow, Flow, Overlap, Process, Schedule, Task};
 
 use crate::{Result, parse_age};
 
@@ -65,6 +65,18 @@ struct TaskEntry {
     env: BTreeMap<String, String>,
     #[serde(default)]
     output: OutputEntry,
+    allow: Option<AllowEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AllowEntry {
+    #[serde(default)]
+    read: Vec<PathBuf>,
+    #[serde(default)]
+    write: Vec<PathBuf>,
+    #[serde(default)]
+    network: bool,
 }
 
 #[derive(Deserialize, Default, PartialEq)]
@@ -75,6 +87,13 @@ enum OutputEntry {
     Json,
 }
 
+/// How to run `vetflow shim`.
+pub struct Shim {
+    pub command: Vec<String>,
+    /// What it has to read to start, besides its own program.
+    pub folders: Vec<PathBuf>,
+}
+
 pub struct Served {
     pub flow: Flow,
     pub schedules: Vec<Schedule>,
@@ -82,7 +101,7 @@ pub struct Served {
 
 /// Reads every `*.toml` file in `folder`, in name order. Every problem in
 /// every file is reported at once, each as `file:line: what is wrong`.
-pub fn load_folder(folder: &Path, project: &str, shim: &[String]) -> Result<Vec<Served>> {
+pub fn load_folder(folder: &Path, project: &str, shim: &Shim) -> Result<Vec<Served>> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(folder)
         .map_err(|err| format!("cannot read {}: {err}", folder.display()))?
         .filter_map(|entry| entry.ok().map(|e| e.path()))
@@ -111,7 +130,7 @@ pub fn load_folder(folder: &Path, project: &str, shim: &[String]) -> Result<Vec<
 fn load(
     path: &Path,
     default_project: &str,
-    shim: &[String],
+    shim: &Shim,
 ) -> std::result::Result<Served, Vec<String>> {
     let text =
         std::fs::read_to_string(path).map_err(|err| vec![format!("{}: {err}", path.display())])?;
@@ -225,11 +244,14 @@ fn load(
 fn build_task(
     task: &TaskEntry,
     folder: &Path,
-    shim: &[String],
+    shim: &Shim,
     retry_delay: Option<std::time::Duration>,
     timeout: Option<std::time::Duration>,
 ) -> Task {
-    let (program, shim_args) = shim.split_first().expect("the shim command has a program");
+    let (program, shim_args) = shim
+        .command
+        .split_first()
+        .expect("the shim command has a program");
     let mut process = Process::new(program).args(shim_args).arg("shim");
     if task.output == OutputEntry::Log {
         process = process.arg("--log-stdout");
@@ -240,6 +262,9 @@ fn build_task(
         .dir(folder.join(task.dir.as_deref().unwrap_or(Path::new(""))));
     for (name, value) in &task.env {
         process = process.env(name, value);
+    }
+    if let Some(entry) = &task.allow {
+        process = process.allow(allowed(entry, shim));
     }
     let mut built = Task::process(&task.name, process)
         .after(task.after.iter().map(|dep| dep.get_ref().clone()))
@@ -252,6 +277,21 @@ fn build_task(
         built = built.timeout(limit);
     }
     built
+}
+
+/// What the command may reach, and with it what the shim needs to start it.
+fn allowed(entry: &AllowEntry, shim: &Shim) -> Allow {
+    let mut allow = Allow::new();
+    for path in shim.folders.iter().chain(&entry.read) {
+        allow = allow.read(path);
+    }
+    for path in &entry.write {
+        allow = allow.write(path);
+    }
+    if entry.network {
+        allow = allow.network();
+    }
+    allow
 }
 
 /// The line, counting from 1, of the byte at `offset`.
@@ -270,7 +310,11 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         let path = folder.join(file);
         std::fs::write(&path, text).unwrap();
-        let result = load(&path, "proj", &["vetflow".into()]);
+        let shim = Shim {
+            command: vec!["vetflow".into()],
+            folders: Vec::new(),
+        };
+        let result = load(&path, "proj", &shim);
         std::fs::remove_dir_all(&folder).unwrap();
         let prefix = format!("{}:", path.display());
         match result {
@@ -310,6 +354,7 @@ after = ["dump"]
 cache = true
 dir = "scripts"
 output = "json"
+allow = { read = ["."], write = ["/srv/out"], network = true }
 "#;
         assert_eq!(problems("backup.toml", text), Vec::<String>::new());
     }
@@ -332,6 +377,15 @@ output = "json"
         );
         assert!(
             found[0].starts_with("3: unknown variant `sometimes`"),
+            "{found:?}"
+        );
+
+        let found = problems(
+            "bad.toml",
+            "[[task]]\nname = \"a\"\ncmd = [\"true\"]\nallow = { reads = [\".\"] }\n",
+        );
+        assert!(
+            found[0].starts_with("4: unknown field `reads`"),
             "{found:?}"
         );
     }
