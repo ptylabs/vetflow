@@ -106,8 +106,11 @@ jobs:
           # failed after this step can run again.
           skip-existing: true
 
+  # It waits for the wheels although it does not use them. A job waiting for
+  # approval keeps the run open, and GitHub only runs a failed wheel again once
+  # the run has ended.
   crates:
-    needs: check
+    needs: [check, wheels, sdist]
     if: needs.check.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
