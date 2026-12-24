@@ -127,7 +127,9 @@ vetflow runs
    without a new `STORE_FORMAT`. In that case raise it in its own pull
    request first.
 3. Merge the pull request once CI passes. The Release workflow starts on its
-   own and waits for you to approve the `pypi` and `crates-io` environments.
+   own, builds the packages and then waits for you to approve the `pypi` and
+   `crates-io` environments. If GitHub cancels the macOS wheel for lack of a
+   free machine, nothing asks for approval. Run the failed jobs again.
 4. Check the new version from outside as in step 7.
 
 The pull request is opened from your machine and not by a workflow on purpose.
