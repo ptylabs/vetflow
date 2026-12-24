@@ -1,7 +1,7 @@
 """A verifier that asks a language model a yes or no question about a task's
 output, through the official SDK of Anthropic or of any OpenAI-compatible
-server. Each judgement records its tokens, and its cost when the model was
-given prices.
+server. Each call is a step of the task, stored with its answer, its tokens, and
+its cost when the model was given prices.
 """
 
 from __future__ import annotations
@@ -36,9 +36,9 @@ _INSTRUCTIONS = (
     " fix it. Judge only from the output and the inputs you are shown."
 )
 
-# The model's verdict, and the input and output tokens of the call when the
-# provider counted them.
-_Answer = tuple[dict[str, Any], tuple[int, int] | None]
+# What the model answered, still to be checked, and the input and output tokens
+# of the call when the provider counted them.
+_Answer = tuple[Any, tuple[int, int] | None]
 
 # Tests replace this with a function that returns an httpx client serving
 # recorded responses, so they make no network calls.
@@ -82,7 +82,7 @@ def anthropic(
 
     ``api_key`` is where the key comes from, the ``ANTHROPIC_API_KEY``
     environment variable unless given. ``price`` is what a million input
-    tokens and a million output tokens cost, so each verdict records its
+    tokens and a million output tokens cost, so each call records its
     cost, in that currency. Without it only the tokens are recorded.
     """
     return JudgeModel(
@@ -150,17 +150,37 @@ def judge(
 
     def verdict(check: _Check) -> str | None:
         prompt = _prompt(question, check.output, {s: check.inputs[s] for s in sees})
-        answer, usage = ask(model, prompt)
-        if usage is not None:
-            input_tokens, output_tokens = usage
-            cost = _cost(model, input_tokens, output_tokens)
-            check.record_usage(input_tokens, output_tokens, cost)
+        request = json.dumps({"model": model.name, "prompt": prompt})
+        step = check.calls.begin("ask", request)
+        if isinstance(step, str):
+            answer = json.loads(step)
+        else:
+            answer = _make_call(step, ask, model, prompt)
         return None if answer["pass"] else answer["reason"]
 
     # The key and the price change nothing in what the model is asked.
     identity = [question, model.provider, model.name, model.base_url or "", *sees]
     key = hashlib.sha256("\n".join(identity).encode()).hexdigest()[:16]
     return Verifier(name, verdict, key, sees=sees, sends_to=model.sends_to)
+
+
+def _make_call(
+    step: _core.OpenStep,
+    ask: Callable[[JudgeModel, str], _Answer],
+    model: JudgeModel,
+    prompt: str,
+) -> dict[str, Any]:
+    """Asks the model and stores its answer in ``step``."""
+    try:
+        reply, usage = ask(model, prompt)
+        if usage is not None:
+            step.record_usage(*usage, _cost(model, *usage))
+        answer = _answer(model, reply)
+    except Exception as err:
+        step.fail(f"{type(err).__name__}: {err}")
+        raise
+    step.succeed(json.dumps(answer))
+    return answer
 
 
 def _prompt(question: str, output: Any, inputs: dict[str, Any]) -> str:
@@ -202,8 +222,8 @@ def _ask_anthropic(model: JudgeModel, prompt: str) -> _Answer:
     used = (message.usage.input_tokens, message.usage.output_tokens)
     for block in message.content:
         if block.type == "tool_use":
-            return _answer(block.input), used
-    raise ValueError(f"the judge {model.name} gave no verdict")
+            return block.input, used
+    return None, used
 
 
 def _ask_openai(model: JudgeModel, prompt: str) -> _Answer:
@@ -240,28 +260,28 @@ def _ask_openai(model: JudgeModel, prompt: str) -> _Answer:
     try:
         answer = json.loads(content or "")
     except json.JSONDecodeError:
-        raise ValueError(
-            f"the judge {model.name} answered {content!r}, not a verdict"
-        ) from None
+        answer = content
     # Some local servers do not count tokens.
     usage = completion.usage
     if usage is None:
-        return _answer(answer), None
-    return _answer(answer), (usage.prompt_tokens, usage.completion_tokens)
+        return answer, None
+    return answer, (usage.prompt_tokens, usage.completion_tokens)
 
 
 def _client() -> Any:
     return _http_client() if _http_client else None
 
 
-def _answer(answer: Any) -> dict[str, Any]:
+def _answer(model: JudgeModel, answer: Any) -> dict[str, Any]:
     """The model's answer, refused unless it is a verdict."""
+    if answer is None:
+        raise ValueError(f"the judge {model.name} gave no verdict")
     if (
         not isinstance(answer, dict)
         or not isinstance(answer.get("pass"), bool)
         or not isinstance(answer.get("reason"), str)
     ):
-        raise ValueError(f"the judge answered {answer!r}, not a verdict")
+        raise ValueError(f"the judge {model.name} answered {answer!r}, not a verdict")
     return answer
 
 

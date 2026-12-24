@@ -59,17 +59,13 @@ CREATE TABLE verdicts (
     passed    INTEGER NOT NULL,             -- 1 or 0
     feedback  BLOB,                         -- why it was rejected, sealed
     took_ms   INTEGER NOT NULL,
-    at        INTEGER NOT NULL,             -- unix ms
-    -- What the model calls behind it used, NULL when it recorded nothing.
-    -- The cost is NULL too when the verifier was given no prices.
-    input_tokens  INTEGER,
-    output_tokens INTEGER,
-    cost          REAL
+    at        INTEGER NOT NULL              -- unix ms
 );
 CREATE INDEX verdicts_by_task ON verdicts(run_id, task, seq);
 
--- The calls to the outside world each attempt made with a step, and what
--- they answered. A later attempt that makes the same call takes the answer
+-- The calls to the outside world that each attempt and its verifiers made with
+-- a step, and what they answered. The name of a verifier's is
+-- `<verifier>/<step>`. A later attempt that makes the same call takes the answer
 -- from here. A step is stored in the middle of an attempt, so the hash that
 -- covers it is the one of the run's next transition, noted here with it.
 CREATE TABLE steps (
@@ -95,7 +91,7 @@ CREATE INDEX steps_uncovered ON steps(run_id) WHERE transition IS NULL;
 
 -- What each task, or the whole run when task IS NULL, may use at most, as
 -- the flow declared it the last time a process took the run. Whatever has no
--- limit is NULL. What was used comes from verdicts, steps and transitions.
+-- limit is NULL. What was used comes from steps and transitions.
 CREATE TABLE budgets (
     run_id   TEXT NOT NULL REFERENCES runs(id),
     task     TEXT,

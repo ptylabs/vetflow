@@ -328,13 +328,6 @@ impl Account {
 pub(crate) struct Accounts(pub Vec<Arc<Account>>);
 
 impl Accounts {
-    /// Fails when a budget leaves no room for another call to a model.
-    pub fn check(&self) -> Result<(), TaskError> {
-        self.0
-            .iter()
-            .try_for_each(|account| account.check(&account.state()))
-    }
-
     /// Counts a step that is about to make its call, or fails when it may not.
     pub fn take_step(&self) -> Result<(), TaskError> {
         for account in &self.0 {

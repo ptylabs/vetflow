@@ -1,4 +1,5 @@
-//! The calls to the outside world that a task makes with [`TaskCtx::step`].
+//! The calls to the outside world that a task and its verifiers make with
+//! [`TaskCtx::step`] and [`VerifyCtx::step`](crate::VerifyCtx::step).
 //! The engine stores each answer before the task sees it, so a later attempt
 //! that makes the same call gets the stored answer instead of calling again.
 //!
@@ -47,6 +48,8 @@ pub(crate) struct NewStep {
 /// Asks the engine to store a step of the task at `node`.
 pub(crate) struct SaveStep {
     pub node: usize,
+    /// Whether a verifier made the call, and not the body.
+    pub by_verifier: bool,
     pub step: NewStep,
     /// Answered once it is stored, and dropped when it will not be.
     pub stored: oneshot::Sender<()>,
@@ -79,6 +82,8 @@ pub struct Journal {
     pub(crate) sender: UnboundedSender<SaveStep>,
     pub(crate) node: usize,
     pub(crate) attempt: u32,
+    /// The verifier that makes the calls, `None` for the body.
+    pub(crate) verifier: Option<String>,
     pub(crate) secrets: Vec<Arc<Secret>>,
     /// The answers that earlier attempts left.
     pub(crate) recorded: Arc<HashMap<Call, Value>>,
@@ -105,6 +110,10 @@ impl Journal {
         if name.is_empty() {
             return Err(TaskError::fatal("a step needs a name"));
         }
+        let name = &match &self.verifier {
+            Some(verifier) => format!("{verifier}/{name}"),
+            None => name.to_owned(),
+        };
         let request = serde_json::to_value(request)?;
         if too_deep(&request) {
             return Err(TaskError::fatal(format!(
@@ -134,6 +143,40 @@ impl Journal {
             started_at: now_ms(),
             started: Instant::now(),
         }))
+    }
+
+    /// What `step` of a task and of a verifier do.
+    pub(crate) async fn step<T, F, Fut>(
+        &self,
+        name: &str,
+        request: impl Serialize,
+        call: F,
+    ) -> Result<T, TaskError>
+    where
+        T: Serialize + DeserializeOwned,
+        F: FnOnce(StepCtx) -> Fut,
+        Fut: Future<Output = Result<T, TaskError>>,
+    {
+        let step = match self.begin(name, request)? {
+            Step::Recorded(answer) => {
+                return T::deserialize(answer).map_err(|err| {
+                    TaskError::fatal(format!(
+                        "the recorded answer of step `{name}` is of another type: {err}"
+                    ))
+                });
+            }
+            Step::New(step) => step,
+        };
+        match call(step.ctx()).await {
+            Ok(answer) => {
+                let answer = step.succeed(serde_json::to_value(answer)?).await?;
+                Ok(T::deserialize(answer)?)
+            }
+            Err(err) => {
+                step.fail(&err.to_string()).await?;
+                Err(err)
+            }
+        }
     }
 
     fn secrets(&self) -> Vec<&Secret> {
@@ -183,6 +226,7 @@ impl OpenStep {
         let (stored, done) = oneshot::channel();
         let save = SaveStep {
             node: self.journal.node,
+            by_verifier: self.journal.verifier.is_some(),
             step: NewStep {
                 attempt: self.journal.attempt,
                 call: self.call,
@@ -251,26 +295,7 @@ impl TaskCtx {
         F: FnOnce(StepCtx) -> Fut,
         Fut: Future<Output = Result<T, TaskError>>,
     {
-        let step = match self.journal.begin(name, request)? {
-            Step::Recorded(answer) => {
-                return T::deserialize(answer).map_err(|err| {
-                    TaskError::fatal(format!(
-                        "the recorded answer of step `{name}` is of another type: {err}"
-                    ))
-                });
-            }
-            Step::New(step) => step,
-        };
-        match call(step.ctx()).await {
-            Ok(answer) => {
-                let answer = step.succeed(serde_json::to_value(answer)?).await?;
-                Ok(T::deserialize(answer)?)
-            }
-            Err(err) => {
-                step.fail(&err.to_string()).await?;
-                Err(err)
-            }
-        }
+        self.journal.step(name, request, call).await
     }
 
     /// A copy of the journal, for code that runs apart from the body.

@@ -21,7 +21,7 @@ use crate::logs::{LogLine, Logger};
 use crate::secret::{redact_text, redact_value};
 use crate::spawn::{Request, too_many};
 use crate::store::{Control, ControlRequest, MAX_NESTING, Transition, millis, now_ms, too_deep};
-use crate::verify::{Meter, NewVerdict};
+use crate::verify::NewVerdict;
 use crate::wake::{Doorbell, rung};
 use crate::{
     Budget, Error, Flow, HistoryEntry, Map, OnReject, RunState, Secret, SecretRef, Spawner, Store,
@@ -1171,7 +1171,7 @@ impl<'f> Exec<'f> {
                     self.launch_body(i, next_attempt, tries, not_before)?;
                 }
                 Slot::Unchecked { attempt, tries, .. } if self.within_inner_limits(i) => {
-                    self.launch_verifiers(i, attempt, tries);
+                    self.launch_verifiers(i, attempt, tries)?;
                 }
                 Slot::Mapped { attempt } => match &task.inner {
                     Some(inner) => self.settle_flow(i, attempt, inner)?,
@@ -2009,6 +2009,7 @@ impl<'f> Exec<'f> {
                 sender: self.step_sender.clone(),
                 node: i,
                 attempt: next_attempt,
+                verifier: None,
                 secrets: Vec::new(),
                 recorded: Arc::new(recorded),
                 made: Arc::default(),
@@ -2091,15 +2092,30 @@ impl<'f> Exec<'f> {
     /// Runs the verifiers of task `i` on its stored output, one after another
     /// until the first rejection.
     /// Limit: verifiers have no timeout of their own.
-    fn launch_verifiers(&mut self, i: usize, attempt: u32, tries: Tries) {
+    fn launch_verifiers(&mut self, i: usize, attempt: u32, tries: Tries) -> Result<(), Error> {
         let Slot::Unchecked { output: hash, .. } =
             std::mem::replace(&mut self.slots[i], Slot::Finished(TaskState::Done))
         else {
-            return;
+            return Ok(());
         };
         let task = self.nodes[i].task;
         let verifiers = task.verifiers.clone();
-        let accounts = self.accounts_for(i);
+        // An attempt whose process died while they ran left answers too, so
+        // this looks for them on the first attempt as well.
+        let recorded = self
+            .store
+            .recorded_answers(&self.run_id, &self.nodes[i].name)?;
+        let journal = Journal {
+            sender: self.step_sender.clone(),
+            node: i,
+            attempt,
+            verifier: None,
+            // The output and the inputs were stored without them already.
+            secrets: Vec::new(),
+            recorded: Arc::new(recorded),
+            made: Arc::default(),
+            accounts: self.accounts_for(i),
+        };
         let output = Arc::new(self.outputs[i].clone().unwrap_or(Value::Null));
         let inputs = Arc::new(self.inputs_of(i));
         let (run_id, name, params) = (
@@ -2113,7 +2129,6 @@ impl<'f> Exec<'f> {
             let mut verdicts = Vec::new();
             for verifier in verifiers {
                 let started = Instant::now();
-                let usage = Meter::new(accounts.clone());
                 let check = (verifier.check)(VerifyCtx {
                     run_id: run_id.clone(),
                     task: name.clone(),
@@ -2121,7 +2136,10 @@ impl<'f> Exec<'f> {
                     output: Arc::clone(&output),
                     inputs: Arc::clone(&inputs),
                     params: Arc::clone(&params),
-                    usage: usage.clone(),
+                    journal: Journal {
+                        verifier: Some(verifier.name.clone()),
+                        ..journal.clone()
+                    },
                 });
                 let result = tokio::select! {
                     biased;
@@ -2142,7 +2160,6 @@ impl<'f> Exec<'f> {
                     verifier: verifier.name,
                     verdict,
                     took_ms: millis(started.elapsed()),
-                    usage: usage.total(),
                 });
                 if rejected {
                     break;
@@ -2160,6 +2177,7 @@ impl<'f> Exec<'f> {
             secrets: Arc::default(),
             spawner: None,
         };
+        Ok(())
     }
 
     fn finish(&mut self, joined: Result<(Id, Outcome), JoinError>) -> Result<(), Error> {
@@ -2438,7 +2456,6 @@ impl<'f> Exec<'f> {
             verifier: actor.into(),
             verdict: verdict.clone(),
             took_ms: now_ms().saturating_sub(since).max(0),
-            usage: None,
         };
         match verdict {
             Verdict::Pass => self.verify_output(i, attempt, &hash, &[decision], actor),
@@ -2635,10 +2652,8 @@ impl<'f> Exec<'f> {
     fn save_step(&self, save: SaveStep) -> Result<(), Error> {
         let current = match &self.slots[save.node] {
             Slot::Running {
-                attempt,
-                checking: None,
-                ..
-            } => *attempt == save.step.attempt,
+                attempt, checking, ..
+            } => *attempt == save.step.attempt && checking.is_some() == save.by_verifier,
             _ => false,
         };
         if !current {

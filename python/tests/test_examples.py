@@ -99,7 +99,7 @@ def test_summaries_example_resumes_after_a_crash_without_repeating_calls(
     rejected = {v["task"] for v in show["verdicts"] if not v["passed"]}
     assert rejected
     assert rewritten - interrupted == rejected - interrupted
-    assert sum(v["usage"]["cost"] for v in show["verdicts"] if v["usage"]) > 0
+    assert sum(used["cost"] or 0 for used in show["step_usage"].values()) > 0
 
     # Another run finds every summary in the cache.
     again = summaries(tmp_path)

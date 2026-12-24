@@ -1,9 +1,9 @@
 //! Turns the history of a run into current and previous states and timings.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
-use vetflow_core::{BudgetEntry, HistoryEntry, RunState, TaskState, Usage, VerdictEntry};
+use vetflow_core::{BudgetEntry, HistoryEntry, RunState, TaskState, Usage};
 
 use crate::output;
 
@@ -241,36 +241,6 @@ pub fn run(history: &[HistoryEntry], now: i64) -> RunRow {
         row.tolerated_failures = failed.count() as u32;
     }
     row
-}
-
-/// What the calls to models of a task and its verifiers used, over all its attempts.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct TaskUsage {
-    /// Input and output together.
-    pub tokens: u64,
-    /// `None` when no verifier was given prices.
-    pub cost: Option<f64>,
-}
-
-/// What each task used, adding its verifiers and its steps. `steps` comes from
-/// [`vetflow_core::Store::step_usage`]. A task that recorded nothing is left out.
-pub fn usage(
-    verdicts: &[VerdictEntry],
-    steps: &BTreeMap<String, Usage>,
-) -> BTreeMap<String, TaskUsage> {
-    let of_verdicts = verdicts
-        .iter()
-        .filter_map(|v| Some((v.task.as_str(), v.usage?)));
-    let of_steps = steps.iter().map(|(task, used)| (task.as_str(), *used));
-    let mut by_task: BTreeMap<String, TaskUsage> = BTreeMap::new();
-    for (task, used) in of_verdicts.chain(of_steps) {
-        let total = by_task.entry(task.to_owned()).or_default();
-        total.tokens += tokens(&used);
-        if let Some(cost) = used.cost {
-            total.cost = Some(total.cost.unwrap_or(0.0) + cost);
-        }
-    }
-    by_task
 }
 
 /// The tokens of a call, in and out.

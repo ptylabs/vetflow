@@ -58,9 +58,16 @@ def serve(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
 
 
 def verdicts(store: Path, run_id: str) -> list[tuple[Any, ...]]:
+    """Each verdict with what the call behind it used."""
     rows = []
     for v in history.verdicts(store, run_id):
-        usage = v["usage"] or {
+        steps = history.task(store, run_id, v["task"])["steps"]
+        [step] = [
+            s
+            for s in steps
+            if s["attempt"] == v["attempt"] and s["step"] == f"{v['verifier']}/ask"
+        ]
+        usage = step["usage"] or {
             "input_tokens": None,
             "output_tokens": None,
             "cost": None,
@@ -183,6 +190,34 @@ def test_an_answer_that_is_not_a_verdict_fails_the_attempt(
     assert verdicts(store, report.run_id) == []
     reason = history.failure_reason(store, report.run_id, "page")
     assert "answered 'Yes, it looks fine.', not a verdict" in reason
+    # The call was paid for, so what it used is kept.
+    [step] = history.task(store, report.run_id, "page")["steps"]
+    assert step["failed"]
+    assert step["usage"]["input_tokens"] > 0
+
+
+def test_a_retry_does_not_ask_the_judge_about_the_same_output_again(
+    store: Path, serve: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JUDGE_KEY", "sk-test-key")
+    provider = serve("anthropic_pass.json")
+    checked: list[int] = []
+
+    def fails_once(output: str) -> bool:
+        checked.append(1)
+        if len(checked) == 1:
+            raise ConnectionError("the other service is down")
+        return True
+
+    @vf.task(retries=1, verify=[vf.judge("Is it good?", CLAUDE), vf.check(fails_once)])
+    def text() -> str:
+        return "hello"
+
+    report = vf.run(vf.Flow("twice", [text]), store=store)
+
+    assert report.tasks["text"] == "verified"
+    assert len(checked) == 2
+    assert len(provider.requests) == 1
 
 
 def test_a_missing_key_fails_the_attempt_and_names_its_source(

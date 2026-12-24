@@ -217,14 +217,18 @@ fn strict_judge(task: Task, asked: &Calls) -> Task {
     task.verify("judge", move |check| {
         let asked = asked.clone();
         async move {
-            check.check_budget()?;
-            asked.fetch_add(1, Ordering::SeqCst);
-            check.record_usage(Usage {
-                input_tokens: 60,
-                output_tokens: 40,
-                cost: Some(0.1),
-            });
-            Ok(Verdict::Reject("not good".into()))
+            let reason: String = check
+                .step("ask", &*check.output, |step| async move {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    step.record_usage(Usage {
+                        input_tokens: 60,
+                        output_tokens: 40,
+                        cost: Some(0.1),
+                    });
+                    Ok("not good".into())
+                })
+                .await?;
+            Ok(Verdict::Reject(reason))
         }
     })
 }
