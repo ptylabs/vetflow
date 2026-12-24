@@ -30,7 +30,8 @@ def budget(
     ``tokens`` counts the input and output tokens that steps and judges record,
     and ``cost`` what they cost, in the currency they record it in. ``steps``
     counts the calls made with ``ctx.step`` and those of judges, without the ones
-    answered from an earlier attempt. ``seconds`` counts the time with an attempt running.
+    answered from an earlier attempt. ``seconds`` counts the time with an attempt
+    running.
 
     Once a limit is reached no other call starts, and ``ctx.step`` raises
     ``vf.BudgetExceeded``. A call says what it used after it was made, so the
