@@ -7,8 +7,8 @@ mod common;
 
 use common::TempStore;
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Error, Flow, Overlap, RunFilter, RunState, Schedule, Store,
-    Task, TaskState,
+    CancellationToken, Daemon, Engine, Error, Flow, Overlap, Replay, RunFilter, RunState, Schedule,
+    Store, Task, TaskState,
 };
 
 fn engine(store: &TempStore) -> Engine {
@@ -239,4 +239,50 @@ async fn overlapping_runs_are_allowed_up_to_the_daemon_limit() {
     let allowed = || every_second().on_overlap(Overlap::Allow);
     assert!(most_runs_at_once(allowed(), None).await >= 2);
     assert_eq!(most_runs_at_once(allowed(), Some(1)).await, 1);
+}
+
+#[tokio::test]
+async fn an_unfinished_replay_does_not_hold_back_a_schedule() {
+    let store = TempStore::new();
+    let flow = || Flow::new("f").task(Task::new("a", |_| async { Ok(json!(1)) }));
+    let first = engine(&store).run(&flow(), json!({})).await.unwrap();
+    let replayed = Store::open(&store.0)
+        .unwrap()
+        .replay(&first.run_id, &Replay::new())
+        .unwrap();
+    // Another process holds it, so the daemon cannot finish it.
+    rusqlite::Connection::open(&store.0)
+        .unwrap()
+        .execute(
+            "UPDATE active_runs SET owner = 'other', lease_until = 9000000000000000
+             WHERE run_id = ?1",
+            [&replayed],
+        )
+        .unwrap();
+    let every_second = Schedule::cron("* * * * * *", "UTC").unwrap();
+    let shutdown = CancellationToken::new();
+    let serving = tokio::spawn(
+        daemon(&store)
+            .flow(flow(), [every_second])
+            .run(shutdown.clone()),
+    );
+    wait_for(&store, "a scheduled run", |s| finished_runs(s).len() > 1).await;
+    shutdown.cancel();
+    serving.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_daemon_executes_a_replay_that_someone_asked_for() {
+    let store = TempStore::new();
+    let flow = || Flow::new("f").task(Task::new("a", |_| async { Ok(json!(1)) }));
+    let first = engine(&store).run(&flow(), json!({})).await.unwrap();
+    let asked = Store::open(&store.0)
+        .unwrap()
+        .replay(&first.run_id, &Replay::new().from("a"))
+        .unwrap();
+    let shutdown = CancellationToken::new();
+    let serving = tokio::spawn(daemon(&store).flow(flow(), []).run(shutdown.clone()));
+    wait_for(&store, "the replay", |s| finished_runs(s).contains(&asked)).await;
+    shutdown.cancel();
+    serving.await.unwrap().unwrap();
 }

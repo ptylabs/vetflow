@@ -18,19 +18,22 @@ use crate::flow::{Inner, Planned};
 use crate::flow::{Plan, RunIf, TaskCtx, TaskError, is_instance, panic_message};
 use crate::journal::{Journal, SaveStep};
 use crate::logs::{LogLine, Logger};
+use crate::replay::{CACHE_HIT, Replaying, declared};
 use crate::secret::{redact_text, redact_value};
 use crate::spawn::{Request, too_many};
 use crate::store::{Control, ControlRequest, MAX_NESTING, Transition, millis, now_ms, too_deep};
 use crate::verify::NewVerdict;
 use crate::wake::{Doorbell, rung};
 use crate::{
-    Budget, Error, Flow, HistoryEntry, Map, OnReject, RunState, Secret, SecretRef, Spawner, Store,
-    Task, TaskState, Verdict, VerifyCtx,
+    Budget, Error, Flow, HistoryEntry, Map, OnReject, Replay, RunState, Secret, SecretRef, Spawner,
+    Store, Task, TaskState, Verdict, VerifyCtx,
 };
 
 const SCHEDULER: &str = "scheduler";
 /// The retry policy, after an error.
 const POLICY: &str = "policy";
+/// Who a row copied into a replay is by when a person made it in the old run.
+const REPLAY: &str = "replay";
 /// The reject policy, after a verifier rejected an output.
 const VERIFIER: &str = "verifier";
 
@@ -94,15 +97,12 @@ impl Engine {
         if !store.claim_run(run_id, &lease.owner, lease.ttl)? {
             return Err(Error::RunBusy(run_id.into()));
         }
-        Ok(Exec::new(
-            store,
-            flow,
-            plan,
-            run_id.into(),
-            params,
-            self.poll,
-            lease,
-        ))
+        let replay = store.run_info(run_id)?.replay;
+        let replay = replay.map(|info| Replaying::open(&store, info));
+        let replay = replay.transpose()?.map(Arc::new);
+        let mut exec = Exec::new(store, flow, plan, run_id.into(), params, self.poll, lease);
+        exec.replay = replay;
+        Ok(exec)
     }
 
     /// Starts a new run and drives it to a terminal state.
@@ -111,6 +111,30 @@ impl Engine {
         let run_id =
             Store::open(&self.store_path)?.create_run(&flow.project, &flow.name, &params, None)?;
         self.resume(flow, &run_id).await
+    }
+
+    /// Runs the finished run `run_id` again as a new one, whose steps are
+    /// answered from the journal of the old one.
+    ///
+    /// Without [`Replay::live`] no step makes its call and no secret is read,
+    /// the bodies get `[redacted]` in place of each. The first call that has no
+    /// answer fails the run, and the reason of its task names it.
+    /// Limit: what a body does outside its steps happens again, and a task that
+    /// waited for a person waits again.
+    pub async fn replay(
+        &self,
+        flow: &Flow,
+        run_id: &str,
+        replay: Replay,
+    ) -> Result<RunReport, Error> {
+        flow.plan()?;
+        let mut store = Store::open(&self.store_path)?;
+        belongs_to(&store, run_id, flow)?;
+        if let Some(from) = &replay.from {
+            starts_at(flow, from)?;
+        }
+        let id = store.replay(run_id, &replay)?;
+        self.resume(flow, &id).await
     }
 
     /// Continues a run interrupted by a crash or shutdown. Finished tasks keep
@@ -131,15 +155,7 @@ impl Engine {
     ) -> Result<RunReport, Error> {
         let plan = flow.plan()?;
         let store = Store::open(&self.store_path)?;
-        let info = store.run_info(run_id)?;
-        if (info.project.as_str(), info.flow.as_str())
-            != (flow.project.as_str(), flow.name.as_str())
-        {
-            return Err(Error::InvalidFlow(format!(
-                "run {run_id} belongs to flow `{}` of project `{}`",
-                info.flow, info.project
-            )));
-        }
+        belongs_to(&store, run_id, flow)?;
         if let Some(state) = store.run_state(run_id)?.filter(|s| s.is_terminal()) {
             return Err(Error::RunFinished(run_id.into(), state));
         }
@@ -147,7 +163,10 @@ impl Engine {
         let mut exec = self.claim(store, flow, plan, run_id, params)?;
         // Read only once the run is ours, so nobody can still be changing it.
         let run_state = exec.store.run_state(run_id)?;
-        let snapshot = exec.store.task_states(run_id)?;
+        let mut snapshot = exec.store.task_states(run_id)?;
+        if snapshot.is_empty() && exec.copy_replayed()? {
+            snapshot = exec.store.task_states(run_id)?;
+        }
         let history = exec.store.history(run_id)?;
         let tries = tries_by_task(&history);
         exec.open_budgets(&history)?;
@@ -484,6 +503,31 @@ struct Exec<'f> {
     accounts: HashMap<Option<usize>, Arc<Account>>,
     /// What the attempts of earlier executions used.
     earlier: Vec<AttemptUse>,
+    /// For a replay, the run it takes its answers from.
+    replay: Option<Arc<Replaying>>,
+}
+
+fn belongs_to(store: &Store, run_id: &str, flow: &Flow) -> Result<(), Error> {
+    let info = store.run_info(run_id)?;
+    if (&info.project, &info.flow) != (&flow.project, &flow.name) {
+        return Err(Error::InvalidFlow(format!(
+            "run {run_id} belongs to flow `{}` of project `{}`",
+            info.flow, info.project
+        )));
+    }
+    Ok(())
+}
+
+/// The position of the task a replay starts from, which has to be one that
+/// `flow` declares itself.
+fn starts_at(flow: &Flow, from: &str) -> Result<usize, Error> {
+    let found = flow.tasks.iter().position(|task| task.name == from);
+    found.ok_or_else(|| {
+        Error::InvalidFlow(format!(
+            "`{}` has no task `{from}` to replay from. An instance or a task of an inner flow is replayed with the task it belongs to",
+            flow.name
+        ))
+    })
 }
 
 /// Frees the run at once on an error or a dropped future. If that fails the
@@ -535,6 +579,7 @@ impl<'f> Exec<'f> {
             doorbell,
             accounts: HashMap::new(),
             earlier: Vec::new(),
+            replay: None,
         }
     }
 
@@ -562,6 +607,103 @@ impl<'f> Exec<'f> {
             self.record_task(i, 0, TaskState::Pending, None, SCHEDULER, None)?;
         }
         Ok(())
+    }
+
+    /// For a replay that starts from a task, copies how the tasks that do not
+    /// depend on it ended in the old run and records the rest as pending.
+    /// False when there is nothing to copy. A task that the old run did not
+    /// have runs too, with those that depend on it.
+    fn copy_replayed(&self) -> Result<bool, Error> {
+        let Some((from, old_run)) = self
+            .replay
+            .as_ref()
+            .and_then(|replay| Some((replay.info.from.as_deref()?, &replay.info.run)))
+        else {
+            return Ok(false);
+        };
+        let history = self.store.history(old_run)?;
+        let tasks = &self.flow.tasks;
+        let mut starts = vec![starts_at(self.flow, from)?];
+        starts.extend((0..tasks.len()).filter(|&i| {
+            let name = tasks[i].name.as_str();
+            !history.iter().any(|e| e.task.as_deref() == Some(name))
+        }));
+        let mut runs: HashSet<usize> = starts.iter().copied().collect();
+        // Those inside a flow are covered by the task that stands for it.
+        runs.extend(self.plan.downstream(&starts));
+        let is_copied =
+            |name: &str| declared(tasks, name).is_some_and(|task| !runs.contains(&task));
+
+        let copied: Vec<&HistoryEntry> = history
+            .iter()
+            .filter(|entry| entry.task.as_deref().is_some_and(is_copied))
+            .collect();
+        for hash in copied.iter().filter_map(|entry| entry.output.as_deref()) {
+            let value = self.store.get_blob(old_run, hash)?;
+            self.store.put_blob(&self.run_id, &value)?;
+        }
+        let mut rows: Vec<Transition<'_>> = copied
+            .into_iter()
+            .map(|entry| Transition {
+                run_id: &self.run_id,
+                task: entry.task.as_deref(),
+                attempt: entry.attempt,
+                state: &entry.state,
+                reason: entry.reason.as_deref(),
+                actor: match entry.actor.starts_with("user:") {
+                    true => REPLAY,
+                    false => &entry.actor,
+                },
+                output: entry.output.as_deref(),
+                labels: &entry.labels,
+            })
+            .collect();
+        let pending = self.plan.order.iter().map(|&i| &self.nodes[i]);
+        rows.extend(
+            pending
+                .filter(|node| !is_copied(&node.name))
+                .map(|node| Transition {
+                    run_id: &self.run_id,
+                    task: Some(&node.name),
+                    attempt: 0,
+                    state: TaskState::Pending.as_str(),
+                    reason: None,
+                    actor: SCHEDULER,
+                    output: None,
+                    labels: &[],
+                }),
+        );
+        self.store
+            .record_all(&self.run_id, &rows, &self.lease.owner)?;
+        Ok(true)
+    }
+
+    /// Whether this is a replay that makes no calls.
+    fn replays_only(&self) -> Option<Arc<Replaying>> {
+        self.replay.clone().filter(|replay| !replay.info.live)
+    }
+
+    /// The journal of the next attempt of task `i`, with the answers it can
+    /// take from it.
+    fn journal_for(&mut self, i: usize, attempt: u32) -> Result<Journal, Error> {
+        let name = &self.nodes[i].name;
+        let mut recorded = self.store.recorded_answers(&self.run_id, name)?;
+        let replay = self.replays_only();
+        // A call that failed in the old run can be made again.
+        if replay.is_none() {
+            recorded.retain(|_, result| result.is_ok());
+        }
+        Ok(Journal {
+            sender: self.step_sender.clone(),
+            node: i,
+            attempt,
+            verifier: None,
+            secrets: Vec::new(),
+            recorded: Arc::new(recorded),
+            replay,
+            made: Arc::default(),
+            accounts: self.accounts_for(i),
+        })
     }
 
     /// Stores the budgets the flow declares and opens the accounts of those
@@ -1951,8 +2093,14 @@ impl<'f> Exec<'f> {
         }
         let dep_failures = self.failures_of(i)?;
         let inputs = self.inputs_of(i);
+        // A replay is there to run the code, so only what came from the cache
+        // in the old run does again.
+        let looks_in_cache = self
+            .replay
+            .as_ref()
+            .is_none_or(|replay| replay.was_cached(&self.nodes[i].name));
         let cache_key = self.cache_key(i, &inputs, &dep_failures);
-        if let Some(key) = &cache_key
+        if let Some(key) = cache_key.as_ref().filter(|_| looks_in_cache)
             && let Some((value, hash)) = self.cached(key)?
         {
             self.outputs[i] = Some(value);
@@ -1968,7 +2116,7 @@ impl<'f> Exec<'f> {
                 i,
                 next_attempt - 1,
                 state,
-                Some("cache hit"),
+                Some(CACHE_HIT),
                 SCHEDULER,
                 Some(&hash),
             )?;
@@ -1982,12 +2130,8 @@ impl<'f> Exec<'f> {
         let accounts = self.accounts_for(i);
         let cancel = CancellationToken::new();
         let spawner = self.spawner_for(i);
-        let name = &self.nodes[i].name;
-        let recorded = if next_attempt > 1 {
-            self.store.recorded_answers(&self.run_id, name)?
-        } else {
-            HashMap::new()
-        };
+        let journal = self.journal_for(i, next_attempt)?;
+        let replays_only = journal.replay.is_some();
         let mut ctx = TaskCtx {
             run_id: self.run_id.clone(),
             task: self.nodes[i].name.clone(),
@@ -2005,16 +2149,7 @@ impl<'f> Exec<'f> {
                 secrets: Vec::new(),
             },
             spawner: spawner.clone(),
-            journal: Journal {
-                sender: self.step_sender.clone(),
-                node: i,
-                attempt: next_attempt,
-                verifier: None,
-                secrets: Vec::new(),
-                recorded: Arc::new(recorded),
-                made: Arc::default(),
-                accounts: accounts.clone(),
-            },
+            journal,
             run_key: Arc::clone(&self.run_key),
         };
         let secrets = Arc::new(OnceLock::new());
@@ -2024,7 +2159,10 @@ impl<'f> Exec<'f> {
         let work = async move {
             // A secret that cannot be read fails the attempt like an error in
             // the body, so retries apply to it too.
-            ctx.secrets = read_secrets(sources).await?;
+            ctx.secrets = match replays_only {
+                true => without_values(sources),
+                false => read_secrets(sources).await?,
+            };
             ctx.logger.secrets = ctx.secrets.values().cloned().collect();
             ctx.journal.secrets = ctx.logger.secrets.clone();
             let _ = to_redact.set(ctx.logger.secrets.clone());
@@ -2100,22 +2238,9 @@ impl<'f> Exec<'f> {
         };
         let task = self.nodes[i].task;
         let verifiers = task.verifiers.clone();
-        // An attempt whose process died while they ran left answers too, so
-        // this looks for them on the first attempt as well.
-        let recorded = self
-            .store
-            .recorded_answers(&self.run_id, &self.nodes[i].name)?;
-        let journal = Journal {
-            sender: self.step_sender.clone(),
-            node: i,
-            attempt,
-            verifier: None,
-            // The output and the inputs were stored without them already.
-            secrets: Vec::new(),
-            recorded: Arc::new(recorded),
-            made: Arc::default(),
-            accounts: self.accounts_for(i),
-        };
+        // It has no secrets to replace, the output and the inputs were stored
+        // without them already.
+        let journal = self.journal_for(i, attempt)?;
         let output = Arc::new(self.outputs[i].clone().unwrap_or(Value::Null));
         let inputs = Arc::new(self.inputs_of(i));
         let (run_id, name, params) = (
@@ -2256,6 +2381,19 @@ impl<'f> Exec<'f> {
             }
             other => other,
         };
+        // The body may have caught the error of the call and gone on.
+        let diverged = self
+            .replay
+            .as_ref()
+            .and_then(|replay| replay.take_divergence(i));
+        let stops_run = diverged.is_some();
+        let outcome = match diverged {
+            Some(message) => Outcome::Err {
+                message,
+                retry: false,
+            },
+            None => outcome,
+        };
         match outcome {
             Outcome::Ok(value) => self.store_output(i, attempt, tries, value, spawned)?,
             Outcome::Checked(verdicts) => {
@@ -2338,6 +2476,10 @@ impl<'f> Exec<'f> {
                 (None, _) => return Err(Error::Corrupt("task stopped without a request".into())),
             },
         }
+        if stops_run {
+            let why = format!("replay stopped at `{}`", self.nodes[i].name);
+            self.abort_run(i, SCHEDULER, &why)?;
+        }
         Ok(())
     }
 
@@ -2395,7 +2537,7 @@ impl<'f> Exec<'f> {
     /// Keeps the output for later runs, unless the task spawned others, which
     /// reusing the output alone would leave out.
     fn cache_output(&self, i: usize, hash: &str) -> Result<(), Error> {
-        if self.nodes[i].spawns {
+        if self.nodes[i].spawns || self.replay.is_some() {
             return Ok(());
         }
         let inputs = self.inputs_of(i);
@@ -2563,17 +2705,22 @@ impl<'f> Exec<'f> {
         )?;
         if task.on_reject == OnReject::Abort {
             let why = format!("run aborted, `{}` was rejected", self.nodes[i].name);
-            // The task of a rejected instance fails with it, whatever it
-            // tolerates, so that the run ends as failed, and so do the flows
-            // around it.
-            for owner in self.owners_of(i) {
-                if let Slot::Mapped { attempt } = self.slots[owner] {
-                    self.end_mapped(owner, attempt, TaskState::Failed, &why)?;
-                }
+            self.abort_run(i, VERIFIER, &why)?;
+        }
+        Ok(())
+    }
+
+    /// Cancels what is left of the run after task `i` failed.
+    fn abort_run(&mut self, i: usize, actor: &str, why: &str) -> Result<(), Error> {
+        // The task of a failed instance fails with it, whatever it tolerates,
+        // so that the run ends as failed, and so do the flows around it.
+        for owner in self.owners_of(i) {
+            if let Slot::Mapped { attempt } = self.slots[owner] {
+                self.end_mapped(owner, attempt, TaskState::Failed, why)?;
             }
-            for other in 0..self.slots.len() {
-                self.cancel_task(other, VERIFIER, &why)?;
-            }
+        }
+        for other in 0..self.slots.len() {
+            self.cancel_task(other, actor, why)?;
         }
         Ok(())
     }
@@ -2811,6 +2958,15 @@ impl<'f> Exec<'f> {
             &self.lease.owner,
         )
     }
+}
+
+/// What a replay that makes no calls gives a task for its secrets. It is what
+/// the journal has in their place, so each request is still the same.
+fn without_values(sources: BTreeMap<String, SecretRef>) -> BTreeMap<String, Arc<Secret>> {
+    let secrets = sources.into_keys();
+    secrets
+        .map(|name| (name, Arc::new(Secret::redacted())))
+        .collect()
 }
 
 /// Reads the secrets of a task away from the scheduler, since a locked keyring

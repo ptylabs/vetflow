@@ -12,6 +12,7 @@ mod labels;
 mod location;
 mod logs;
 mod process;
+mod replay;
 mod schedule;
 mod schema;
 mod secret;
@@ -33,6 +34,7 @@ pub use labels::Policy;
 pub use location::{default_store, older_default_stores};
 pub use logs::{LogEntry, Logger};
 pub use process::Process;
+pub use replay::{Replay, ReplayInfo};
 pub use schedule::{Overlap, Schedule};
 pub use schema::STORE_FORMAT;
 pub use secret::{Secret, SecretRef};
@@ -85,6 +87,6 @@ pub enum Error {
     Decrypt,
     #[error("the content of run {0} was shredded and cannot be read any more")]
     RunKeyGone(String),
-    #[error("run {0} has not finished, and only a finished run can be shredded")]
+    #[error("run {0} has not finished, and only a finished run can be shredded or replayed")]
     RunNotFinished(String),
 }

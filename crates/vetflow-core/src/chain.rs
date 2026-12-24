@@ -16,6 +16,8 @@ use std::fmt;
 
 use serde_json::{Value, json};
 
+use crate::ReplayInfo;
+
 /// Where the recorded history of a run stops matching its chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "at", content = "seq", rename_all = "snake_case")]
@@ -61,6 +63,7 @@ pub(crate) struct RunRecord<'a> {
     /// The params as stored, sealed.
     pub params: &'a [u8],
     pub created_at: i64,
+    pub replay: Option<&'a ReplayInfo>,
 }
 
 /// The columns of a transition that its hash covers.
@@ -148,7 +151,8 @@ pub(crate) fn start(run: &RunRecord<'_>) -> String {
         run.project,
         run.flow,
         digest(run.params),
-        run.created_at
+        run.created_at,
+        run.replay
     ]))
 }
 
