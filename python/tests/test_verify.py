@@ -151,6 +151,16 @@ def shaped(feedback: vf.Feedback) -> Summary:
     return Summary(text="fixed") if feedback else {"words": 2}  # type: ignore[return-value]
 
 
+def test_a_builtin_can_be_a_check(store: Path) -> None:
+    @vf.task(verify=[vf.check(bool)])
+    def text() -> str:
+        return ""
+
+    report = vf.run(vf.Flow("f", [text]), store=store)
+    assert report.tasks["text"] == "failed"
+    assert vf.check(bool).key != vf.check(callable).key
+
+
 def test_schema_turns_a_broken_return_hint_into_a_rejection(store: Path) -> None:
     report = vf.run(vf.Flow("schema", [shaped]), store=store)
     assert report.tasks == {"shaped": "verified"}

@@ -96,7 +96,9 @@ def _code_hash(fn: Callable[..., Any]) -> str:
     try:
         code = inspect.getsource(fn).encode()
     except (OSError, TypeError):
-        code = fn.__code__.co_code
+        # A builtin such as ``bool`` has no code to hash either.
+        compiled = getattr(fn, "__code__", None)
+        code = compiled.co_code if compiled else fn.__qualname__.encode()
     return hashlib.sha256(code).hexdigest()[:16]
 
 
