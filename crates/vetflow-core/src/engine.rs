@@ -633,20 +633,42 @@ impl<'f> Exec<'f> {
         runs.extend(self.plan.downstream(&starts));
         let is_copied =
             |name: &str| declared(tasks, name).is_some_and(|task| !runs.contains(&task));
+        // What a copied task spawned is not spawned again, so a spawned task
+        // that runs gets those instances from the old run.
+        let from_copied = |entry: &HistoryEntry| {
+            let creator = entry.actor.strip_prefix(SPAWNED_BY);
+            creator.is_some_and(is_copied)
+        };
 
-        let copied: Vec<&HistoryEntry> = history
-            .iter()
-            .filter(|entry| entry.task.as_deref().is_some_and(is_copied))
-            .collect();
-        for hash in copied.iter().filter_map(|entry| entry.output.as_deref()) {
-            let value = self.store.get_blob(old_run, hash)?;
-            self.store.put_blob(&self.run_id, &value)?;
-        }
-        let mut rows: Vec<Transition<'_>> = copied
-            .into_iter()
-            .map(|entry| Transition {
+        // The copied rows come last, since some say how a task that runs starts.
+        let pending = self.plan.order.iter().map(|&i| &self.nodes[i]);
+        let mut rows: Vec<Transition<'_>> = pending
+            .filter(|node| !is_copied(&node.name))
+            .map(|node| Transition {
                 run_id: &self.run_id,
-                task: entry.task.as_deref(),
+                task: Some(&node.name),
+                attempt: 0,
+                state: TaskState::Pending.as_str(),
+                reason: None,
+                actor: SCHEDULER,
+                output: None,
+                labels: &[],
+            })
+            .collect();
+        for entry in &history {
+            let Some(task) = entry.task.as_deref() else {
+                continue;
+            };
+            if !(is_copied(task) || from_copied(entry)) {
+                continue;
+            }
+            if let Some(hash) = &entry.output {
+                let value = self.store.get_blob(old_run, hash)?;
+                self.store.put_blob(&self.run_id, &value)?;
+            }
+            rows.push(Transition {
+                run_id: &self.run_id,
+                task: Some(task),
                 attempt: entry.attempt,
                 state: &entry.state,
                 reason: entry.reason.as_deref(),
@@ -656,23 +678,8 @@ impl<'f> Exec<'f> {
                 },
                 output: entry.output.as_deref(),
                 labels: &entry.labels,
-            })
-            .collect();
-        let pending = self.plan.order.iter().map(|&i| &self.nodes[i]);
-        rows.extend(
-            pending
-                .filter(|node| !is_copied(&node.name))
-                .map(|node| Transition {
-                    run_id: &self.run_id,
-                    task: Some(&node.name),
-                    attempt: 0,
-                    state: TaskState::Pending.as_str(),
-                    reason: None,
-                    actor: SCHEDULER,
-                    output: None,
-                    labels: &[],
-                }),
-        );
+            });
+        }
         self.store
             .record_all(&self.run_id, &rows, &self.lease.owner)?;
         Ok(true)

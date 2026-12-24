@@ -499,3 +499,79 @@ async fn changing_which_run_it_replays_breaks_the_chain() {
         .unwrap();
     assert!(open(&store).verify(&again.run_id).unwrap().is_some());
 }
+
+#[tokio::test]
+async fn spawned_tasks_are_replayed_and_kept() {
+    let (store, world) = (TempStore::new(), World::default());
+    let (planner, stepper) = (world.clone(), world.clone());
+    let plan = Task::new("plan", move |ctx| {
+        let world = planner.clone();
+        async move {
+            for topic in ["x", "y"] {
+                let step = ask(&ctx, &world, "plan", topic).await?;
+                ctx.spawn("step", step)?;
+            }
+            Ok(Value::Null)
+        }
+    });
+    let step = Task::new("step", move |ctx| {
+        let world = stepper.clone();
+        async move {
+            let topic: String = ctx.input("topic")?;
+            Ok(json!(ask(&ctx, &world, "work", &topic).await?))
+        }
+    })
+    .spawned(vetflow_core::Spawned::by(["plan"], "topic"));
+    let report = Task::new(
+        "report",
+        |ctx| async move { Ok(ctx.inputs["step"].clone()) },
+    );
+    let flow = Flow::new("f")
+        .task(plan)
+        .task(step)
+        .task(report.after(["step"]));
+    let first = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(first.state, RunState::Succeeded);
+    assert_eq!(world.count(), 4);
+
+    for how in [
+        Replay::new(),
+        Replay::new().from("step"),
+        Replay::new().from("report"),
+    ] {
+        let again = replay(&store, &flow, &first, how.clone()).await;
+        assert_eq!(again.state, RunState::Succeeded, "{how:?}");
+        assert_eq!(again.tasks, first.tasks, "{how:?}");
+        assert_eq!(again.outputs, first.outputs, "{how:?}");
+        assert_eq!(world.count(), 4, "{how:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_spawned_task_keeps_what_the_copied_one_of_two_gave_it() {
+    let store = TempStore::new();
+    // `early` opens the spawned task, only `late` is copied, and the new code
+    // of `early` spawns nothing.
+    let flow = |spawns: bool| {
+        let early = Task::new("early", move |ctx| async move {
+            if spawns {
+                ctx.spawn("step", "a")?;
+            }
+            Ok(Value::Null)
+        });
+        let late = Task::new("late", |ctx| async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            ctx.spawn("step", "b")?;
+            Ok(Value::Null)
+        });
+        let step = Task::new("step", |ctx| async move { ctx.input::<Value>("topic") })
+            .spawned(vetflow_core::Spawned::by(["early", "late"], "topic"));
+        Flow::new("f").task(early).task(late).task(step)
+    };
+    let first = engine(&store).run(&flow(true), json!({})).await.unwrap();
+    let same = replay(&store, &flow(true), &first, Replay::new().from("early")).await;
+    assert_eq!(same.outputs["step"].as_array().unwrap().len(), 2);
+    let less = replay(&store, &flow(false), &first, Replay::new().from("early")).await;
+    assert_eq!(less.state, RunState::Succeeded);
+    assert_eq!(less.outputs["step"], json!(["b"]));
+}
