@@ -28,6 +28,8 @@ mod state;
 mod store;
 mod verify;
 mod wake;
+#[cfg(feature = "wasm")]
+mod wasm;
 
 pub use budget::{Budget, BudgetEntry, Spent};
 pub use chain::Break;
@@ -52,6 +54,8 @@ pub use store::{
 };
 pub use tokio_util::sync::CancellationToken;
 pub use verify::{OnReject, Usage, Verdict, VerdictEntry, VerifyCtx};
+#[cfg(feature = "wasm")]
+pub use wasm::Wasm;
 
 /// Errors of the engine and the store. A failed task is a task state, not an error.
 #[derive(Debug, thiserror::Error)]

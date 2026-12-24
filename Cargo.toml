@@ -51,6 +51,9 @@ tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 ulid = "3.0.0"
 zeroize = "1.9.2"
+# The version with two years of support, which also builds with our oldest Rust.
+wasmtime = { version = "36.0.24", default-features = false, features = ["async", "component-model", "cranelift", "runtime", "std"] }
+wasmtime-wasi = { version = "36.0.24", default-features = false }
 # Same version as [workspace.package]. crates.io needs it to publish the crates.
 vetflow-core = { path = "crates/vetflow-core", version = "0.5.0", default-features = false }
 vetflow-cli = { path = "crates/vetflow-cli", version = "0.5.0" }

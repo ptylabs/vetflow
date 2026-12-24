@@ -1,0 +1,214 @@
+//! `wasm` tasks, with a component that tries what it was not given. It is
+//! built here from `fixtures/component.rs`.
+#![cfg(feature = "wasm")]
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+mod common;
+
+use common::TempStore;
+use vetflow_core::{Allow, Engine, Flow, RunState, SecretRef, Store, Task, Wasm};
+
+/// The compiled component. The tests of this file share it.
+fn component() -> &'static Path {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("component.wasm");
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/component.rs");
+        let built = std::process::Command::new("rustc")
+            .args(["--edition=2024", "--target=wasm32-wasip2", "-O", "-o"])
+            .args([file.as_os_str(), source.as_ref()])
+            .status()
+            .unwrap();
+        assert!(built.success(), "rustup target add wasm32-wasip2");
+        file
+    })
+}
+
+fn wasm(args: &[&str]) -> Wasm {
+    let wasm = Wasm::new(component());
+    args.iter().fold(wasm, |wasm, arg| wasm.arg(*arg))
+}
+
+struct Ran {
+    store: TempStore,
+    run_id: String,
+    /// The output, or why it failed.
+    result: Result<Value, String>,
+}
+
+impl Ran {
+    fn log(&self) -> Vec<String> {
+        let store = Store::open(&self.store.0).unwrap();
+        let lines = store.logs(&self.run_id, "agent", None, 0).unwrap();
+        lines.into_iter().map(|entry| entry.line).collect()
+    }
+}
+
+async fn run_task(task: Task) -> Ran {
+    let store = TempStore::new();
+    let engine = Engine::new(&store.0).poll_interval(Duration::from_millis(10));
+    let flow = Flow::new("f").task(task);
+    let report = engine.run(&flow, json!({"city": "Lugo"})).await.unwrap();
+    let result = if report.state == RunState::Succeeded {
+        Ok(report.outputs["agent"].clone())
+    } else {
+        let history = Store::open(&store.0).unwrap();
+        let history = history.history(&report.run_id).unwrap();
+        let last = history.iter().rfind(|h| h.task.is_some()).unwrap();
+        Err(last.reason.clone().unwrap())
+    };
+    Ran {
+        store,
+        run_id: report.run_id,
+        result,
+    }
+}
+
+async fn run(wasm: Wasm) -> Result<Value, String> {
+    run_task(Task::wasm("agent", wasm)).await.result
+}
+
+#[tokio::test]
+async fn a_component_gets_its_input_and_its_lines_are_logged() {
+    let folder = tempfile::tempdir().unwrap();
+    let key = folder.path().join("key");
+    std::fs::write(&key, "hunter2-hunter2").unwrap();
+    let task = Task::wasm("agent", wasm(&["echo"])).secret("key", SecretRef::file(&key));
+    let ran = run_task(task).await;
+    let output = ran.result.as_ref().unwrap();
+    assert_eq!(output["params"], json!({"city": "Lugo"}));
+    assert_eq!(output["task"], json!("agent"));
+    assert_eq!(output["attempt"], json!(1));
+    assert_eq!(output["secrets"], json!({"key": "[redacted]"}));
+    assert_eq!(ran.log(), ["first line", "no end"]);
+}
+
+#[tokio::test]
+async fn it_starts_with_an_empty_environment() {
+    assert_eq!(run(wasm(&["env"])).await, Ok(json!(0)));
+    let given = wasm(&["env"]).env("GIVEN", "yes");
+    assert_eq!(run(given).await, Ok(json!(1)));
+}
+
+#[tokio::test]
+async fn it_reaches_only_the_folders_it_was_given() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name).to_str().unwrap().to_string();
+    for name in ["read", "write", "other"] {
+        std::fs::create_dir(path(name)).unwrap();
+        std::fs::write(path(name) + "/file", "x").unwrap();
+    }
+    // One that points out of a folder it can change.
+    let link = path("write") + "/link";
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(path("other") + "/file", &link).unwrap();
+    let files = [
+        path("read") + "/file",
+        path("write") + "/file",
+        path("other") + "/file",
+        path("write") + "/../other/file",
+        link,
+    ];
+    let args: Vec<&str> = std::iter::once("files")
+        .chain(files.iter().map(String::as_str))
+        .collect();
+
+    let allow = Allow::new().read(path("read")).write(path("write"));
+    let denied = json!([false, false]);
+    let reached = json!([[true, false], [true, true], denied, denied, denied]);
+    assert_eq!(run(wasm(&args).allow(allow)).await, Ok(reached));
+    assert_eq!(run(wasm(&args)).await, Ok(json!(vec![denied; 5])));
+    let other = std::fs::read_to_string(path("other") + "/file").unwrap();
+    assert_eq!(other, "x");
+}
+
+#[tokio::test]
+async fn it_has_no_network_unless_it_is_given() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let args = ["connect", address.as_str()];
+    assert_eq!(run(wasm(&args)).await, Ok(json!(false)));
+    let allowed = wasm(&args).allow(Allow::new().network());
+    assert_eq!(run(allowed).await, Ok(json!(true)));
+
+    let hosts = wasm(&args).allow(Allow::new().host("example.com:443"));
+    let why = run(hosts).await.unwrap_err();
+    assert!(why.contains("cannot have a list of hosts yet"), "{why}");
+}
+
+#[tokio::test]
+async fn it_cannot_use_more_memory_than_its_limit() {
+    let small = wasm(&["memory", "40"]).max_memory(32 << 20);
+    let why = run(small).await.unwrap_err();
+    assert!(why.contains("component.wasm stopped"), "{why}");
+    let enough = wasm(&["memory", "40"]).max_memory(64 << 20);
+    assert_eq!(run(enough).await, Ok(json!(40)));
+}
+
+/// On a single thread, a component that never gives way would also stop the
+/// clock of its timeout.
+#[tokio::test]
+async fn one_that_never_ends_stops_at_its_timeout() {
+    let limit = Duration::from_secs(8);
+    let start = Instant::now();
+    let ran = run_task(Task::wasm("agent", wasm(&["loop"])).timeout(limit)).await;
+    let why = ran.result.as_ref().unwrap_err();
+    assert!(why.contains("time"), "{why}");
+    assert!(start.elapsed() < Duration::from_secs(30));
+    assert_eq!(ran.log(), ["computing"], "it did start");
+}
+
+#[tokio::test]
+async fn a_failure_says_what_happened() {
+    let exit = run_task(Task::wasm("agent", wasm(&["exit"]))).await;
+    let why = exit.result.as_ref().unwrap_err();
+    assert!(
+        why.ends_with("component.wasm exited with status 3"),
+        "{why}"
+    );
+    assert_eq!(exit.log(), ["giving up"]);
+
+    let why = run(wasm(&["text"])).await.unwrap_err();
+    assert!(why.contains("something that is not JSON"), "{why}");
+
+    let why = run(Wasm::new("missing.wasm")).await.unwrap_err();
+    assert!(why.starts_with("cannot read missing.wasm"), "{why}");
+
+    let folder = tempfile::tempdir().unwrap();
+    let text = folder.path().join("text.wasm");
+    std::fs::write(&text, "hello").unwrap();
+    let why = run(Wasm::new(&text)).await.unwrap_err();
+    assert!(why.contains("is not a component that can run"), "{why}");
+
+    let gone = folder.path().join("gone");
+    let why = run(wasm(&["env"]).allow(Allow::new().read(&gone))).await;
+    let why = why.unwrap_err();
+    assert!(why.starts_with("cannot open the folder"), "{why}");
+}
+
+#[tokio::test]
+async fn a_new_build_is_not_answered_from_the_cache() {
+    let store = TempStore::new();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("agent.wasm");
+    std::fs::copy(component(), &file).unwrap();
+    let engine = Engine::new(&store.0);
+    let logged = async || {
+        let task = Task::wasm("agent", Wasm::new(&file).arg("echo")).cache(true);
+        let report = engine.run(&Flow::new("f").task(task), json!({})).await;
+        let run_id = report.unwrap().run_id;
+        let store = Store::open(&store.0).unwrap();
+        store.logs(&run_id, "agent", None, 0).unwrap().len()
+    };
+    assert_eq!(logged().await, 2);
+    assert_eq!(logged().await, 0, "the cache answers without running it");
+    // An empty custom section changes the bytes and not what it does.
+    let mut code = std::fs::read(&file).unwrap();
+    code.extend([0, 2, 1, b'x']);
+    std::fs::write(&file, code).unwrap();
+    assert_eq!(logged().await, 2);
+}

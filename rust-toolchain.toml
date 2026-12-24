@@ -1,3 +1,5 @@
 [toolchain]
 channel = "stable"
 components = ["rustfmt", "clippy", "llvm-tools"]
+# The tests of `wasm` tasks build a component.
+targets = ["wasm32-wasip2"]

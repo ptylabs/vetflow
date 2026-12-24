@@ -13,7 +13,7 @@ categories.workspace = true
 rust-version.workspace = true
 
 [package.metadata.docs.rs]
-features = ["schema"]
+features = ["schema", "wasm"]
 
 [lints]
 workspace = true
@@ -22,6 +22,8 @@ workspace = true
 default = ["keyring"]
 # Task::schema, which checks outputs against a JSON Schema.
 schema = ["vetflow-core/schema"]
+# Task::wasm, which runs WebAssembly components.
+wasm = ["vetflow-core/wasm"]
 # The OS keyring, for the master key that encrypts the store and for secrets
 # read with SecretRef::keyring. Without it the key is always kept in a file
 # next to the store, and such a secret fails its task.
