@@ -212,6 +212,7 @@ vetflow retry 01M9WETP/clean
 | `cancel <run>/<task> --downstream` | The task and every task that depends on it become `cancelled`. |
 | `cancel <run>` | Every unfinished task becomes `cancelled`. |
 | `retry <run>/<task>` | A `failed` or `cancelled` task, and its `skipped` dependants, return to `pending` in the same run, with all their retries again. Attempts continue from the last number. A finished run reopens as `running`, and a daemon or `vf.resume` continues it. |
+| `replay <run>` | A finished run is run again as a new one with the answers its steps recorded, as [its chapter](replay.md) explains. |
 | `approve <run>/<task>` | A `waiting` task becomes `verified`, and the tasks after it can run. |
 | `reject <run>/<task> --reason "..."` | A `waiting` task's output is turned down, and its reject policy decides what follows. Under repair the task runs again with the reason as feedback. |
 
@@ -354,6 +355,7 @@ vetflow resume <run>
 vetflow cancel <run>                        # the whole run
 vetflow cancel <run>/<task> [--downstream]  # one task, or the task and its branch
 vetflow retry <run>/<task>                  # re-run it and what depends on it
+vetflow replay <run> [--from <task>] [--live]  # run it again with its recorded answers
 vetflow approve <run>/<task>                # accept the output of a waiting task
 vetflow reject <run>/<task> --reason "..."  # turn it down, the reason is the feedback
 vetflow prune --older-than 30d [--dry-run]  # delete old finished runs
@@ -374,5 +376,5 @@ vetflow shim -- <program> [args]            # run a program as a process task, s
 
 The supervisor commands are explained in [The supervisor](supervisor.md), and
 `serve` in [Flows of commands](manifests.md). A timeline,
-statistics over many runs, approvals, replay and a terminal UI are designed in
+statistics over many runs, approvals and a terminal UI are designed in
 [Operations](design/operations.md).
