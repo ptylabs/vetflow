@@ -76,6 +76,8 @@ struct AllowEntry {
     #[serde(default)]
     write: Vec<PathBuf>,
     #[serde(default)]
+    hosts: Vec<String>,
+    #[serde(default)]
     network: bool,
 }
 
@@ -288,6 +290,9 @@ fn allowed(entry: &AllowEntry, shim: &Shim) -> Allow {
     for path in &entry.write {
         allow = allow.write(path);
     }
+    for host in &entry.hosts {
+        allow = allow.host(host);
+    }
     if entry.network {
         allow = allow.network();
     }
@@ -354,7 +359,7 @@ after = ["dump"]
 cache = true
 dir = "scripts"
 output = "json"
-allow = { read = ["."], write = ["/srv/out"], network = true }
+allow = { read = ["."], write = ["/srv/out"], hosts = ["example.com:443"], network = true }
 "#;
         assert_eq!(problems("backup.toml", text), Vec::<String>::new());
     }
