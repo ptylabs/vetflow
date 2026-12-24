@@ -20,7 +20,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{CommandFactory, Parser, Subcommand};
-use vetflow_core::{Content, Control, HistoryEntry, RunFilter, RunState, StepEntry, Store};
+use vetflow_core::{
+    Content, Control, HistoryEntry, Replay, ReplayInfo, RunFilter, RunState, StepEntry, Store,
+};
 
 #[derive(Parser)]
 #[command(name = "vetflow", version, about = "Inspect and control vetflow runs")]
@@ -127,6 +129,20 @@ enum Command {
     Retry {
         /// `<run>/<task>`; the run may be a unique prefix.
         target: String,
+    },
+    /// Run a finished run again as a new one, with the answers its steps
+    /// recorded, so that no call is made. The daemon that has the flow
+    /// executes it. The first call without an answer stops it.
+    Replay {
+        /// Run id or a unique prefix of it.
+        run: String,
+        /// Run only this task and those that depend on it, and keep how the
+        /// others ended.
+        #[arg(long, value_name = "TASK")]
+        from: Option<String>,
+        /// Make the calls that have no recorded answer.
+        #[arg(long)]
+        live: bool,
     },
     /// Accept the output of a waiting task, which makes it verified, and let
     /// the run go on.
@@ -379,6 +395,9 @@ fn run(cli: &Cli) -> Result {
             let (run, task) = run_and_task(target)?;
             control::request(&mut store, run, Some(task), Control::Retry, None, cli.json)
         }
+        Command::Replay { run, from, live } => {
+            replay(&mut store, run, from.as_deref(), *live, cli.json)
+        }
         Command::Approve { target } => {
             let (run, task) = run_and_task(target)?;
             control::request(
@@ -529,6 +548,40 @@ fn runs(store: &Store, filter: RunFilter<'_>, limit: u32, json: bool) -> Result 
     Ok(())
 }
 
+fn replay(store: &mut Store, run: &str, from: Option<&str>, live: bool, json: bool) -> Result {
+    let run_id = store.resolve_run(run)?;
+    let mut how = Replay::new();
+    if let Some(task) = from {
+        how = how.from(task);
+    }
+    if live {
+        how = how.live();
+    }
+    let id = store.replay(&run_id, &how)?;
+    if json {
+        let info = store.run_info(&id)?;
+        let out = serde_json::json!({ "id": id, "replay": info.replay });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!(
+            "run {id} replays {run_id}. A daemon that has the flow executes it, and `vetflow watch {id}` follows it"
+        );
+    }
+    Ok(())
+}
+
+/// Which run a replay takes its answers from.
+fn replay_note(replay: &ReplayInfo) -> String {
+    let mut note = format!("replays run {}", replay.run);
+    if let Some(task) = &replay.from {
+        note += &format!(" from `{task}`");
+    }
+    if replay.live {
+        note += " and makes the calls it has no answer for";
+    }
+    note
+}
+
 fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let run_id = store.resolve_run(run)?;
     let info = store.run_info(&run_id)?;
@@ -547,7 +600,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     if json {
         let out = serde_json::json!({
             "id": run_id, "project": info.project, "flow": info.flow, "params": params,
-            "content": content, "run": run_row, "tasks": tasks, "verdicts": verdicts,
+            "content": content, "replay": info.replay, "run": run_row, "tasks": tasks, "verdicts": verdicts,
             "step_usage": step_usage, "budgets": budgets,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
@@ -561,6 +614,9 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
         output::or_dash(run_row.started_at.map(output::time)),
         output::or_dash(run_row.duration_ms.map(output::duration)),
     );
+    if let Some(replay) = &info.replay {
+        println!("{}\n", replay_note(replay));
+    }
     if let Some(why) = unreadable(&content) {
         println!("{why}\n");
     }

@@ -1440,3 +1440,35 @@ async fn a_tolerated_failure_cannot_be_retried_once_the_task_succeeded() {
         .unwrap();
     assert_eq!(state, Some(RunState::Succeeded), "the run was reopened");
 }
+
+#[tokio::test]
+async fn replay_creates_a_run_that_says_which_one_it_replays() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-replay-{}.db", std::process::id())),
+    );
+    let one = |name: &str| Task::new(name, |_| async { Ok(json!(1)) });
+    let flow = Flow::new("f")
+        .task(one("list"))
+        .task(one("load").after(["list"]));
+    let engine = Engine::new(&store.0);
+    let first = engine.run(&flow, json!({})).await.unwrap().run_id;
+
+    let made = json_of(&store.0, &["replay", &first, "--from", "load"]);
+    let id = made["id"].as_str().unwrap();
+    assert_eq!(made["replay"]["run"], json!(first));
+    engine.resume(&flow, id).await.unwrap();
+    let (ok, stdout, stderr) = vetflow(&store.0, &["show", id]);
+    assert!(ok, "{stderr}");
+    let note = format!("replays run {first} from `load`\n");
+    assert!(stdout.contains(&note), "{stdout}");
+
+    let (ok, stdout, _) = vetflow(&store.0, &["replay", &first, "--live"]);
+    assert!(ok);
+    assert!(stdout.contains(&format!("replays {first}")), "{stdout}");
+    let (ok, _, stderr) = vetflow(&store.0, &["replay", &first, "--from", "nothing"]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("no task `nothing` to replay from"),
+        "{stderr}"
+    );
+}
