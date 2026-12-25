@@ -22,6 +22,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | [Budgets](budgets.md) for tokens, cost, time and steps | `Task::budget` and `Flow::budget` | `budget` on the task and the flow, with `vf.budget` |
 | [Running a run again](replay.md) with its recorded answers | `Engine::replay` | `vf.replay` |
 | Daemon with cron schedules | Yes | Yes, `vf.serve` |
+| Starting a run of a served flow | `Store::start` or `vetflow run` | `vetflow run`, which comes with the package |
 | Secrets from the environment, a file or the OS keyring | Yes | Yes |
 | [Labels on data](labels.md) and policies on where it may go | `labels`, `removes`, `sends_to`, `Flow::policy` | The same options on the task, `policies` with `vf.deny` |
 | Task logs | `ctx.log` | `vf.log` |
