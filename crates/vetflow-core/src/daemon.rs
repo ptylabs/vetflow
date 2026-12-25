@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use tokio::task::JoinSet;
@@ -12,7 +12,11 @@ use crate::engine::Shutdown;
 use crate::store::{Fired, Occurrence, now_ms};
 use crate::{Engine, Error, Flow, RunReport, Schedule, Store};
 
-/// Runs registered flows on their schedules.
+/// How long the store says that a daemon has its flows after it last said so.
+const SERVING: Duration = Duration::from_secs(60);
+
+/// Runs registered flows on their schedules, and those asked for by hand with
+/// [`Store::start`].
 ///
 /// ```no_run
 /// use vetflow_core::{CancellationToken, Daemon, Engine, Flow, Schedule, Task, default_store};
@@ -118,7 +122,16 @@ impl Daemon {
         // until it restarts.
         let mut mine = HashSet::new();
         let mut broken = HashSet::new();
+        let owner = ulid::Ulid::generate().to_string();
+        // A daemon that looks at the store less often also says it less often.
+        let serving = SERVING.max(self.tick * 3);
+        let mut announced: Option<Instant> = None;
         while !shutdown.is_cancelled() {
+            if announced.is_none_or(|at| at.elapsed() >= serving / 3) {
+                let served = flows.keys().map(|(p, f)| (p.as_str(), f.as_str()));
+                store.serve_flows(&owner, served, serving)?;
+                announced = Some(Instant::now());
+            }
             self.fire_due(&mut store)?;
             for (project, run_id, flow) in free_runs(&store, &projects)? {
                 if self.max_runs.is_some_and(|max| mine.len() >= max) {
@@ -149,6 +162,7 @@ impl Daemon {
             }
         }
         tracing::info!(runs = running.len(), "daemon stopping");
+        store.stop_serving(&owner)?;
         while let Some(done) = running.join_next().await {
             finished(done, &mut mine, &mut broken);
         }

@@ -286,3 +286,58 @@ async fn a_daemon_executes_a_replay_that_someone_asked_for() {
     shutdown.cancel();
     serving.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn a_run_asked_for_by_hand_needs_a_daemon_that_has_the_flow_free() {
+    let store = TempStore::new();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let open = Arc::clone(&gate);
+    let flow = Flow::new("report")
+        .in_project("p")
+        .task(Task::new("build", move |ctx| {
+            let gate = Arc::clone(&open);
+            async move {
+                gate.acquire().await.unwrap().forget();
+                Ok(ctx.params["day"].clone())
+            }
+        }));
+    let mut s = Store::open(&store.0).unwrap();
+    let params = json!({ "day": "monday" });
+    let start =
+        |s: &mut Store, flow: &str, alongside| s.start("p", flow, &params, "ana", alongside);
+    assert!(matches!(
+        start(&mut s, "report", false),
+        Err(Error::NotServed { .. })
+    ));
+
+    let shutdown = CancellationToken::new();
+    let task = tokio::spawn(daemon(&store).flow(flow, []).run(shutdown.clone()));
+    wait_for(&store, "the daemon to say what it serves", |s| {
+        !s.served_flows().unwrap().is_empty()
+    })
+    .await;
+    assert!(matches!(
+        start(&mut s, "other", false),
+        Err(Error::NotServed { .. })
+    ));
+    let first = start(&mut s, "report", false).unwrap();
+    let busy = start(&mut s, "report", false).unwrap_err();
+    assert!(
+        matches!(&busy, Error::FlowBusy { run, .. } if *run == first),
+        "{busy}"
+    );
+    let second = start(&mut s, "report", true).unwrap();
+    gate.add_permits(2);
+    wait_for(&store, "both runs", |s| finished_runs(s).len() == 2).await;
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
+
+    let mut finished = finished_runs(&s);
+    finished.sort();
+    assert_eq!(finished, [first.clone(), second]);
+    let started = s.history(&first).unwrap().remove(0);
+    assert_eq!(started.actor, "user:ana");
+    assert_eq!(started.reason.as_deref(), Some("started by hand"));
+    assert_eq!(s.params(&first).unwrap(), params);
+    assert_eq!(s.served_flows().unwrap(), [], "it stopped serving");
+}

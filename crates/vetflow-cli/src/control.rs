@@ -83,7 +83,7 @@ pub fn request(
 
 /// Who asked, as `user:<name>` in the history.
 /// Limit: taken from the environment, so it is not proof of identity.
-fn actor() -> String {
+pub fn actor() -> String {
     ["USER", "USERNAME"]
         .iter()
         .find_map(|var| std::env::var(var).ok().filter(|v| !v.is_empty()))

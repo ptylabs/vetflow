@@ -6,6 +6,7 @@ mod logs;
 mod manifest;
 mod output;
 mod projects;
+mod run;
 mod serve;
 mod service;
 mod shim;
@@ -40,6 +41,29 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Start a run of a flow now. A process that serves the flow, such as the
+    /// one of `vetflow serve` or `vf.serve`, executes it.
+    Run {
+        /// Name of the flow, as `vetflow flows` lists it.
+        flow: String,
+        /// Project of the flow, when several have one with that name.
+        #[arg(long)]
+        project: Option<String>,
+        /// A parameter of the run, as text. Give it once per parameter.
+        #[arg(long, value_name = "NAME=TEXT", value_parser = run::parse_param)]
+        param: Vec<(String, String)>,
+        /// All the parameters as a JSON object, for those that are not text.
+        #[arg(long, value_name = "JSON")]
+        params: Option<String>,
+        /// Start it even if the flow has a run that has not finished.
+        #[arg(long)]
+        alongside: bool,
+        /// Follow the run until it ends, and exit with an error when it fails.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// The flows that running processes serve, and when each one runs next.
+    Flows,
     /// List runs, newest first.
     Runs {
         /// Only runs of this project.
@@ -89,9 +113,6 @@ enum Command {
         #[arg(long, short)]
         follow: bool,
     },
-    /// Delete finished runs older than an age, with their history, their
-    /// outputs and the cache entries that point at them. Running, paused and
-    /// waiting runs stay.
     /// Destroy the key of a finished run, so its params, outputs, logs and
     /// reasons can never be read again. Its states, times and history stay,
     /// and the cache computes its outputs again. There is no undo, so it
@@ -100,6 +121,9 @@ enum Command {
         /// The full id of the run.
         run: String,
     },
+    /// Delete finished runs older than an age, with their history, their
+    /// outputs and the cache entries that point at them. Running, paused and
+    /// waiting runs stay.
     Prune {
         /// Such as `30d`, `12h` or `2w`.
         #[arg(long, value_parser = parse_age)]
@@ -346,6 +370,21 @@ fn run(cli: &Cli) -> Result {
             };
             runs(&store, filter, *limit, cli.json)
         }
+        Command::Run {
+            flow,
+            project,
+            param,
+            params,
+            alongside,
+            wait,
+        } => {
+            let params = run::params(params.as_deref(), param)?;
+            let project = run::project_of(&store, flow, project.as_deref())?;
+            run::start(
+                &mut store, &project, flow, &params, *alongside, *wait, cli.json,
+            )
+        }
+        Command::Flows => run::flows(&store, cli.json),
         Command::Show { run, all } => show(&store, run, *all, cli.json),
         // Clap takes either a run or --all, so no run means every run.
         Command::Key { action } => match action {

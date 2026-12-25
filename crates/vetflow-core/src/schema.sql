@@ -178,6 +178,17 @@ CREATE TABLE triggers (
     PRIMARY KEY (project, flow, name)
 );
 
+-- The flows that each running daemon has, so that a run asked for by hand is
+-- refused when nobody would execute it. A daemon renews its rows and deletes
+-- them when it stops, and those of one that died lapse.
+CREATE TABLE served_flows (
+    project      TEXT NOT NULL,
+    flow         TEXT NOT NULL,
+    owner        TEXT NOT NULL,             -- the daemon
+    lease_until  INTEGER NOT NULL,          -- unix ms
+    PRIMARY KEY (project, flow, owner)
+);
+
 -- Projects registered with `vetflow register`, so that one supervisor per
 -- machine can start the process of each of them in its own folder.
 CREATE TABLE registered_projects (

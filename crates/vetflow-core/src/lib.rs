@@ -50,7 +50,7 @@ pub use spawn::Spawner;
 pub use state::{RunState, TaskState};
 pub use store::{
     Content, Control, HistoryEntry, ProjectProcess, Pruned, RegisteredProject, RunFilter, RunInfo,
-    RunSummary, Store, TaskSnapshot,
+    RunSummary, ServedFlow, Store, TaskSnapshot,
 };
 pub use tokio_util::sync::CancellationToken;
 pub use verify::{OnReject, Usage, Verdict, VerdictEntry, VerifyCtx};
@@ -64,6 +64,10 @@ pub enum Error {
     InvalidFlow(String),
     #[error("invalid schedule {0}")]
     InvalidSchedule(String),
+    #[error("no running process serves the flow {flow} of project {project}")]
+    NotServed { project: String, flow: String },
+    #[error("flow {flow} has a run that has not finished, {run}")]
+    FlowBusy { flow: String, run: String },
     #[error("run {0} not found")]
     RunNotFound(String),
     #[error("run prefix {0} matches several runs")]
