@@ -12,10 +12,14 @@ requires-python = ">=3.11"
 # The version comes from the Rust workspace in Cargo.toml.
 dynamic = ["version"]
 dependencies = ["pydantic>=2.7,<3"]
+keywords = ["orchestration", "workflow", "pipeline", "durable-execution", "etl", "llm", "agents"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
     "Topic :: System :: Distributed Computing",
 ]
 
