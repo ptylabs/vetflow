@@ -13,11 +13,12 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::channel::RunKey;
+use crate::hooks::Hook;
 use crate::labels::{self, Labels};
 use crate::verify::Verifier;
 use crate::{
-    Budget, Error, Journal, Logger, OnReject, Policy, Secret, SecretRef, Spawner, Verdict,
-    VerifyCtx, shape,
+    Budget, Error, Journal, Logger, OnReject, Policy, RunReport, RunState, Secret, SecretRef,
+    Spawner, Verdict, VerifyCtx, shape,
 };
 
 /// Error returned by a task body. Any `std::error::Error` converts into it.
@@ -848,6 +849,8 @@ pub struct Flow {
     pub(crate) budget: Option<Budget>,
     pub(crate) policies: Vec<Policy>,
     pub(crate) tasks: Vec<Task>,
+    on_success: Option<Hook>,
+    on_failure: Option<Hook>,
 }
 
 impl Flow {
@@ -861,6 +864,8 @@ impl Flow {
             budget: None,
             policies: Vec::new(),
             tasks: Vec::new(),
+            on_success: None,
+            on_failure: None,
         }
     }
 
@@ -912,6 +917,43 @@ impl Flow {
     pub fn task(mut self, task: Task) -> Self {
         self.tasks.push(task);
         self
+    }
+
+    /// Calls `hook` when a run ends as succeeded, also when a daemon runs it.
+    /// It works like [`Flow::on_failure`].
+    pub fn on_success<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(RunReport) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), TaskError>> + Send + 'static,
+    {
+        self.on_success = Some(Arc::new(move |report| Box::pin(hook(report))));
+        self
+    }
+
+    /// Calls `hook` when a run ends as failed, also when a daemon runs it, so
+    /// that someone hears about it. A run that a person cancelled did not fail.
+    ///
+    /// The run has ended by then, so a hook that fails, or takes more than a
+    /// minute, is logged and changes nothing. Replays call no hook, and neither
+    /// does a flow that is a task of another one.
+    /// Limit: a process that dies between the end of the run and the hook never
+    /// calls it.
+    pub fn on_failure<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(RunReport) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), TaskError>> + Send + 'static,
+    {
+        self.on_failure = Some(Arc::new(move |report| Box::pin(hook(report))));
+        self
+    }
+
+    /// What to call for a run that is now in `state`.
+    pub(crate) fn hook_for(&self, state: RunState) -> Option<&Hook> {
+        match state {
+            RunState::Succeeded => self.on_success.as_ref(),
+            RunState::Failed => self.on_failure.as_ref(),
+            _ => None,
+        }
     }
 
     /// The flow as a Mermaid graph, one node per task and one arrow per dependency.

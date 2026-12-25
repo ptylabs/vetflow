@@ -8,6 +8,7 @@ mod daemon;
 mod divert;
 mod engine;
 mod flow;
+mod hooks;
 mod journal;
 mod keys;
 mod labels;

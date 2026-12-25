@@ -16,6 +16,7 @@ use crate::budget::{Account, Accounts, AttemptUse, Declared, INTERRUPTED, Spent}
 use crate::channel::RunKey;
 use crate::flow::{Inner, Planned};
 use crate::flow::{Plan, RunIf, TaskCtx, TaskError, is_instance, panic_message};
+use crate::hooks;
 use crate::journal::{Journal, SaveStep};
 use crate::logs::{LogLine, Logger};
 use crate::replay::{CACHE_HIT, Replaying, declared};
@@ -46,7 +47,7 @@ pub struct Engine {
 
 /// Result of a run. `paused` and `waiting` runs are left for a person to
 /// resume or decide on, and `running` ones were stopped by a shutdown.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RunReport {
     pub run_id: String,
     pub state: RunState,
@@ -172,7 +173,7 @@ impl Engine {
         exec.open_budgets(&history)?;
         if snapshot.is_empty() {
             exec.begin()?;
-            return exec.drive(shutdown).await;
+            return exec.drive_and_tell(shutdown).await;
         }
         exec.restore_inner_flows(&history)?;
         exec.restore_instances(&history)?;
@@ -264,7 +265,7 @@ impl Engine {
         } else {
             exec.record_run(RunState::Running, Some("resumed"), SCHEDULER)?;
         }
-        exec.drive(shutdown).await
+        exec.drive_and_tell(shutdown).await
     }
 }
 
@@ -782,6 +783,18 @@ impl<'f> Exec<'f> {
     fn reset_account(&mut self, i: usize, limits: Budget, spent: Spent) {
         let account = Account::new("the task".into(), limits, spent);
         self.accounts.insert(Some(i), account);
+    }
+
+    /// Drives the run and then calls the hook of how it ended, if it did.
+    async fn drive_and_tell(&mut self, shutdown: Shutdown) -> Result<RunReport, Error> {
+        let report = self.drive(shutdown).await?;
+        // A replay is for looking at a run again, which is news to nobody.
+        if self.replay.is_none()
+            && let Some(hook) = self.flow.hook_for(report.state)
+        {
+            hooks::call(hook, &self.flow.name, report.clone()).await;
+        }
+        Ok(report)
     }
 
     async fn drive(&mut self, shutdown: Shutdown) -> Result<RunReport, Error> {
