@@ -201,3 +201,31 @@ def test_on_overlap_and_max_runs_reject_bad_values(tmp_path: Path) -> None:
         vf.Flow("bad", [nothing]).schedule("* * * * *", on_overlap="queue")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="max_runs"):
         vf.serve([vf.Flow("bad", [nothing])], store=tmp_path / "runs.db", max_runs=0)
+
+
+def test_a_served_flow_is_run_from_the_terminal(tmp_path: Path) -> None:
+    script = tmp_path / "flows.py"
+    script.write_text(
+        FLOWS
+        + "greeting = vf.Flow('greeting', [greet], project='serve-test')\n"
+        + "vf.serve([greeting], store=sys.argv[1])\n"
+    )
+    store = tmp_path / "runs.db"
+    child = start(script, store, "quick")
+
+    def run() -> subprocess.CompletedProcess[str]:
+        command = [sys.executable, "-m", "vetflow", "--store", str(store)]
+        command += ["run", "greeting", "--param", "name=eva", "--wait"]
+        return subprocess.run(command, capture_output=True, text=True, timeout=60)
+
+    # It fails until the other process says that it serves the flow.
+    finished = run()
+    deadline = time.monotonic() + 20
+    while finished.returncode != 0 and time.monotonic() < deadline:
+        time.sleep(0.2)
+        finished = run()
+    child.send_signal(signal.SIGTERM)
+    child.communicate(timeout=20)
+    assert finished.returncode == 0, finished.stderr
+    assert "greet  done" in finished.stdout
+    assert [r["state"] for r in runs(store)] == ["succeeded"]
