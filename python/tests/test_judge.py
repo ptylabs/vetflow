@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import history
-import httpx
+import httpx2
 import pytest
 
 import vetflow as vf
@@ -26,11 +26,11 @@ class Provider:
 
     def __init__(self, *responses: str) -> None:
         self.responses = [json.loads((FIXTURES / r).read_text()) for r in responses]
-        self.requests: list[httpx.Request] = []
+        self.requests: list[httpx2.Request] = []
 
-    def handle(self, request: httpx.Request) -> httpx.Response:
+    def handle(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
-        return httpx.Response(200, json=self.responses.pop(0))
+        return httpx2.Response(200, json=self.responses.pop(0))
 
     def body(self, index: int) -> dict[str, Any]:
         return json.loads(self.requests[index].content)
@@ -50,7 +50,7 @@ def serve(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
         monkeypatch.setattr(
             _judge,
             "_http_client",
-            lambda: httpx.Client(transport=httpx.MockTransport(provider.handle)),
+            lambda: httpx2.Client(transport=httpx2.MockTransport(provider.handle)),
         )
         return provider
 
@@ -130,7 +130,7 @@ def test_a_rejection_goes_back_to_the_task_and_the_verdicts_keep_their_cost(
 
     request = provider.requests[0]
     assert request.url.path == "/v1/messages"
-    assert request.headers["x-api-key"] == "sk-test-key"
+    assert request.headers["authorization"] == "Bearer sk-test-key"
     body = provider.body(0)
     assert body["model"] == "claude-haiku-4-5"
     assert body["tool_choice"] == {"type": "tool", "name": "verdict"}
