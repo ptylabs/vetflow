@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from concurrent.futures import Future
 from os import PathLike
 from typing import Protocol, final
@@ -134,6 +135,8 @@ class _FlowSpec(Protocol):
     policies: list[_PolicySpec]
     _specs: list[_TaskSpec]
     _schedules: list[_ScheduleSpec]
+    _on_success: Callable[..., Future[None]] | None
+    _on_failure: Callable[..., Future[None]] | None
 
 def run(
     flow: _FlowSpec,

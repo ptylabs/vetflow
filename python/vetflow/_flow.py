@@ -15,6 +15,7 @@ import signal
 import sys
 import threading
 import tomllib
+import traceback
 import typing
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -541,6 +542,44 @@ class RunFailed(Exception):
         super().__init__(message)
 
 
+# What a flow calls when a run of it ends.
+Hook = Callable[[Report], Any]
+
+
+def _hook_caller(hook: Hook | None) -> Callable[..., Any] | None:
+    """What the engine calls instead of ``hook``. It returns a future at once and
+    calls the hook on a thread of its own, or in the loop of the async tasks. A
+    hook that fails prints its traceback, since nobody waits for its result.
+    """
+    if hook is None:
+        return None
+    if not callable(hook):
+        raise TypeError(f"a hook is a function that takes the report, not {hook!r}")
+
+    def call(*ended: Any) -> concurrent.futures.Future[None]:  # pragma: no cover
+        future: concurrent.futures.Future[None] = concurrent.futures.Future()
+
+        def work() -> None:
+            try:
+                result = hook(_report(ended))  # type: ignore[arg-type]
+                if inspect.isawaitable(result):
+
+                    async def wait() -> None:
+                        await result
+
+                    asyncio.run_coroutine_threadsafe(wait(), _event_loop()).result()
+            except Exception:
+                print(f"the hook of run {ended[0]} failed", file=sys.stderr)
+                traceback.print_exc()
+            if future.set_running_or_notify_cancel():
+                future.set_result(None)
+
+        threading.Thread(target=work, name="vetflow-hook", daemon=True).start()
+        return future
+
+    return call
+
+
 def _some(names: list[str]) -> str:
     """The names in one line, only the first ten when a mapped task has more."""
     more = len(names) - 10
@@ -562,6 +601,12 @@ class Flow:
 
     ``policies``, made with ``vf.deny``, say where data with some label may not
     go. The flow does not start if a task would send it there.
+
+    ``on_success`` and ``on_failure`` are functions, plain or async, that get the
+    ``Report`` when a run ends as succeeded or as failed, also under
+    ``vf.serve``. ``vf.webhook`` makes one that posts to a service. The run has
+    ended by then, so one that raises, or takes more than a minute, changes
+    nothing. A run that was cancelled calls none, and neither does a replay.
     """
 
     def __init__(
@@ -574,6 +619,8 @@ class Flow:
         budget: Budget | None = None,
         project: str | None = None,
         policies: Iterable[Policy] = (),
+        on_success: Hook | None = None,
+        on_failure: Hook | None = None,
     ) -> None:
         if not isinstance(max_parallel, int) or max_parallel < 1:
             raise ValueError(f"max_parallel must be at least 1, not {max_parallel!r}")
@@ -597,6 +644,8 @@ class Flow:
         names = {t.name for t in self.tasks}
         self._specs = [_Spec(t, names) for t in self.tasks]
         self._schedules: list[_Schedule] = []
+        self._on_success = _hook_caller(on_success)
+        self._on_failure = _hook_caller(on_failure)
 
     def schedule(
         self,
