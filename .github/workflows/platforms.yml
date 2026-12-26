@@ -50,6 +50,9 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
         shell: bash
       - uses: Swatinem/rust-cache@v2
+      # For the test that reads secrets from a real keyring.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus gnome-keyring
       - run: cargo test --workspace --locked --features vetflow-core/schema,vetflow-core/telemetry,vetflow-core/wasm --no-fail-fast
       - if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --locked --features vetflow-core/schema,vetflow-core/telemetry,vetflow-core/wasm -- -D warnings
