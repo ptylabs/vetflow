@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::error::Error as _;
 use std::net::IpAddr;
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use postgres::config::{Host, SslMode};
@@ -16,9 +16,6 @@ use postgres::error::SqlState;
 use postgres::types::private::BytesMut;
 use postgres::types::{IsNull, ToSql, Type, to_sql_checked};
 use postgres::{Client, Config, Statement};
-use rustls::ClientConfig;
-use rustls::crypto::ring;
-use rustls_platform_verifier::BuilderVerifierExt as _;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::sql::{BUSY_TIMEOUT, Failure, Result, Row, Value};
@@ -240,7 +237,9 @@ impl Place {
     }
 
     fn client(&self) -> Result<Client> {
-        let mut client = self.config.connect(MakeRustlsConnect::new(tls()?))?;
+        let mut client = self.config.connect(MakeRustlsConnect::new(
+            crate::tls::client().map_err(Failure::Other)?,
+        ))?;
         // A process that stops in the middle of a transaction, as in a machine that
         // goes to sleep, must not keep the turn to write.
         client.batch_execute(&format!(
@@ -264,20 +263,6 @@ impl Place {
             .map_or(0, |bytes| i64::from_le_bytes(*bytes));
         format!("BEGIN ISOLATION LEVEL READ COMMITTED; SELECT pg_advisory_xact_lock({turn})")
     }
-}
-
-/// Verifies the server with the certificates that the machine trusts.
-fn tls() -> Result<ClientConfig> {
-    // The other provider is a C library, see `telemetry.rs`.
-    #[expect(deprecated)]
-    let crypto = Arc::new(ring::default_provider());
-    let failed = |err| Failure::Other(format!("TLS: {err}"));
-    Ok(ClientConfig::builder_with_provider(crypto)
-        .with_safe_default_protocol_versions()
-        .map_err(failed)?
-        .with_platform_verifier()
-        .map_err(failed)?
-        .with_no_client_auth())
 }
 
 fn is_plain_name(name: &str) -> bool {

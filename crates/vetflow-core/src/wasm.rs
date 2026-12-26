@@ -20,7 +20,11 @@ use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
 use wasmtime_wasi::p2::bindings::{Command, LinkOptions};
 use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
 use wasmtime_wasi::{DirPerms, FilePerms, I32Exit, WasiCtx, WasiCtxView, WasiView};
+use wasmtime_wasi_http::body::HyperOutgoingBody;
+use wasmtime_wasi_http::types::{HostFutureIncomingResponse, OutgoingRequestConfig};
+use wasmtime_wasi_http::{HttpResult, WasiHttpCtx, WasiHttpView};
 
+use crate::requests::Requests;
 use crate::{Allow, Logger, Task, TaskCtx, TaskError};
 
 /// The most a component may print as its output, as in a `process` task.
@@ -74,7 +78,8 @@ impl Wasm {
     /// What the component may reach, which is nothing by default. It finds
     /// each folder under the same path that is written here. A relative one
     /// starts at the current folder of this process. Files cannot be given
-    /// one by one, and neither can hosts.
+    /// one by one. It reaches the hosts on the list, and the network in general,
+    /// with requests of `wasi:http`. Only the whole network also opens sockets.
     pub fn allow(mut self, allow: Allow) -> Self {
         self.allow = allow;
         self
@@ -124,11 +129,19 @@ struct Shared {
 impl Shared {
     async fn run(self: Arc<Self>, ctx: TaskCtx) -> Result<Value, TaskError> {
         let file = self.wasm.file.display();
+        if let Some(why) = self.wasm.allow.unfit_host() {
+            return Err(TaskError::fatal(why));
+        }
         let component = self.component().await.map_err(TaskError::fatal)?;
         let output = MemoryOutputPipe::new(MAX_OUTPUT);
         let log = LogStream::new(ctx.logger());
         let state = State {
             wasi: self.wasi(&ctx, output.clone(), log.clone())?,
+            http: WasiHttpCtx::new(),
+            requests: Requests {
+                allow: self.wasm.allow.clone(),
+                logger: ctx.logger(),
+            },
             table: ResourceTable::new(),
             limits: StoreLimitsBuilder::new()
                 .memory_size(self.wasm.max_memory)
@@ -191,7 +204,7 @@ impl Shared {
             read,
             write,
             network,
-            hosts,
+            ..
         } = &wasm.allow;
         let read = read
             .iter()
@@ -205,10 +218,6 @@ impl Shared {
         }
         if *network {
             wasi.inherit_network().allow_ip_name_lookup(true);
-        } else if !hosts.is_empty() {
-            return Err(TaskError::fatal(
-                "a component cannot have a list of hosts yet, only the whole network",
-            ));
         }
         Ok(wasi.build())
     }
@@ -256,6 +265,7 @@ async fn execute(component: &Component, state: State) -> wasmtime::Result<Result
     let mut options = LinkOptions::default();
     options.cli_exit_with_code(true);
     wasmtime_wasi::p2::add_to_linker_with_options_async(&mut linker, &options)?;
+    wasmtime_wasi_http::add_only_http_to_linker_async(&mut linker)?;
     let mut store = Store::new(runtime(), state);
     store.limiter(|state| &mut state.limits);
     // Every turn it gives way, which is also when a timeout can stop it.
@@ -285,6 +295,8 @@ fn runtime() -> &'static Engine {
 
 struct State {
     wasi: WasiCtx,
+    http: WasiHttpCtx,
+    requests: Requests,
     table: ResourceTable,
     limits: StoreLimits,
 }
@@ -295,6 +307,24 @@ impl WasiView for State {
             ctx: &mut self.wasi,
             table: &mut self.table,
         }
+    }
+}
+
+impl WasiHttpView for State {
+    fn ctx(&mut self) -> &mut WasiHttpCtx {
+        &mut self.http
+    }
+
+    fn table(&mut self) -> &mut ResourceTable {
+        &mut self.table
+    }
+
+    fn send_request(
+        &mut self,
+        request: hyper::Request<HyperOutgoingBody>,
+        config: OutgoingRequestConfig,
+    ) -> HttpResult<HostFutureIncomingResponse> {
+        self.requests.send(request, config)
     }
 }
 

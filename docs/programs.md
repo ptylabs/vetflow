@@ -79,15 +79,16 @@ def agent(extract: list[int]) -> dict: ...
 
 The component is an ordinary command for WASI 0.2, which in Rust is a `main` built with
 `cargo build --release --target wasm32-wasip2`, and it reads and prints the same JSON.
-What it may use has to be listed as folders, and a relative one starts where the flow
-runs. [`examples/components`](https://github.com/ptylabs/vetflow/tree/main/examples/components)
+What it may read or write has to be listed as folders, and a relative one starts where
+the flow runs. The `hosts` that it may ask for something get its requests through
+`wasi:http`, which is what `fetch` uses in a component written in JavaScript. [`examples/components`](https://github.com/ptylabs/vetflow/tree/main/examples/components)
 has one in Rust and one in Python, which `componentize-py` builds. The contents of a
 component are part of the version of the task. The first attempt compiles it,
 which can take a second or two and counts for the `timeout`.
 
-Limit: neither can receive `vf.Context` or `vf.Feedback`, and a component can have the
-whole network but not a list of hosts. Neither makes [steps](steps.md) either, except a
-program that speaks [the protocol](protocol.md) itself, with `channel=True`.
+Limit: neither can receive `vf.Context` or `vf.Feedback`, and
+neither makes [steps](steps.md), except a program that speaks
+[the protocol](protocol.md) itself, with `channel=True`.
 
 In Rust they are `Task::process` and `Task::wasm`, which
 [Runners](design/runners.md) explains.

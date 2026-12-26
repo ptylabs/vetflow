@@ -49,14 +49,6 @@ impl Proxy {
     }
 }
 
-/// Why `host` cannot be on the list, if it cannot.
-pub(crate) fn unfit(host: &str) -> Option<String> {
-    let fits = host
-        .rsplit_once(':')
-        .is_some_and(|(name, port)| !name.is_empty() && port.parse::<u16>().is_ok());
-    (!fits).then(|| format!("`{host}` is not a host with its port, such as example.com:443"))
-}
-
 async fn serve(mut client: TcpStream, hosts: Vec<String>, logger: Logger) {
     let answer = match connect(&mut client, &hosts, &logger).await {
         Ok(mut server) => {

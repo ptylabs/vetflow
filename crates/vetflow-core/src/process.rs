@@ -91,6 +91,19 @@ impl Allow {
         self.network = true;
         self
     }
+
+    /// Why one of the hosts cannot be on the list, if one cannot.
+    #[cfg(any(target_os = "linux", feature = "wasm"))]
+    pub(crate) fn unfit_host(&self) -> Option<String> {
+        let fits = |host: &&String| {
+            host.rsplit_once(':')
+                .is_some_and(|(name, port)| !name.is_empty() && port.parse::<u16>().is_ok())
+        };
+        let host = self.hosts.iter().find(|host| !fits(host))?;
+        Some(format!(
+            "`{host}` is not a host with its port, such as example.com:443"
+        ))
+    }
 }
 
 impl Process {
@@ -264,7 +277,7 @@ impl Limited<'_> {
         logger: Logger,
     ) -> Result<Spawned, TaskError> {
         let Allow { hosts, network, .. } = self.allow;
-        if let Some(why) = hosts.iter().find_map(|host| crate::proxy::unfit(host)) {
+        if let Some(why) = self.allow.unfit_host() {
             return Err(self.cannot(&why));
         }
         if hosts.is_empty() || *network {

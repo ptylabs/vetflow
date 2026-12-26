@@ -27,6 +27,8 @@ mod process;
 mod proxy;
 pub mod remote;
 mod replay;
+#[cfg(feature = "wasm")]
+mod requests;
 #[cfg(target_os = "linux")]
 mod sandbox;
 mod schedule;
@@ -41,6 +43,8 @@ mod stats;
 mod store;
 #[cfg(feature = "telemetry")]
 mod telemetry;
+#[cfg(any(feature = "postgres", feature = "wasm"))]
+mod tls;
 mod verify;
 mod wake;
 #[cfg(feature = "wasm")]

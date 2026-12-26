@@ -198,11 +198,17 @@ the task. Its stderr goes to the log, and an exit status other than 0 fails the
 attempt. In Rust that is a normal `main`, built with
 `cargo build --release --target wasm32-wasip2`.
 
-`.allow()` takes the same list as a process, with two differences. The paths
-have to be folders, and a list of hosts is not possible yet, only the whole
-network with `network`. The component finds each folder under the path you
-wrote, and a relative one starts at the current folder of the program that
-runs the flow.
+`.allow()` takes the same list as a process. The paths have to be folders. The
+component finds each one under the path you wrote, and a relative one starts at
+the current folder of the program that runs the flow.
+
+The hosts work on every system and in another way than with a process. The
+component asks for something through `wasi:http`, and vetflow makes the request
+when the host and the port are on the list, with the certificates that the
+machine trusts. The component never opens a connection or looks up a name, and
+the log says what was refused. A request without TLS, such as one to a model on
+this machine, needs its port on the list, as in `localhost:11434`. Only
+`network`, which allows every host, also lets it open sockets.
 
 It may use 512 MiB of memory unless `max_memory` says otherwise, and the
 `timeout` of the task stops it even in the middle of a computation. The first

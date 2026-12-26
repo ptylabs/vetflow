@@ -2,6 +2,8 @@
 //! built here from `fixtures/component.rs`.
 #![cfg(feature = "wasm")]
 
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -26,6 +28,54 @@ fn component() -> &'static Path {
         assert!(built.success(), "rustup target add wasm32-wasip2");
         file
     })
+}
+
+/// The one that makes requests, built from the package in `fixtures/requests`.
+fn requests(urls: &[&str]) -> Wasm {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    let file = BUILT.get_or_init(|| {
+        let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("requests");
+        let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/requests");
+        let built = std::process::Command::new("cargo")
+            .args(["build", "--release", "--locked", "--target=wasm32-wasip2"])
+            .arg("--target-dir")
+            .arg(&target)
+            .current_dir(package)
+            .status()
+            .unwrap();
+        assert!(built.success(), "rustup target add wasm32-wasip2");
+        target.join("wasm32-wasip2/release/requests.wasm")
+    });
+    urls.iter()
+        .fold(Wasm::new(file), |wasm, url| wasm.arg(*url))
+}
+
+/// A server that answers every request with its path and its `Host`, and its address.
+fn server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = String::new();
+            let mut reader = BufReader::new(&stream);
+            while !request.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut request).unwrap() > 0);
+            }
+            let line = |start| request.lines().find(|line| line.starts_with(start));
+            let host = request
+                .lines()
+                .find(|line| line.to_ascii_lowercase().starts_with("host"));
+            let body = format!("{} {}", line("GET").unwrap(), host.unwrap());
+            let length = body.len();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{body}"
+            )
+            .unwrap();
+        }
+    });
+    address
 }
 
 fn wasm(args: &[&str]) -> Wasm {
@@ -139,10 +189,66 @@ async fn it_has_no_network_unless_it_is_given() {
     assert_eq!(run(wasm(&args)).await, Ok(json!(false)));
     let allowed = wasm(&args).allow(Allow::new().network());
     assert_eq!(run(allowed).await, Ok(json!(true)));
+    // A list of hosts lets it ask them for something, and never open a connection.
+    let listed = wasm(&args).allow(Allow::new().host(&address));
+    assert_eq!(run(listed).await, Ok(json!(false)));
+}
 
-    let hosts = wasm(&args).allow(Allow::new().host("example.com:443"));
-    let why = run(hosts).await.unwrap_err();
-    assert!(why.contains("cannot have a list of hosts yet"), "{why}");
+#[tokio::test]
+async fn it_makes_requests_only_to_the_hosts_on_its_list() {
+    let (listed, other) = (server(), server());
+    let port = listed.rsplit_once(':').unwrap().1;
+    let urls = [
+        format!("http://{listed}/path?a=1"),
+        format!("http://{other}/"),
+        format!("http://localhost:{port}/"),
+        "https://127.0.0.1/".to_string(),
+        format!("http://{listed}@{other}/"),
+    ];
+    let urls: Vec<&str> = urls.iter().map(String::as_str).collect();
+    let task = requests(&urls).allow(Allow::new().host(&listed));
+    let ran = run_task(Task::wasm("agent", task)).await;
+    let answers = ran.result.as_ref().unwrap();
+    let body = format!("GET /path?a=1 HTTP/1.1 host: {listed}");
+    assert_eq!(answers[0], json!([200, body]));
+    for refused in &answers.as_array().unwrap()[1..] {
+        assert_eq!(refused, "ErrorCode::HttpRequestDenied");
+    }
+    let refused = |to: &str| format!("refused a request to {to}, which the task does not allow");
+    assert_eq!(
+        ran.log(),
+        [
+            refused(&other),
+            refused(&format!("localhost:{port}")),
+            refused("127.0.0.1:443"),
+            refused(&other),
+        ]
+    );
+
+    let nothing = run(requests(&urls[..1])).await;
+    assert_eq!(nothing, Ok(json!(["ErrorCode::HttpRequestDenied"])));
+    let network = run(requests(&urls[1..2]).allow(Allow::new().network())).await;
+    assert_eq!(network.unwrap()[0][0], 200);
+}
+
+#[tokio::test]
+async fn a_request_that_fails_says_why() {
+    let plain = server();
+    let url = format!("https://{plain}/");
+    let task = requests(&[&url]).allow(Allow::new().host(&plain));
+    let ran = run_task(Task::wasm("agent", task)).await;
+    assert_eq!(ran.result, Ok(json!(["ErrorCode::TlsProtocolError"])));
+    let [line] = &ran.log()[..] else {
+        panic!("one line")
+    };
+    assert!(
+        line.starts_with(&format!("cannot connect to {plain}: ")),
+        "{line}"
+    );
+
+    let why = run(requests(&[]).allow(Allow::new().host("example.com"))).await;
+    let why = why.unwrap_err();
+    assert!(why.contains("is not a host with its port"), "{why}");
 }
 
 #[tokio::test]
