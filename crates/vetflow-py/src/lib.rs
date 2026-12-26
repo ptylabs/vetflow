@@ -16,8 +16,8 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
     Backfill, Budget, CancellationToken, Daemon, Engine, Error, Flow, Journal, Logger, Map,
-    OnReject, OpenStep, Overlap, Policy, Replay, RunIf, RunReport, Schedule, SecretRef, Spawned,
-    Spawner, Step, Task, TaskCtx, TaskError, Usage, Verdict, VerifyCtx,
+    OnReject, OpenStep, Overlap, Policy, Pool, Replay, RunIf, RunReport, Schedule, SecretRef,
+    Spawned, Spawner, Step, Task, TaskCtx, TaskError, Usage, Verdict, VerifyCtx,
 };
 
 create_exception!(
@@ -67,6 +67,7 @@ struct TaskSpec {
     retries: u32,
     retry_delay: Option<f64>,
     timeout: Option<f64>,
+    pool: Option<PoolSpec>,
     budget: Option<BudgetSpec>,
     cache: bool,
     version: String,
@@ -85,6 +86,13 @@ struct TaskSpec {
     instance_key: Py<PyAny>,
     call: Py<PyAny>,
     verify: Py<PyAny>,
+}
+
+/// What `vf.pool` gives.
+#[derive(FromPyObject)]
+struct PoolSpec {
+    name: String,
+    slots: u32,
 }
 
 /// The limits of `vf.budget`.
@@ -665,6 +673,9 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
         let timeout = Duration::try_from_secs_f64(seconds)
             .map_err(|err| PyValueError::new_err(format!("invalid timeout: {err}")))?;
         task = task.timeout(timeout);
+    }
+    if let Some(pool) = spec.pool {
+        task = task.pool(Pool::new(pool.name, pool.slots));
     }
     if let Some(limits) = spec.budget {
         task = task.budget(budget(limits)?);

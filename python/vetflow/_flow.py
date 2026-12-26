@@ -30,6 +30,7 @@ from vetflow import _core, _shape
 from vetflow._budget import Budget
 from vetflow._conditions import Condition
 from vetflow._labels import Policy, names
+from vetflow._pool import Pool
 from vetflow._verify import Feedback, OnReject, Verifier, _Check, _code_hash
 from vetflow.secret import SecretRef
 
@@ -250,6 +251,7 @@ class Task:
         retries: int = 0,
         retry_delay: float | None = None,
         timeout: float | None = None,
+        pool: Pool | None = None,
         budget: Budget | None = None,
         version: str | None = None,
         depends_on: Dependency | Iterable[Dependency] = (),
@@ -271,6 +273,9 @@ class Task:
         self.retries = retries
         self.retry_delay = retry_delay
         self.timeout = timeout
+        if pool is not None and not isinstance(pool, Pool):
+            raise TypeError(f"{self.name}: pool takes vf.pool(...), not {pool!r}")
+        self.pool = pool
         self.budget = _checked_budget(self.name, budget)
         verify = list(verify)
         for verifier in verify:
@@ -389,6 +394,7 @@ def task(
     retries: int = 0,
     retry_delay: float | None = None,
     timeout: float | None = None,
+    pool: Pool | None = None,
     budget: Budget | None = None,
     version: str | None = None,
     depends_on: Dependency | Iterable[Dependency] = (),
@@ -409,9 +415,10 @@ def task(
     parameters are the same. ``retries`` gives extra attempts after an
     error or a timeout, with ``timeout`` in seconds. ``retry_delay`` is the
     wait in seconds before the first retry, 0.2 unless set, and it doubles
-    after each failure. ``budget``, made with ``vf.budget``, limits what all the
-    attempts of the task may use together, and using it up is not retried.
-    ``version`` replaces the hash of the function's
+    after each failure. ``pool``, made with ``vf.pool``, makes each attempt wait
+    for a slot that it shares with other runs. ``budget``, made with
+    ``vf.budget``, limits what all the attempts of the task may use together, and
+    using it up is not retried. ``version`` replaces the hash of the function's
     source in the cache key. ``depends_on`` adds tasks that must finish
     first without passing their output, and conditions such as ``vf.when``,
     ``vf.changed`` or ``vf.any_of`` that skip the task unless they hold.
@@ -458,6 +465,7 @@ def task(
             retries=retries,
             retry_delay=retry_delay,
             timeout=timeout,
+            pool=pool,
             budget=budget,
             version=version,
             depends_on=depends_on,
@@ -1046,6 +1054,7 @@ class _Spec:
         self.retries = task.retries
         self.retry_delay = task.retry_delay
         self.timeout = task.timeout
+        self.pool = task.pool
         self.budget = task.budget
         self.cache = task.cache
         self.version = task.version

@@ -29,6 +29,7 @@ from vetflow._flow import (
 from vetflow._hooks import webhook
 from vetflow._judge import JudgeModel, anthropic, judge, openai
 from vetflow._labels import Policy, deny
+from vetflow._pool import Pool, pool
 from vetflow._verify import (
     Feedback,
     OnReject,
@@ -54,6 +55,7 @@ __all__ = [
     "JudgeModel",
     "OnReject",
     "Policy",
+    "Pool",
     "Report",
     "RunFailed",
     "Secret",
@@ -73,6 +75,7 @@ __all__ = [
     "judge",
     "log",
     "openai",
+    "pool",
     "repair",
     "replay",
     "resume",

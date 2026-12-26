@@ -34,6 +34,12 @@ class _SecretRef(Protocol):
     account: str | None
     version: str | None
 
+class _PoolSpec(Protocol):
+    @property
+    def name(self) -> str: ...
+    @property
+    def slots(self) -> int: ...
+
 class _BudgetSpec(Protocol):
     @property
     def tokens(self) -> int | None: ...
@@ -84,6 +90,7 @@ class _TaskSpec(Protocol):
     retries: int
     retry_delay: float | None
     timeout: float | None
+    pool: _PoolSpec | None
     budget: _BudgetSpec | None
     cache: bool
     version: str
