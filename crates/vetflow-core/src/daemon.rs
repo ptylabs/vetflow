@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
+use rusqlite::ErrorCode;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -390,9 +391,35 @@ fn finished(
         Err(err @ (Error::RunBusy(_) | Error::LeaseLost(_))) => {
             tracing::warn!(run = %run_id, error = %err, "run taken by another process");
         }
+        // The disk was too slow or somebody wrote for too long, which passes.
+        Err(Error::Store(err)) if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {
+            tracing::warn!(run = %run_id, error = %err, "store busy, the run goes on later");
+        }
         Err(err) => {
             tracing::error!(run = %run_id, error = %err, "cannot continue run");
             broken.insert(run_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::ffi;
+
+    use super::*;
+
+    /// The runs given up after one ends with an error of SQLite.
+    fn given_up_after(code: std::ffi::c_int) -> HashSet<String> {
+        let err = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+        let mut broken = HashSet::new();
+        let done = Ok(("run".into(), Err(Error::Store(err))));
+        finished(done, &mut HashSet::new(), &mut broken);
+        broken
+    }
+
+    #[test]
+    fn a_run_is_given_up_when_its_store_is_broken_and_not_when_it_is_busy() {
+        assert!(given_up_after(ffi::SQLITE_BUSY).is_empty());
+        assert_eq!(given_up_after(ffi::SQLITE_CORRUPT).len(), 1);
     }
 }
