@@ -1,4 +1,4 @@
-# Hearing about a run that ended
+# Hearing about a run that ended or waits
 
 A run that fails at three in the morning should not wait for someone to look. A
 flow can call a function when one of its runs ends, whether it was started from
@@ -27,6 +27,26 @@ let flow = Flow::new("etl")
     });
 ```
 
+## A run that waits for a person
+
+A run that needs [an approval](verification.md#people-in-the-loop) stops as `waiting`,
+and `on_waiting` is called then, so that whoever has to decide hears about it.
+`report.asked` has the tasks that wait with who is expected to decide, as
+`vf.approve` says. For an output that a verifier escalated without naming anyone it
+is `None`.
+
+```python
+def ask(report: vf.Report) -> None:
+    for task, who in report.asked.items():
+        send_mail(who or "ops@example.org", f"approve it with: vetflow approve {report.run_id}/{task}")
+
+flow = vf.Flow("news", [draft, publish], on_waiting=ask)
+```
+
+It is called once each time the run stops, which happens when nothing else in it can
+go on, and not for a run that only waits for an event. In Rust it is
+`Flow::on_waiting`.
+
 ## Slack, ntfy and other services
 
 `vf.webhook` makes a hook that posts to an address, so most chat and alert
@@ -48,6 +68,8 @@ of a failure can quote the data that caused it, so it stays in the store, where
 ```json
 {"run": "01M9WETP3WQCHG77GEWZ7BTWYS", "state": "failed", "failed": ["load"]}
 ```
+
+For a run that waits it adds `asked`, such as `{"draft": "ana@example.org"}`.
 
 Services that expect something else take it from `body`, a function that gets the
 report. Slack reads the message from `text`, and Discord from `content`.

@@ -31,7 +31,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Runs that [a file](scheduler.md#runs-that-a-file-starts) starts | `Schedule::on_change` | `files` of `flow.schedule` |
 | [Schedules that end](scheduler.md#schedules-that-end) | `until`, `max_runs`, `until_succeeded` and `ctx.end_schedule` | The same |
 | [Backfills](scheduler.md#backfills) over past dates | `Engine::backfill` | `vf.backfill` |
-| [Hooks](hooks.md) when a run ends | `Flow::on_success` and `Flow::on_failure` | The same options on the flow, and `vf.webhook` |
+| [Hooks](hooks.md) when a run ends or waits for a person | `Flow::on_success`, `Flow::on_failure` and `Flow::on_waiting` | The same options on the flow, and `vf.webhook` |
 | Secrets from the environment, a file or the OS keyring | Yes | Yes |
 | [Labels on data](labels.md) and policies on where it may go | `labels`, `removes`, `sends_to`, `Flow::policy` | The same options on the task, `policies` with `vf.deny` |
 | Task logs | `ctx.log` | `vf.log` |
