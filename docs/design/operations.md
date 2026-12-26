@@ -15,7 +15,6 @@ flow.on_event("invoice.created")      # event pushed through the API or CLI
 ## Commands to come
 
 ```sh
-vetflow timeline <run>                      # Gantt of the run in the terminal
 vetflow identity init                       # create the user key in the OS keyring
 vetflow peer add <name> <public key>        # trust another daemon
 vetflow peer list | remove <name>

@@ -167,6 +167,27 @@ The reason of a retry carries the error of the attempt that failed, as in
 failure carries the last error. States are described in
 [Tasks and flows](tasks.md#task-states).
 
+## Where the time went
+
+`vetflow timeline` draws the tasks of a run as bars, to see what ran together
+and what the rest waited for.
+
+```text
+$ vetflow timeline 01MAQXBF
+01MAQXBFDNX1F9BHWB87R6CG6B  demo  weather  succeeded  duration 1.2s
+
+stations  ██████████                                                    208ms
+prices    ░░░░░░░░░░░░░░░          ███████████████                      608ms
+fetch               █████████████████████████                           510ms
+report                                            ███████████████████   402ms
+          0s                                                      1.2s
+```
+
+A light bar is an attempt that failed or had its output rejected, so here
+`prices` was tried twice, with the wait before the retry in between. The time on
+the right adds up the attempts. As in `vetflow show`, `--all` draws every instance
+of a large mapped task.
+
 ## How a flow does over time
 
 One run says little about whether a verifier or a prompt is any good. `vetflow
@@ -424,6 +445,7 @@ vetflow backfill <flow> --from DAY --to DAY [--every 1d] [--parallel N] [--force
 vetflow flows                               # flows that running processes serve
 vetflow schedules [--restart <flow>]        # every schedule, with why those that ended did
 vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # list runs, newest first
+vetflow timeline <run> [--all]              # its tasks as bars over time
 vetflow stats <flow> [--since 30d] [--project P]  # how its tasks do over many runs
 vetflow show <run>                          # tasks of a run with states and times
 vetflow watch [<run>]                       # follow a run live until it ends

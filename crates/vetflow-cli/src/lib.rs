@@ -13,6 +13,7 @@ mod service;
 mod shim;
 mod stats;
 mod supervise;
+mod timeline;
 mod verify;
 mod view;
 mod watch;
@@ -136,6 +137,15 @@ enum Command {
         run: String,
         /// List every instance of a mapped task. Without it, a task with more
         /// than 20 leaves out those that succeeded or have not started.
+        #[arg(long)]
+        all: bool,
+    },
+    /// The tasks of a run as bars over time, to see what ran together and what
+    /// the rest waited for.
+    Timeline {
+        /// Run id or a unique prefix of it.
+        run: String,
+        /// Draw every instance of a mapped task, as in `show`.
         #[arg(long)]
         all: bool,
     },
@@ -475,6 +485,7 @@ fn run(cli: &Cli) -> Result {
         Command::Schedules { restart, project } => {
             run::schedules(&store, restart.as_deref(), project.as_deref(), cli.json)
         }
+        Command::Timeline { run, all } => timeline::timeline(&store, run, *all, cli.json),
         Command::Stats {
             flow,
             since,
