@@ -541,7 +541,14 @@ mod tests {
     #[test]
     fn only_a_server_of_this_machine_is_used_without_tls() {
         let mode = |location: &str| Place::parse(location).unwrap().config.get_ssl_mode();
-        for near in ["localhost", "127.0.0.1", "[::1]", "%2Frun%2Fpostgresql"] {
+        for near in [
+            "localhost",
+            "127.0.0.1",
+            "[::1]",
+            // The folder of a socket, which Windows does not have.
+            #[cfg(unix)]
+            "%2Frun%2Fpostgresql",
+        ] {
             assert_eq!(
                 mode(&format!("postgres://me@{near}/db")),
                 SslMode::Prefer,
