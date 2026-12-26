@@ -105,6 +105,11 @@ default store's file name carries the format, so a vetflow with the new format
 starts its own file and older ones keep theirs. Raise it once per release at
 most, even if `schema.sql` changes several times before it.
 
+`tests/kept.rs` of that crate has a store of each format since the first that is
+kept. It fails when the tables change without a new number, when a new format has no
+store there, and when an old store no longer opens. The top of the file says how to
+write the new one.
+
 ## Checks
 
 Every check lives in `scripts/check.py`, and CI runs that same script, so a
