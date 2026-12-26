@@ -725,3 +725,27 @@ async fn the_store_says_which_workers_there_are_and_a_retired_one_gets_nothing_n
     ann.abort();
     shop.close().await;
 }
+
+/// Nothing happens for several times what the daemon waits to hear from a worker, first
+/// without a task and then inside one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_with_nothing_to_say_is_not_lost() {
+    let quiet = Task::new("train", |_| async {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        Ok(json!("trained"))
+    });
+    let flow = project(Flow::new("models").task(quiet.on("gpu")));
+    let shop = Shop::with_silence(Duration::from_millis(600), flow.clone());
+    let ann = shop.hire(&shop.ann, flow);
+    shop.until("ann", |s| !s.workers().unwrap().is_empty())
+        .await;
+    for _ in 0..150 {
+        assert_eq!(shop.see().workers().unwrap()[0].slots, 1);
+        pause().await;
+    }
+    let run = shop.start(json!({})).await;
+    assert_eq!(shop.end(&run).await, RunState::Succeeded);
+    assert_eq!(ran_on(&shop.see(), &run, "train"), ["ann"]);
+    ann.abort();
+    shop.close().await;
+}
