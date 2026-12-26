@@ -279,7 +279,7 @@ impl Turns {
             .0
             .store
             .as_ref()
-            .ok_or_else(|| TaskError::fatal("a store in memory has no pools for calls"))?;
+            .ok_or_else(|| TaskError::fatal("there is no store here to take a turn in"))?;
         let mut store = Store::open(path)?;
         let turn = self.0.asked.fetch_add(1, Ordering::Relaxed) + 1;
         let _waiting = self.start_waiting();
@@ -335,7 +335,7 @@ impl Turns {
         waited.before + waited.since.map_or(Duration::ZERO, |since| since.elapsed())
     }
 
-    fn start_waiting(&self) -> Waiting {
+    pub(crate) fn start_waiting(&self) -> Waiting {
         let mut waited = lock(&self.0.waited);
         waited.waiting += 1;
         waited.since.get_or_insert_with(Instant::now);
@@ -343,7 +343,7 @@ impl Turns {
     }
 }
 
-struct Waiting(Arc<OfAttempt>);
+pub(crate) struct Waiting(Arc<OfAttempt>);
 
 impl Drop for Waiting {
     fn drop(&mut self) {

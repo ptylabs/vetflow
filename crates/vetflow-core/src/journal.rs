@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
@@ -25,7 +25,7 @@ use crate::verify::Meter;
 use crate::{Secret, TaskCtx, TaskError, Usage};
 
 /// Which call of a task a stored answer belongs to.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct Call {
     pub step: String,
     /// The request as JSON text, `null` when the step has none.
@@ -35,6 +35,7 @@ pub(crate) struct Call {
 }
 
 /// A finished call, on its way to the store.
+#[derive(Serialize, Deserialize)]
 pub(crate) struct NewStep {
     pub attempt: u32,
     pub call: Call,

@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -30,7 +30,7 @@ pub struct TaskError {
 }
 
 /// Whether an error leaves room for the retries of its task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Retry {
     Never,
     /// After the delay of the task, which grows with each failure.
@@ -63,6 +63,14 @@ impl TaskError {
     pub fn retry_after(message: impl Into<String>, delay: Duration) -> Self {
         Self {
             retry: Retry::After(delay),
+            ..Self::msg(message)
+        }
+    }
+
+    /// One that another machine told of.
+    pub(crate) fn with_retry(message: impl Into<String>, retry: Retry) -> Self {
+        Self {
+            retry,
             ..Self::msg(message)
         }
     }
@@ -424,6 +432,8 @@ pub struct Task {
     pub(crate) retry_delay: Duration,
     pub(crate) timeout: Option<Duration>,
     pub(crate) pool: Option<Pool>,
+    /// The label of the workers it is for, `None` for this process.
+    pub(crate) on: Option<String>,
     pub(crate) budget: Option<Budget>,
     pub(crate) cache: bool,
     pub(crate) version: String,
@@ -468,6 +478,7 @@ impl Task {
             retry_delay: Duration::from_millis(200),
             timeout: None,
             pool: None,
+            on: None,
             budget: None,
             cache: false,
             version: "1".into(),
@@ -663,6 +674,16 @@ impl Task {
     /// Verifiers and answers from the cache take no slot.
     pub fn pool(mut self, pool: Pool) -> Self {
         self.pool = Some(pool);
+        self
+    }
+
+    /// Runs its body on another machine, one with a [`Worker`](crate::Worker) that takes
+    /// `label`, such as `gpu`. It needs a daemon with
+    /// [`Daemon::workers`](crate::Daemon::workers), and the worker needs the same flow.
+    /// While no worker is free the task waits, which does not count against its timeout.
+    /// Its secrets are read on that machine, and everything else stays the same.
+    pub fn on(mut self, label: impl Into<String>) -> Self {
+        self.on = Some(label.into());
         self
     }
 
@@ -889,6 +910,7 @@ impl Task {
                 "a budget, which goes on the flow itself",
             ),
             (self.pool.is_some(), "a pool"),
+            (self.on.is_some(), "a machine to run on"),
             (self.cache, "a cache entry"),
             (!self.secrets.is_empty(), "secrets"),
             (!self.verifiers.is_empty(), "verifiers"),
@@ -915,6 +937,7 @@ impl Task {
             (self.retries > 0, "retries"),
             (self.timeout.is_some(), "a timeout, use `WaitFor::within`"),
             (self.pool.is_some(), "a pool"),
+            (self.on.is_some(), "a machine to run on"),
             (self.cache, "a cache entry"),
             (!self.secrets.is_empty(), "secrets"),
             (self.item().is_some(), "instances"),

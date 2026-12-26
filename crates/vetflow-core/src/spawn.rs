@@ -63,6 +63,10 @@ impl Spawner {
         self.ends_schedule.store(true, Ordering::Relaxed);
     }
 
+    pub(crate) fn ends_schedule(&self) -> bool {
+        self.ends_schedule.load(Ordering::Relaxed)
+    }
+
     /// What the attempt spawned, in order. Nothing can be added after this.
     pub(crate) fn take(&self) -> Vec<Request> {
         self.asked

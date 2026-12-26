@@ -71,6 +71,7 @@ impl FromStr for PublicKey {
 }
 
 /// The key pair that says who a user of this machine is to other machines.
+#[derive(Clone)]
 pub struct Identity {
     private: Zeroizing<Vec<u8>>,
     public: PublicKey,
@@ -167,6 +168,16 @@ pub struct Host {
     pub key: PublicKey,
 }
 
+impl Host {
+    /// The same machine at another port, since one may serve its store and wait for
+    /// workers.
+    pub fn at_port(mut self, port: u16) -> Self {
+        let machine = self.address.rsplit_once(':').map(|(machine, _)| machine);
+        self.address = format!("{}:{port}", machine.unwrap_or(&self.address));
+        self
+    }
+}
+
 /// Someone who may connect to this machine.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Guest {
@@ -206,6 +217,15 @@ impl Known {
         std::fs::write(&draft, serde_json::to_string_pretty(self)?)
             .and_then(|()| std::fs::rename(&draft, &file))
             .map_err(|err| Error::Remote(format!("cannot write {}: {err}", file.display())))
+    }
+
+    /// The machine that `vetflow remote add` remembered under `name`.
+    pub fn host(&self, name: &str) -> Result<Host, Error> {
+        self.hosts.get(name).cloned().ok_or_else(|| {
+            Error::Remote(format!(
+                "no machine is called `{name}`, add it with `vetflow remote add`"
+            ))
+        })
     }
 
     /// Who has that key, by the name they were allowed with.

@@ -13,7 +13,7 @@ use crate::engine::Shutdown;
 use crate::files::Watch;
 use crate::metrics::{self, Metrics};
 use crate::store::{Arrived, Fired, Occurrence, Trigger, now_ms};
-use crate::{Engine, Error, Flow, RunReport, Schedule, Store};
+use crate::{Engine, Error, Flow, RunReport, Schedule, Store, Workers};
 
 /// How long the store says that a daemon has its flows after it last said so.
 const SERVING: Duration = Duration::from_secs(60);
@@ -92,6 +92,12 @@ impl Daemon {
         self
     }
 
+    /// Lets other machines run the tasks declared with [`Task::on`](crate::Task::on).
+    pub fn workers(mut self, workers: Workers) -> Self {
+        self.engine.workers = Some(workers);
+        self
+    }
+
     /// Works until `shutdown` fires. A schedule missed while no daemon ran starts
     /// one run at startup, unless its [`Overlap`](crate::Overlap) says otherwise.
     pub async fn run(self, shutdown: CancellationToken) -> Result<(), Error> {
@@ -147,6 +153,14 @@ impl Daemon {
             let metrics = Metrics::new(watched, flows.keys().cloned().collect())?;
             tracing::info!("metrics at http://{address}/metrics");
             tokio::spawn(metrics.serve(listener, shutdown.clone()));
+        }
+        // Workers stay until the last run is over, since it may have a task there.
+        let runs_are_over = CancellationToken::new();
+        let _over = runs_are_over.clone().drop_guard();
+        if let Some(workers) = &self.engine.workers {
+            let listener = workers.listen().await?;
+            tracing::info!("waits for workers at {}", workers.address());
+            tokio::spawn(workers.clone().welcome(listener, runs_are_over));
         }
 
         let stop = Shutdown {

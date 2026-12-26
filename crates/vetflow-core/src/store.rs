@@ -2909,6 +2909,10 @@ fn enable_wal(conn: &Connection) -> Result<(), Error> {
 /// It walks with its own stack, so a very deep value cannot overflow the
 /// thread's stack, and stops at the first container past the limit.
 pub(crate) fn too_deep(value: &Value) -> bool {
+    deeper_than(value, MAX_NESTING)
+}
+
+pub(crate) fn deeper_than(value: &Value, limit: usize) -> bool {
     let mut stack = vec![(value, 1)];
     while let Some((value, depth)) = stack.pop() {
         let children: Vec<&Value> = match value {
@@ -2916,7 +2920,7 @@ pub(crate) fn too_deep(value: &Value) -> bool {
             Value::Object(fields) => fields.values().collect(),
             _ => continue,
         };
-        if depth > MAX_NESTING {
+        if depth > limit {
             return true;
         }
         stack.extend(children.into_iter().map(|child| (child, depth + 1)));
