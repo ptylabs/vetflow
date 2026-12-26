@@ -573,6 +573,23 @@ fn lease_lapsed_until(path: &std::path::Path, wait: &std::sync::mpsc::Receiver<(
 }
 
 #[tokio::test]
+async fn an_output_can_be_changed_before_it_is_stored() {
+    let store = TempStore::new();
+    let doubled = |output: Value| async move {
+        let n = output
+            .as_i64()
+            .ok_or_else(|| TaskError::msg("not a number"))?;
+        Ok(json!(n * 2))
+    };
+    let flow = Flow::new("f")
+        .task(Task::new("a", |_| async { Ok(json!(21)) }).map_output(doubled))
+        .task(Task::new("b", |_| async { Ok(json!("x")) }).map_output(doubled));
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.outputs["a"], json!(42));
+    assert_eq!(report.tasks["b"], TaskState::Failed);
+}
+
+#[tokio::test]
 async fn a_panic_in_blocking_work_fails_the_task_with_its_message() {
     let store = TempStore::new();
     let flow = Flow::new("f").task(Task::new("boom", |ctx| async move {

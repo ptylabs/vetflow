@@ -487,6 +487,21 @@ impl Task {
         }
     }
 
+    /// Changes what the body returns before it is checked and stored, such as the
+    /// output of a program. An error fails the attempt.
+    pub fn map_output<F, Fut>(mut self, change: F) -> Self
+    where
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value, TaskError>> + Send + 'static,
+    {
+        let (body, change) = (self.body, Arc::new(change));
+        self.body = Arc::new(move |ctx| {
+            let (work, change) = (body(ctx), Arc::clone(&change));
+            Box::pin(async move { change(work.await?).await })
+        });
+        self
+    }
+
     /// Runs `flow` as one task, whose output is the one of its task `result`.
     /// Its tasks join the run as `<name>/<task>`, each with its own state,
     /// attempts and cache entry, so a cancel, a pause or a retry reaches them
