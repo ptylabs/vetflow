@@ -81,6 +81,10 @@ async fn prometheus_reads_what_the_flows_of_the_daemon_did() {
     };
     let first = metrics(address).await;
     has(&first, format!("vetflow_runs_started_total{{{of_flow}}} 0"));
+    has(
+        &first,
+        format!("vetflow_runs_ended_total{{{of_flow},state=\"failed\"}} 0"),
+    );
 
     let other = Flow::new("other").task(Task::new("a", |_| async { Ok(Value::Null) }));
     engine.run(&other, json!({})).await.unwrap();

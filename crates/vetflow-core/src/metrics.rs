@@ -37,14 +37,12 @@ pub(crate) struct Metrics {
     /// The last transition that was counted.
     seen: i64,
     started: BTreeMap<FlowKey, u64>,
-    ended: BTreeMap<(FlowKey, RunStateName), u64>,
+    ended: BTreeMap<(FlowKey, &'static str), u64>,
     attempts: BTreeMap<(FlowKey, String, &'static str), u64>,
     durations: BTreeMap<(FlowKey, String), Histogram>,
     /// The attempts that are running, by run and task, and since when.
     running: HashMap<(String, String), (FlowKey, i64)>,
 }
-
-type RunStateName = &'static str;
 
 #[derive(Default)]
 struct Histogram {
@@ -73,12 +71,19 @@ impl Metrics {
                 .query_row("SELECT COALESCE(MAX(seq), 0) FROM transitions", [], |r| {
                     r.get(0)
                 })?;
+        // From zero, since Prometheus sees no increase in a count that appears.
+        let mut ended = BTreeMap::new();
+        for flow in &flows {
+            for state in [RunState::Succeeded, RunState::Failed, RunState::Cancelled] {
+                ended.insert((flow.clone(), state.as_str()), 0);
+            }
+        }
         Ok(Self {
             store,
             started: flows.iter().map(|flow| (flow.clone(), 0)).collect(),
             flows,
             seen,
-            ended: BTreeMap::new(),
+            ended,
             attempts: BTreeMap::new(),
             durations: BTreeMap::new(),
             running: HashMap::new(),

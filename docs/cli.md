@@ -467,7 +467,7 @@ vetflow key [backup <file> | restore <file> | rotate]  # the master key of the s
 
 vetflow register [--name N] -- <command>    # let the supervisor start this project
 vetflow unregister <project>
-vetflow serve <folder> [--max-runs N]       # run a folder of TOML manifests on their schedules
+vetflow serve <folder> [--max-runs N] [--metrics PORT]  # run a folder of TOML manifests on their schedules
 vetflow ps                                  # registered projects, their process and next run
 vetflow supervise                           # start every registered project and keep it running
 vetflow service install | uninstall         # run the supervisor as a service of this user

@@ -46,5 +46,4 @@ task with its history, attempts, checks, journal and logs, and a timeline.
 task and `C` its branch, `R` retries, `a` approves and `x` rejects, `t` shows
 the timeline, `l` the logs, `/` filters and `q` quits. A
 read-only web page is tracked in
-[#65](https://github.com/ptylabs/vetflow/issues/65), and Prometheus metrics in
-[#64](https://github.com/ptylabs/vetflow/issues/64).
+[#65](https://github.com/ptylabs/vetflow/issues/65).
