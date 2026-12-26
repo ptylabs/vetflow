@@ -50,10 +50,15 @@ pre {
 .waiting, .paused { color: var(--held); }
 .pending, .skipped, .cancelled { color: var(--quiet); }
 
-svg { display: block; width: 100%; min-width: 12rem; height: 1.25rem; }
-rect { fill: var(--good); }
-rect.running { fill: var(--busy); }
-rect.failed { fill: var(--bad); }
+td svg { display: block; width: 100%; min-width: 12rem; height: 1.25rem; }
+td rect { fill: var(--good); }
+td rect.running { fill: var(--busy); }
+td rect.failed { fill: var(--bad); }
+
+.graph { display: block; margin-top: 1.5rem; }
+.graph path { fill: none; stroke: var(--quiet); }
+.graph rect { fill: var(--raised); stroke: currentColor; }
+.graph text { fill: currentColor; font-size: 0.875rem; text-anchor: middle; dominant-baseline: central; }
 
 form { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; margin: 1rem 0; }
 label { color: var(--quiet); font-size: 0.8125rem; }

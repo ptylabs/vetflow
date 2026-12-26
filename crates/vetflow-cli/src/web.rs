@@ -1,7 +1,7 @@
 //! `vetflow ui`, a web page with the runs, their tasks and what happened in them.
 //! It only reads, and builds each page from the store when it is asked for.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use vetflow_core::{RunFilter, RunState, Store};
 
+use crate::graph::{self, Node};
 use crate::task::{Shown, TaskDetail};
 use crate::timeline::{self, Attempt};
+use crate::view::TaskRow;
 use crate::{Result, logs, now_ms, output, unreadable, view};
 
 /// The longest request that is read, and for how long.
@@ -285,6 +287,8 @@ fn run_page(store: &Store, run_id: &str, all: bool) -> Result<String> {
     let (start, end) = timeline::span(&history, now);
 
     let tasks = view::tasks(&history, now);
+    let nodes = nodes(run_id, &tasks);
+    let graph = graph::draw(&nodes, &store.dependencies(run_id)?);
     let every_task = tasks.len();
     let tasks = if all { tasks } else { view::fold(tasks) };
     let hidden = every_task - tasks.len();
@@ -305,7 +309,7 @@ fn run_page(store: &Store, run_id: &str, all: bool) -> Result<String> {
         .zip(more)
         .map(|(cells, (bars, reason))| {
             let mut row = cells_of(&headers, &cells);
-            row[0] = link(&format!("/runs/{run_id}/{}", encode(&cells[0])), &cells[0]);
+            row[0] = link(&task_address(run_id, &cells[0]), &cells[0]);
             row.extend([bars, reason]);
             row
         })
@@ -325,6 +329,9 @@ fn run_page(store: &Store, run_id: &str, all: bool) -> Result<String> {
     if let Some(why) = unreadable(&content) {
         body += &paragraph(&why);
     }
+    if let Some(graph) = graph {
+        body += &format!("<div class=\"wide\">{graph}</div>");
+    }
     body += &format!("<h2>Tasks</h2>{}", table(&headers, &rows));
     if hidden > 0 {
         body += &format!(
@@ -337,6 +344,31 @@ fn run_page(store: &Store, run_id: &str, all: bool) -> Result<String> {
         body += &format!("<h2>Params</h2><pre>{}</pre>", escape(&params));
     }
     Ok(document(&info.flow, &link("/", "All runs"), &body))
+}
+
+fn task_address(run_id: &str, task: &str) -> String {
+    format!("/runs/{run_id}/{}", encode(task))
+}
+
+/// The tasks of the graph, which are those that the flow itself declares. The
+/// instances of a task and the tasks of a flow inside it are only in the table.
+fn nodes(run_id: &str, tasks: &[TaskRow]) -> Vec<Node> {
+    let names: HashSet<&str> = tasks.iter().map(|task| task.task.as_str()).collect();
+    let is_inside = |name: &str| {
+        let mut slashes = name.match_indices('/');
+        slashes.any(|(at, _)| names.contains(&name[..at]))
+    };
+    let declared = tasks
+        .iter()
+        .filter(|task| task.instance_of.is_none() && !is_inside(&task.task));
+    declared
+        .map(|task| Node {
+            task: task.task.clone(),
+            name: escape(&task.task),
+            address: task_address(run_id, &task.task),
+            state: escape(&task.state),
+        })
+        .collect()
 }
 
 fn task_page(store: &Store, run_id: &str, name: &str) -> std::result::Result<String, Failure> {
@@ -629,6 +661,9 @@ mod tests {
             );
             let task = get(&site, &format!("/runs/{run}/work"));
             assert!(task.contains("<h2>History</h2>"), "{task}");
+            // Only the flows made by `run` have a task after another.
+            let drawn = page.contains("<svg class=\"graph\"");
+            assert_eq!(drawn, page.contains("/after\""), "{page}");
         }
         // Whoever has to approve it reads the output first.
         let asked = get(&site, &format!("/runs/{}/work", waiting.run_id));

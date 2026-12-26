@@ -3,6 +3,7 @@
 mod backfill;
 mod control;
 mod event;
+mod graph;
 mod key;
 mod logs;
 mod manifest;
@@ -801,9 +802,11 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let mut budgets = store.budgets(&run_id)?;
     let pool_waits = store.pool_waits(&run_id)?;
     if json {
+        let dependencies = store.dependencies(&run_id)?;
         let out = serde_json::json!({
             "id": run_id, "project": info.project, "flow": info.flow, "params": params,
             "content": content, "replay": info.replay, "run": run_row, "tasks": tasks, "verdicts": verdicts,
+            "dependencies": dependencies,
             "step_usage": step_usage, "budgets": budgets, "pool_waits": pool_waits,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
