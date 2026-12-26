@@ -687,3 +687,40 @@ async fn two_thousand_instances_run_in_seconds() {
     let limit = if cfg!(windows) { 240 } else { 60 };
     assert!(started.elapsed() < Duration::from_secs(limit));
 }
+
+/// Every value that a task spawns is stored at once, which reads the key of the
+/// run first. That has to wait for its turn like any other write.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_goes_on_while_somebody_else_writes_all_the_time() {
+    let store = TempStore::new();
+    let (calls, broken) = (Calls::default(), Arc::default());
+    let flow = Flow::new("busy")
+        .task(plan(|_| &["a", "b"]))
+        .task(step(&calls, &broken));
+    Store::open(&store.0).unwrap();
+
+    let over = Arc::new(AtomicBool::new(false));
+    let writer = std::thread::spawn({
+        let (path, over) = (store.0.clone(), Arc::clone(&over));
+        move || {
+            let conn = rusqlite::Connection::open(path).unwrap();
+            conn.busy_timeout(Duration::from_secs(5)).unwrap();
+            while !over.load(Ordering::Relaxed) {
+                conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+                conn.execute_batch("COMMIT").unwrap();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    });
+    let mut reports = Vec::new();
+    for _ in 0..5 {
+        reports.push(engine(&store).run(&flow, Value::Null).await);
+    }
+    over.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+
+    for report in reports {
+        assert_eq!(report.unwrap().state, RunState::Succeeded);
+    }
+}

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -327,6 +327,10 @@ impl Store {
         let path = path.as_ref();
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        // A transaction that reads and then writes fails at once, without that
+        // wait, when someone else is writing. So each takes its turn to write
+        // as it starts, and those that only read say so.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         // Checked first, so a refused store is not even switched to WAL.
         schema::prepare(&mut conn)?;
         enable_wal(&conn)?;
@@ -393,10 +397,7 @@ impl Store {
             why = format!("the OS keyring refused it ({err})");
             location = keys::file_location(path);
         }
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
+        let tx = self.conn.unchecked_transaction()?;
         // Another process may have created it while this one waited.
         if let Some((other_id, other_key)) = self.store_key_row()? {
             drop(tx);
@@ -534,9 +535,7 @@ impl Store {
         let new = Key::random()?;
         keys::write_next(&location, &store_id, &new)?;
 
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = self.conn.transaction()?;
         let id_key: Vec<u8> = tx.query_row("SELECT id_key FROM store_keys", [], |r| r.get(0))?;
         let plain = old.open(&id_key, keys::STORE_CONTEXT)?;
         tx.execute(
@@ -606,10 +605,9 @@ impl Store {
         alongside: bool,
     ) -> Result<String, Error> {
         let master = self.master()?.clone();
-        // Immediate, so two requests cannot both see that the flow is free.
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // It has the turn to write, so two requests cannot both see that the
+        // flow is free.
+        let tx = self.conn.transaction()?;
         let served: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM served_flows
                             WHERE project = ?1 AND flow = ?2 AND lease_until > ?3)",
@@ -800,9 +798,7 @@ impl Store {
         flow: &str,
         declared: &[Trigger<'_>],
     ) -> Result<(), Error> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = self.conn.transaction()?;
         let keep: Vec<&str> = declared.iter().map(|t| t.name.as_str()).collect();
         tx.execute(
             "DELETE FROM triggers WHERE project = ?1 AND flow = ?2
@@ -883,7 +879,9 @@ impl Store {
         let mut runs = trigger.after_runs.clone();
         // One view of the store for both queries. It is closed before writing,
         // since a reader cannot become a writer once someone else has written.
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)?;
         let newest: i64 =
             tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM transitions", [], |r| {
                 r.get(0)
@@ -916,9 +914,7 @@ impl Store {
         if due.is_none() && runs == trigger.after_runs && seen - trigger.seen < LOOK_BACK {
             return Ok(());
         }
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = self.conn.transaction()?;
         let moved = tx.execute(
             "UPDATE triggers SET seen = ?4, after_runs = ?5
              WHERE project = ?1 AND flow = ?2 AND name = ?3 AND seen = ?6 AND due_at IS NULL",
@@ -1017,9 +1013,7 @@ impl Store {
             forgets_runs,
         } = *occurrence;
         let master = self.master()?.clone();
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = self.conn.transaction()?;
         let busy = overlap != Overlap::Allow && unfinished_run(&tx, project, flow)?.is_some();
         if busy && overlap == Overlap::Wait {
             return Ok(Fired::Waiting);
@@ -1227,9 +1221,7 @@ impl Store {
     /// Deletes the key of `run_id` if the run has finished, in one write
     /// transaction so a retry cannot reopen it in between.
     fn delete_finished_key(&mut self, run_id: &str) -> Result<bool, Error> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = self.conn.transaction()?;
         let finished = run_state(&tx, run_id)?.is_some_and(RunState::is_terminal);
         let active: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM active_runs WHERE run_id = ?1)",
@@ -1584,10 +1576,7 @@ impl Store {
             }
             Err(error) => (None, seal_text(&key, Some(error), STEP_ERROR_CONTEXT)?),
         };
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
+        let tx = self.conn.unchecked_transaction()?;
         ensure_owner(&tx, run_id, owner)?;
         tx.execute(
             "INSERT INTO steps (run_id, task, attempt, name, nth, request, answer, error,
@@ -1768,10 +1757,7 @@ impl Store {
         budgets: &[Declared],
         owner: &str,
     ) -> Result<(), Error> {
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
+        let tx = self.conn.unchecked_transaction()?;
         ensure_owner(&tx, run_id, owner)?;
         tx.execute("DELETE FROM budgets WHERE run_id = ?1", [run_id])?;
         for Declared {
@@ -1805,10 +1791,7 @@ impl Store {
         pairs: impl Iterator<Item = (&'t str, &'t str)>,
         owner: &str,
     ) -> Result<(), Error> {
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
+        let tx = self.conn.unchecked_transaction()?;
         ensure_owner(&tx, run_id, owner)?;
         tx.execute("DELETE FROM dependencies WHERE run_id = ?1", [run_id])?;
         for (task, after) in pairs {
@@ -1928,10 +1911,7 @@ impl Store {
         owner: &str,
     ) -> Result<(), Error> {
         let key = self.run_key(run_id)?;
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
+        let tx = self.conn.unchecked_transaction()?;
         ensure_owner(&tx, run_id, owner)?;
         for t in transitions {
             append(&tx, &key, t, &[])?;
@@ -1949,10 +1929,7 @@ impl Store {
         owner: &str,
     ) -> Result<(), Error> {
         let key = self.run_key(t.run_id)?;
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
+        let tx = self.conn.unchecked_transaction()?;
         ensure_owner(&tx, t.run_id, owner)?;
         append(&tx, &key, t, verdicts)?;
         tx.commit()?;
@@ -1992,7 +1969,7 @@ impl Store {
     pub fn verify(&self, run_id: &str) -> Result<Option<Break>, Error> {
         // One read transaction, so a run still being written is checked as
         // of a single moment.
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
         let info = self.run_info(run_id)?;
         let (params, created_at, head): (Vec<u8>, i64, String) = tx.query_row(
             "SELECT params, created_at, head FROM runs WHERE id = ?1",
@@ -2337,11 +2314,9 @@ impl Store {
             Control::Retry => Some(self.run_key(run_id)?),
             _ => None,
         };
-        // Immediate, so two retries of the same finished run cannot both
-        // see it finished and reopen it twice.
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // It has the turn to write, so two retries of the same finished run
+        // cannot both see it finished and reopen it twice.
+        let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO controls (run_id, action, task, actor, reason, requested_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -2390,11 +2365,9 @@ impl Store {
         run_id: &str,
         owner: &str,
     ) -> Result<Vec<ControlRequest>, Error> {
-        // Immediate: take the write lock first, so no request can slip in
-        // between the read and the update.
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // It has the turn to write, so no request can slip in between the read
+        // and the update.
+        let tx = self.conn.transaction()?;
         ensure_owner(&tx, run_id, owner)?;
         // action, task, actor and the sealed reason of each request.
         type Row = (String, Option<String>, String, Option<Vec<u8>>);

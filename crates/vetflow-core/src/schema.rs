@@ -1,6 +1,6 @@
 //! The store's on-disk format, created from `schema.sql` and numbered in `user_version`.
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 
 use crate::Error;
 
@@ -12,7 +12,7 @@ pub const STORE_FORMAT: u32 = 7;
 /// Creates the schema or checks the format in one write transaction, so
 /// processes that open a new store at the same time agree on it.
 pub(crate) fn prepare(conn: &mut Connection) -> Result<(), Error> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = conn.transaction()?;
     let found: u32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if found == STORE_FORMAT {
         return Ok(());
