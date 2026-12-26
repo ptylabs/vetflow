@@ -2153,7 +2153,7 @@ impl Store {
         run_id: &str,
         known: &Signers,
     ) -> Result<Option<Unproven>, Error> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
         let requests = requests(&tx, run_id, "")?;
         let mut stmt = tx.prepare(
             "SELECT seq, task, state, actor, output, request,
@@ -2522,8 +2522,8 @@ impl Store {
             Control::Retry => Some(self.run_key(run_id)?),
             _ => None,
         };
-        // It has the turn to write, so two retries of the same finished run cannot both
-        // see it finished and reopen it twice.
+        // It has the turn to write, so two retries of the same finished run
+        // cannot both see it finished and reopen it twice.
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO controls (run_id, action, task, output, actor, reason, reason_id,
