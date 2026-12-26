@@ -81,12 +81,14 @@ gets the two ends of [the time it covers](scheduler.md#intervals), and `until`,
 continued when one of its runs is left unfinished.
 
 A `[[task]]` has a `name` and a `cmd`, the program and its arguments as a
-list, never through a shell unless the list starts with one. The rest is
-optional.
+list, never through a shell unless the list starts with one. In place of `cmd` it can
+have `wait_for`, see [Waiting for people and events](#waiting-for-people-and-events).
+The rest is optional.
 
 | Key | Meaning |
 | --- | --- |
 | `after` | Tasks that must finish first. |
+| `approve` | Who has to approve the output before it counts. |
 | `retries` | How many times to try again after a failure, 0 by default. |
 | `retry_delay` | Wait before the first retry, such as `30s`, doubling after each one. |
 | `timeout` | Longest time an attempt may take, such as `10m`. |
@@ -134,6 +136,53 @@ command can also read the folders of that Python installation.
 The [example](https://github.com/ptylabs/vetflow/blob/main/examples/manifests/files.toml)
 counts the files of its folder every minute in one task and passes the number
 to the next.
+
+## Waiting for people and events
+
+With `approve` a task waits for a person once its command has ended well, and with
+`wait_for` it runs no command and waits for an event, whose data is its output. The
+run stops as `waiting` meanwhile, for days if it has to.
+
+```toml
+[[task]]
+name = "quote"
+cmd = ["./quote.sh"]
+output = "json"
+approve = "the sales desk"
+
+[[task]]
+name = "paid"
+wait_for = { event = "payment", key = "order", within = "2d" }
+after = ["quote"]
+```
+
+`key` names a parameter of the run or a task that this one runs after, and only an
+event sent with that value counts. `within` fails the task when none arrives in that
+time. Both can be left out, as [Waiting for an event](tasks.md#waiting-for-an-event)
+explains. `vetflow approve`, `vetflow reject` and `vetflow event` answer from a
+terminal.
+
+## Telling someone
+
+`on_success` and `on_failure` run a command when a run ends, and `on_waiting` when all
+it has left waits for a person. They go at the top of the manifest, before the first
+`[[schedule]]` or `[[task]]`.
+
+```toml
+on_failure = ["./tell.sh", "ops"]
+on_waiting = ["./tell.sh", "sales"]
+```
+
+The command starts in the manifest's folder with an empty environment, like those of
+the tasks but without their limits. It reads one JSON document on stdin, which says
+what happened and has nothing that a task returned.
+
+```json
+{"project": "shop", "flow": "order", "run": "01MAR1AEHSXW6C9CXTN78J7KFD", "state": "waiting", "failed": [], "asked": {"quote": "the sales desk"}}
+```
+
+A command that fails or takes more than a minute is logged and changes nothing in the
+run. [Hearing about a run that ended or waits](hooks.md) has the rest.
 
 ## Mistakes in a manifest
 
