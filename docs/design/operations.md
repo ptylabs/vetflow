@@ -12,8 +12,7 @@ flow.on_event("invoice.created")      # event pushed through the API or CLI
 ```
 
 Relative schedules, such as "an hour after the last run", are tracked in
-[#25](https://github.com/ptylabs/vetflow/issues/25), schedules that end in
-[#68](https://github.com/ptylabs/vetflow/issues/68), and starting a flow after
+[#25](https://github.com/ptylabs/vetflow/issues/25), and starting a flow after
 another one in [#67](https://github.com/ptylabs/vetflow/issues/67).
 
 ## Commands to come

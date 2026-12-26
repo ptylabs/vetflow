@@ -72,6 +72,42 @@ A flow passed to the daemon without any schedule is not started by it, but
 its unfinished runs are still continued, which is a way to let a daemon look
 after runs started by hand.
 
+## Schedules that end
+
+A schedule goes on for ever unless it is told when to stop, by whichever of
+these comes first.
+
+```python
+prices.schedule("0 */6 * * *", tz="Europe/Madrid", until="2027-03-31")
+survey.schedule("0 9 * * *", max_runs=40)
+import_archive.schedule("0 * * * *", until_succeeded=1)
+```
+
+| Python | Rust | The schedule ends |
+| --- | --- | --- |
+| `until` | `.until("2027-03-31")?` | after that day, or after a time such as `2027-03-31T18:00`, in its time zone |
+| `max_runs` | `.max_runs(40)` | once it has started that many runs, however they end |
+| `until_succeeded` | `.until_succeeded(1)` | once that many of its runs have succeeded |
+
+A task can also decide that the work is done. `ctx.end_schedule()` ends the
+schedule that started its run as soon as the attempt succeeds.
+
+```python
+@vf.task
+def collect(ctx: vf.Context) -> int:
+    missing = days_without_data()
+    if not missing:
+        ctx.end_schedule()
+    return len(missing)
+```
+
+The run that is going when a schedule ends finishes as usual. The end is kept in
+the store, so starting the daemon again does not bring the schedule back.
+`vetflow schedules` lists every schedule with the runs it has started, when it
+comes due next, and when and why it ended. `vetflow schedules --restart <flow>`
+begins those that ended again with their count at zero, and so does declaring
+one with a later day or a larger number, which goes on from its count.
+
 ## What the daemon does
 
 Once a second, the daemon looks at the store and

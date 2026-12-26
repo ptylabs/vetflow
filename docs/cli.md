@@ -393,6 +393,7 @@ to the profile that `$PROFILE` names.
 vetflow run <flow> [--param name=text] [--params JSON] [--alongside] [--wait]  # start a run now
 vetflow backfill <flow> --from DAY --to DAY [--every 1d] [--parallel N] [--force]  # one run per interval
 vetflow flows                               # flows that running processes serve
+vetflow schedules [--restart <flow>]        # every schedule, with why those that ended did
 vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # list runs, newest first
 vetflow show <run>                          # tasks of a run with states and times
 vetflow watch [<run>]                       # follow a run live until it ends

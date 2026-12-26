@@ -54,7 +54,8 @@ first is seconds, and `tz`, an IANA time zone that is `UTC` when left out.
 what happens when the flow still has a run going, `skip` by default, or
 `wait` or `allow`, as described in
 [Schedules and the daemon](scheduler.md). With `interval = true` each run also
-gets the two ends of [the time it covers](scheduler.md#intervals). A flow without a schedule is still
+gets the two ends of [the time it covers](scheduler.md#intervals), and `until`,
+`max_runs` and `until_succeeded` say [when it ends](scheduler.md#schedules-that-end). A flow without a schedule is still
 continued when one of its runs is left unfinished.
 
 A `[[task]]` has a `name` and a `cmd`, the program and its arguments as a
