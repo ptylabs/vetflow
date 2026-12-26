@@ -308,3 +308,30 @@ pub(crate) fn delete_of_run(conn: &Connection, run_id: &str) -> Result<(), Error
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_process_that_takes_over_a_run_gets_the_event_the_last_one_got() {
+        let mut store = Store::open(":memory:").unwrap();
+        let run = store.create_run("p", "f", &json!({}), None).unwrap();
+        for data in [1, 2] {
+            let event = Event::new("paid").data(json!(data));
+            store.send_event("p", &event, "bank").unwrap();
+        }
+        let mut hear = |owner: &str, lease| {
+            assert!(store.claim_run(&run, owner, lease).unwrap());
+            store.hear([&run, "wait", owner], &WaitFor::event("paid"), None)
+        };
+        let first = hear("a", Duration::ZERO).unwrap();
+        assert_eq!(first, Heard::Event(json!(1)));
+        assert_eq!(hear("b", Duration::from_secs(60)).unwrap(), first);
+        // The first one no longer has the run.
+        let late = store.hear([&run, "wait", "a"], &WaitFor::event("paid"), None);
+        assert!(matches!(late, Err(Error::LeaseLost(_))), "{late:?}");
+    }
+}
