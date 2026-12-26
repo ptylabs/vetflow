@@ -40,7 +40,7 @@ fn set_mode(path: &Path, mode: u32) {
 
 #[tokio::test]
 async fn a_file_that_is_not_a_store_is_refused_and_left_alone() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let text = b"name,amount\nana,12\n".repeat(100);
     std::fs::write(&store.0, &text).unwrap();
 
@@ -57,7 +57,7 @@ async fn a_file_that_is_not_a_store_is_refused_and_left_alone() {
 
 #[tokio::test]
 async fn a_truncated_store_gives_an_error_and_no_panic() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let small = Flow::new("f").task(Task::new("a", |_| async { Ok(json!("x".repeat(5000))) }));
     for _ in 0..30 {
         Engine::new(&store.0).run(&small, json!({})).await.unwrap();

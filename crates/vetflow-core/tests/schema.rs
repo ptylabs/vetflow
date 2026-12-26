@@ -24,7 +24,7 @@ fn expect_format_error(path: &std::path::Path, found_format: u32) {
 
 #[tokio::test]
 async fn a_new_store_gets_the_current_format_and_works() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let flow = Flow::new("etl").task(Task::new("one", |_| async { Ok(json!(1)) }));
     let report = Engine::new(&store.0).run(&flow, json!({})).await.unwrap();
     assert_eq!(report.state, RunState::Succeeded);
@@ -41,7 +41,7 @@ async fn a_new_store_gets_the_current_format_and_works() {
 
 #[test]
 fn a_store_from_0_0_0_is_refused_and_left_alone() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let dump = include_str!("fixtures/store-0.0.0.sql");
     Connection::open(&store.0)
         .unwrap()
@@ -59,7 +59,7 @@ fn a_store_from_0_0_0_is_refused_and_left_alone() {
 
 #[test]
 fn a_store_of_another_format_is_refused_and_left_alone() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     Store::open(&store.0).unwrap();
     let other = STORE_FORMAT + 1;
     Connection::open(&store.0)
@@ -75,7 +75,7 @@ fn a_store_of_another_format_is_refused_and_left_alone() {
 fn processes_creating_a_store_together_all_succeed() {
     // The race only shows now and then, so it is tried on several stores.
     for _ in 0..20 {
-        let store = TempStore::new();
+        let store = TempStore::in_file();
         std::thread::scope(|scope| {
             let opens: Vec<_> = (0..8)
                 .map(|_| scope.spawn(|| Store::open(&store.0).map(|_| ())))

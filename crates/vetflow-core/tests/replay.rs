@@ -287,7 +287,7 @@ async fn a_replay_from_a_task_keeps_what_does_not_depend_on_it() {
 
 #[tokio::test]
 async fn a_replay_reads_no_secret() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let file = store.0.with_extension("secret");
     std::fs::write(&file, "hunter2").unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -486,7 +486,7 @@ async fn a_copied_approval_does_not_say_that_the_person_gave_it_again() {
 
 #[tokio::test]
 async fn changing_which_run_it_replays_breaks_the_chain() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let flow = Flow::new("f").task(Task::new("a", |_| async { Ok(json!(1)) }));
     let first = engine(&store).run(&flow, json!({})).await.unwrap();
     let again = replay(&store, &flow, &first, Replay::new()).await;

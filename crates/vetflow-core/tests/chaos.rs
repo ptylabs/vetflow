@@ -3,6 +3,8 @@
 //! process that runs the flow. Set `VETFLOW_CHAOS_SEED` to replay a failure.
 #![cfg(unix)]
 
+mod common;
+
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -10,7 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use vetflow_core::{Engine, Error, Flow, RunFilter, RunState, Store, Task, TaskError};
+use vetflow_core::{Engine, Error, Flow, RunFilter, RunState, Store, Task, TaskError, is_server};
 
 const CHILD_FOLDER: &str = "VETFLOW_CHAOS_FOLDER";
 const CHILD_RUN: &str = "VETFLOW_CHAOS_RUN";
@@ -118,7 +120,7 @@ fn chaos_child() {
         return;
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let engine = Engine::new(folder.join("store.db"))
+    let engine = Engine::new(store_of(&folder))
         .lease(LEASE)
         .poll_interval(Duration::from_millis(10));
     let flow = flow(&folder.join("journal"));
@@ -163,6 +165,11 @@ fn start_child(folder: &Path, run_id: Option<&str>) -> Child {
     command.spawn().unwrap()
 }
 
+/// The store of the processes that share a folder.
+fn store_of(folder: &Path) -> PathBuf {
+    common::location(folder.file_name().unwrap().to_str().unwrap())
+}
+
 fn integrity(store: &Path) -> String {
     let conn = rusqlite::Connection::open(store).unwrap();
     conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))
@@ -172,7 +179,7 @@ fn integrity(store: &Path) -> String {
 /// Runs one flow to the end, killing its process at random moments until
 /// `kills` reaches `KILLS` and resuming it after each kill. Returns its id.
 fn kill_until_done(folder: &Path, finished: &[String], rng: &mut Rng, kills: &mut usize) -> String {
-    let store = folder.join("store.db");
+    let store = store_of(folder);
     let mut run_id: Option<String> = None;
     loop {
         let mut child = start_child(folder, run_id.as_deref());
@@ -184,7 +191,9 @@ fn kill_until_done(folder: &Path, finished: &[String], rng: &mut Rng, kills: &mu
             }
         }
         let status = wait(&mut child);
-        if run_id.is_none() && store.exists() {
+        // Opening it would create it.
+        let is_there = is_server(&store) || store.exists();
+        if run_id.is_none() && is_there {
             let s = Store::open(&store).unwrap();
             run_id = s
                 .runs(1, RunFilter::default())
@@ -295,7 +304,7 @@ fn runs_killed_again_and_again_finish_with_every_task_done_once() {
         finished.push(run_id);
     }
 
-    let s = Store::open(folder.join("store.db")).unwrap();
+    let s = Store::open(store_of(&folder)).unwrap();
     let journal = std::fs::read_to_string(folder.join("journal")).unwrap();
     for run_id in &finished {
         check_run(&s, run_id, &journal);
@@ -305,7 +314,7 @@ fn runs_killed_again_and_again_finish_with_every_task_done_once() {
 }
 
 fn new_folder() -> PathBuf {
-    let folder = std::env::temp_dir().join(format!("vetflow-chaos-{}", ulid::Ulid::generate()));
+    let folder = std::env::temp_dir().join(format!("chaos_{}", ulid::Ulid::generate()));
     std::fs::create_dir_all(&folder).unwrap();
     // Kept after a failure, so the store and journal can be looked at.
     eprintln!("chaos folder {}", folder.display());
@@ -320,7 +329,7 @@ fn processes_running_flows_on_one_store_at_once_all_finish() {
         assert!(wait(child).success());
     }
 
-    let store = Store::open(folder.join("store.db")).unwrap();
+    let store = Store::open(store_of(&folder)).unwrap();
     let journal = std::fs::read_to_string(folder.join("journal")).unwrap();
     let runs = store.runs(100, RunFilter::default()).unwrap();
     assert_eq!(runs.len(), 6);
@@ -339,7 +348,7 @@ fn two_processes_resuming_one_crashed_run_never_both_drive_it() {
     crashed.wait().unwrap();
     std::thread::sleep(LEASE + Duration::from_millis(300));
 
-    let store = Store::open(folder.join("store.db")).unwrap();
+    let store = Store::open(store_of(&folder)).unwrap();
     let run_id = store.runs(1, RunFilter::default()).unwrap().remove(0).id;
     let mut first = start_child(&folder, Some(&run_id));
     let mut second = start_child(&folder, Some(&run_id));

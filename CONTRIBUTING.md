@@ -145,6 +145,11 @@ and proptest writes its seed to a `.proptest-regressions` file next to the
 test. Commit that file with the fix so the case keeps running. Set
 `PROPTEST_CASES` to try more flows than the default.
 
+The `postgres` group runs the tests of the engine and the command line with their
+stores in a Postgres server, which it starts with Docker and throws away. Without Docker
+it is skipped, and it uses the server that `VETFLOW_TEST_POSTGRES` names when it is set. A
+test that looks inside the file of a store asks for one with `TempStore::in_file`.
+
 Pull requests merge only when the `gate` check is green and the branch is up
 to date with `main`. The `gate` job passes only when every other CI job
 passed, so no check can be skipped or left optional.

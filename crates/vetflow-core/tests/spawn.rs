@@ -692,7 +692,7 @@ async fn two_thousand_instances_run_in_seconds() {
 /// run first. That has to wait for its turn like any other write.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_goes_on_while_somebody_else_writes_all_the_time() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let (calls, broken) = (Calls::default(), Arc::default());
     let flow = Flow::new("busy")
         .task(plan(|_| &["a", "b"]))

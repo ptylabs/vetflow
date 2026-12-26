@@ -61,6 +61,16 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: python3 scripts/check.py python
 
+  # The tests of the engine with their stores in a Postgres server.
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: python3 scripts/check.py postgres
+
   # The Python tests against the wheel a user would install, on the oldest
   # supported Python.
   installed:
@@ -85,7 +95,7 @@ jobs:
   # too, so a new job only has to be added to `needs` to become required.
   gate:
     if: always()
-    needs: [docs, rust, deny, python, installed, spec]
+    needs: [docs, rust, deny, python, postgres, installed, spec]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

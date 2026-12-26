@@ -351,7 +351,7 @@ async fn a_shutdown_while_a_task_waits_leaves_the_run_waiting() {
 
 #[tokio::test]
 async fn a_decision_counts_only_for_the_output_it_is_about() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let flow = Flow::new("f").task(draft(&seen).approve("ops"));
     let run = engine(&store).run(&flow, json!({})).await.unwrap().run_id;
