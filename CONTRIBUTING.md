@@ -1,6 +1,7 @@
 # Contributing
 
 Thanks for helping. Bugs, ideas, docs and code are all welcome.
+Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Before you start
 
