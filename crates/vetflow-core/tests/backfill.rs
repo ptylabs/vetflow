@@ -94,9 +94,15 @@ async fn it_continues_the_run_it_was_stopped_in() {
     let (store, ran) = (TempStore::new(), Ran::default());
     {
         let (engine, flow, days) = (engine(&store), load(&ran, "", "2026-11-02"), four_days());
-        let stopped =
-            tokio::time::timeout(Duration::from_millis(500), engine.backfill(&flow, &days));
-        assert!(stopped.await.is_err());
+        let second_day_runs = async {
+            while ran.lock().unwrap().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            _ = engine.backfill(&flow, &days) => panic!("the second day never ends"),
+            () = second_day_runs => {}
+        }
     }
     assert_eq!(take(&ran), ["2026-11-01", "2026-11-02"]);
 
