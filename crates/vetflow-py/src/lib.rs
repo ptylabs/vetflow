@@ -15,9 +15,9 @@ use pyo3::types::{PyCFunction, PyDict, PyString, PyTuple};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
-    Budget, CancellationToken, Daemon, Engine, Error, Flow, Journal, Logger, Map, OnReject,
-    OpenStep, Overlap, Policy, Replay, RunIf, RunReport, Schedule, SecretRef, Spawned, Spawner,
-    Step, Task, TaskCtx, TaskError, Usage, Verdict, VerifyCtx,
+    Backfill, Budget, CancellationToken, Daemon, Engine, Error, Flow, Journal, Logger, Map,
+    OnReject, OpenStep, Overlap, Policy, Replay, RunIf, RunReport, Schedule, SecretRef, Spawned,
+    Spawner, Step, Task, TaskCtx, TaskError, Usage, Verdict, VerifyCtx,
 };
 
 create_exception!(
@@ -148,6 +148,7 @@ struct ScheduleSpec {
     tz: String,
     params: String,
     overlap: String,
+    interval: bool,
 }
 
 /// A secret value for a task body. Its `repr` and `str` are redacted and it
@@ -344,19 +345,70 @@ fn replay(
     execute(py, engine.replay(&flow, &run_id, how))
 }
 
-/// Waits for a run, or for the exception of a signal, which leaves it to be
-/// resumed.
+/// What `vf.backfill` asks for, with the params of every run in JSON text.
+#[derive(FromPyObject)]
+struct BackfillSpec {
+    start: String,
+    end: String,
+    every: String,
+    tz: String,
+    params: String,
+    parallel: usize,
+    force: bool,
+}
+
+/// Runs each interval that has no succeeded run yet. Gives the start and the end
+/// of every interval, with the id and the state of its run.
+#[pyfunction]
+fn backfill(
+    py: Python<'_>,
+    flow: FlowSpec,
+    spec: BackfillSpec,
+    store: Option<PathBuf>,
+) -> PyResult<Vec<(String, String, String, String)>> {
+    let engine = Engine::new(store_or_default(store)?);
+    let flow = build_flow(flow)?;
+    let params = serde_json::from_str(&spec.params)
+        .map_err(|err| PyValueError::new_err(format!("params are not JSON: {err}")))?;
+    let mut backfill = Backfill::new(&spec.start, &spec.end, &spec.every)
+        .and_then(|backfill| backfill.time_zone(&spec.tz))
+        .map_err(to_py_err)?
+        .params(params)
+        .parallel(spec.parallel);
+    if spec.force {
+        backfill = backfill.force();
+    }
+    let intervals = interruptible(py, engine.backfill(&flow, &backfill))?;
+    Ok(intervals
+        .into_iter()
+        .filter_map(|covered| {
+            let (run, state) = covered.run?;
+            let interval = covered.interval;
+            Some((interval.start, interval.end, run, state.to_string()))
+        })
+        .collect())
+}
+
 fn execute(
     py: Python<'_>,
     run: impl Future<Output = Result<RunReport, Error>> + Send,
 ) -> PyResult<Report> {
+    ended(interruptible(py, run)?)
+}
+
+/// Waits for `work`, or for the exception of a signal, which leaves its runs to
+/// be resumed.
+fn interruptible<T: Send>(
+    py: Python<'_>,
+    work: impl Future<Output = Result<T, Error>> + Send,
+) -> PyResult<T> {
     let outcome = block_on(py, async {
         tokio::select! {
-            result = run => Ok(result),
+            result = work => Ok(result),
             interrupt = interrupted() => Err(interrupt),
         }
     })?;
-    ended(outcome.map_err(to_py_err)?)
+    outcome.map_err(to_py_err)
 }
 
 /// How a run ended, for Python.
@@ -548,7 +600,12 @@ fn schedule(spec: &ScheduleSpec) -> PyResult<Schedule> {
         }
     };
     let schedule = Schedule::cron(&spec.cron, &spec.tz).map_err(to_py_err)?;
-    Ok(schedule.params(params).on_overlap(overlap))
+    let schedule = schedule.params(params).on_overlap(overlap);
+    Ok(if spec.interval {
+        schedule.interval()
+    } else {
+        schedule
+    })
 }
 
 fn task(spec: TaskSpec) -> PyResult<Task> {
@@ -852,9 +909,10 @@ fn read_secret(py: Python<'_>, source: SecretSpec) -> PyResult<PySecret> {
 
 fn to_py_err(err: Error) -> PyErr {
     match err {
-        Error::InvalidFlow(_) | Error::InvalidSchedule(_) | Error::TooDeep(_) => {
-            PyValueError::new_err(err.to_string())
-        }
+        Error::InvalidFlow(_)
+        | Error::InvalidSchedule(_)
+        | Error::InvalidBackfill(_)
+        | Error::TooDeep(_) => PyValueError::new_err(err.to_string()),
         Error::RunNotFound(_) | Error::AmbiguousRun(_) => PyLookupError::new_err(err.to_string()),
         _ => PyRuntimeError::new_err(err.to_string()),
     }
@@ -864,6 +922,7 @@ fn to_py_err(err: Error) -> PyErr {
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(replay, m)?)?;
+    m.add_function(wrap_pyfunction!(backfill, m)?)?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
     m.add_function(wrap_pyfunction!(cli, m)?)?;
     m.add_function(wrap_pyfunction!(to_mermaid, m)?)?;
