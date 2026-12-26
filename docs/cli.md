@@ -521,6 +521,7 @@ vetflow backfill <flow> --from DAY --to DAY [--every 1d] [--parallel N] [--force
 vetflow event <name> [--data JSON] [--key K] [--project P]  # start or go on with what waits for it
 vetflow flows                               # flows that running processes serve
 vetflow schedules [--restart <flow>]        # every schedule, with why those that ended did
+vetflow workers [--retire NAME | --return NAME]  # machines that run tasks, and turning one off
 vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # list runs, newest first
 vetflow timeline <run> [--all]              # its tasks as bars over time
 vetflow export <run>                        # send it as a trace to OpenTelemetry

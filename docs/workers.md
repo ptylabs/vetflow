@@ -73,6 +73,29 @@ Cancelling the run stops the function there too.
 `vetflow show` has a column with the worker of each task, and `vetflow task` tells which
 one had each attempt.
 
+## Which machines there are
+
+`vetflow workers` lists the ones that have connected, with the tasks they take and what
+each one is running. One that is not there any more says `gone`, with the last time it was
+seen.
+
+```text
+WORKER   STATE  SLOTS  TAKES  DAEMON        SEEN                 RUNNING
+desktop  busy   1/1    gpu    0.0.0.0:8402  2026-12-26 09:14:02  01KDCN3T5W8QZ6H2M4V7XB9RAE/train
+```
+
+To turn a machine off without losing what it is doing, retire it first.
+
+```sh
+vetflow workers --retire desktop
+```
+
+It finishes the task it has and gets no more. Once the list says `retired` rather than
+`retiring`, it can be turned off. `vetflow workers --return desktop` gives it tasks
+again, and until then it stays retired, also after it restarts.
+
+## Secrets
+
 The secrets of the task are read on the worker, from its own environment, files or
 keyring. The server does not need to have them, and they are taken out of what the
 task returns or logs before that leaves the machine.
