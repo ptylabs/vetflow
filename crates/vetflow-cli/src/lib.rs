@@ -745,7 +745,7 @@ fn export(store: &Store, run: &str, json: bool) -> Result {
     )?;
     let spans = collector.export(store, &run_id)?;
     if json {
-        println!("{}", serde_json::json!({ "id": run_id, "spans": spans }));
+        println!("{}", serde_json::json!({ "run": run_id, "spans": spans }));
     } else {
         println!("sent {run_id} with {spans} spans");
     }

@@ -45,7 +45,7 @@ def test_a_run_goes_to_the_collector_of_the_environment(
         sent = vetflow_json(store, "export", before.run_id)
         server.shutdown()
     assert during.ok
-    assert sent == {"id": before.run_id, "spans": 2}
+    assert sent == {"run": before.run_id, "spans": 2}
 
     assert [path for path, _ in received] == ["/v1/traces", "/v1/traces"]
     runs = []

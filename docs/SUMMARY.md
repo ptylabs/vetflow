@@ -33,6 +33,7 @@
 - [Flows of commands](manifests.md)
 - [The supervisor](supervisor.md)
 - [Watching and steering runs](cli.md)
+- [The output of --json](json.md)
 - [From another machine](remote.md)
 - [Tasks on another machine](workers.md)
 
