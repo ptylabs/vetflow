@@ -216,5 +216,7 @@ attempt also compiles the component, which counts towards that time. The
 component is read when the task is made and its contents are part of the
 version of the task, so a new build is not answered from the cache.
 
-Limit: a component cannot make [steps](../steps.md) yet, and manifests cannot
-declare these tasks.
+A component makes [steps](../steps.md#in-a-webassembly-component) by importing an
+interface of vetflow, so a retry does not repeat its calls.
+
+Limit: manifests cannot declare these tasks.

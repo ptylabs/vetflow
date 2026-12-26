@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 mod common;
 
 use common::TempStore;
-use vetflow_core::{Allow, Engine, Flow, RunState, SecretRef, Store, Task, Wasm};
+use vetflow_core::{Allow, Budget, Engine, Flow, RunState, SecretRef, Store, Task, Wasm};
 
 /// The compiled component. The tests of this file share it.
 fn component() -> &'static Path {
@@ -30,24 +30,33 @@ fn component() -> &'static Path {
     })
 }
 
-/// The one that makes requests, built from the package in `fixtures/requests`.
+/// The component of a package of `fixtures`, which cargo builds.
+fn package(name: &str) -> PathBuf {
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let built = std::process::Command::new("cargo")
+        .args(["build", "--release", "--locked", "--target=wasm32-wasip2"])
+        .arg("--target-dir")
+        .arg(&target)
+        .current_dir(package.join(name))
+        .status()
+        .unwrap();
+    assert!(built.success(), "rustup target add wasm32-wasip2");
+    target.join(format!("wasm32-wasip2/release/{name}.wasm"))
+}
+
+/// The one that makes requests.
 fn requests(urls: &[&str]) -> Wasm {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
-    let file = BUILT.get_or_init(|| {
-        let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("requests");
-        let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/requests");
-        let built = std::process::Command::new("cargo")
-            .args(["build", "--release", "--locked", "--target=wasm32-wasip2"])
-            .arg("--target-dir")
-            .arg(&target)
-            .current_dir(package)
-            .status()
-            .unwrap();
-        assert!(built.success(), "rustup target add wasm32-wasip2");
-        target.join("wasm32-wasip2/release/requests.wasm")
-    });
-    urls.iter()
-        .fold(Wasm::new(file), |wasm, url| wasm.arg(*url))
+    let wasm = Wasm::new(BUILT.get_or_init(|| package("requests")));
+    urls.iter().fold(wasm, |wasm, url| wasm.arg(*url))
+}
+
+/// The one that makes steps.
+fn steps(names: &[&str]) -> Wasm {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    let wasm = Wasm::new(BUILT.get_or_init(|| package("steps")));
+    names.iter().fold(wasm, |wasm, name| wasm.arg(*name))
 }
 
 /// A server that answers every request with its path and its `Host`, and its address.
@@ -322,4 +331,59 @@ async fn a_new_build_is_not_answered_from_the_cache() {
     code.extend([0, 2, 1, b'x']);
     std::fs::write(&file, code).unwrap();
     assert_eq!(logged().await, 2);
+}
+
+#[tokio::test]
+async fn its_steps_are_not_repeated_by_a_retry() {
+    let folder = tempfile::tempdir().unwrap();
+    let key = folder.path().join("key");
+    std::fs::write(&key, "hunter2-hunter2").unwrap();
+    let task = Task::wasm("agent", steps(&["plan", "bad hotel"]))
+        .secret("key", SecretRef::file(&key))
+        .retries(1);
+    let ran = run_task(task).await;
+    assert_eq!(
+        ran.result,
+        Ok(json!(["plan [redacted]", "bad hotel [redacted]"]))
+    );
+    let store = Store::open(&ran.store.0).unwrap();
+    let lines = |attempt| {
+        let lines = store.logs(&ran.run_id, "agent", Some(attempt), 0).unwrap();
+        lines
+            .into_iter()
+            .map(|entry| entry.line)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines(1), ["calling plan", "calling bad hotel"]);
+    assert_eq!(lines(2), ["calling bad hotel"]);
+
+    let made = store.steps(&ran.run_id, "agent").unwrap();
+    let made: Vec<_> = made
+        .iter()
+        .map(|step| (step.step.as_str(), step.attempt, step.error.as_deref()))
+        .collect();
+    let down = Some("the service is down");
+    assert_eq!(
+        made,
+        [
+            ("plan", 1, None),
+            ("bad hotel", 1, down),
+            ("bad hotel", 2, None)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_step_ends_the_attempt_when_vetflow_says_so() {
+    let budget = Budget::new().steps(1);
+    let ran = run_task(Task::wasm("agent", steps(&["one", "two"])).budget(budget)).await;
+    let why = ran.result.as_ref().unwrap_err();
+    assert!(why.starts_with("the task used up its budget"), "{why}");
+    assert_eq!(ran.log(), ["calling one"]);
+
+    let why = run(steps(&["text"])).await.unwrap_err();
+    assert!(
+        why.contains("step `text` got something that is not JSON"),
+        "{why}"
+    );
 }

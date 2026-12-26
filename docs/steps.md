@@ -67,6 +67,37 @@ The answer comes back as plain JSON data, lists, dicts, text and numbers, also
 on the attempt that made the call. With `returns` it comes back as that type,
 such as a pydantic model, and an answer that does not match it fails the step.
 
+## In a WebAssembly component
+
+A [component](programs.md#code-that-you-do-not-trust) imports the interface
+`vetflow:task/steps`, which
+[`task.wit`](https://github.com/ptylabs/vetflow/blob/main/crates/vetflow-core/wit/task.wit)
+describes, and the tools of each language make the functions from that file. This is
+how it looks in Rust with `wit-bindgen`.
+
+```rust
+use vetflow::task::steps::{Begun, Step, begin};
+
+wit_bindgen::generate!({ path: "wit", world: "task" });
+
+fn plan(city: &str) -> String {
+    let request = serde_json::json!({ "city": city }).to_string();
+    match begin("plan", &request) {
+        Begun::Recorded(answer) => answer,
+        Begun::Call(step) => match ask_for_a_plan(city) {
+            Ok(answer) => Step::succeed(step, &answer, None),
+            Err(err) => {
+                Step::fail(step, &err, None);
+                panic!("{err}");
+            }
+        },
+    }
+}
+```
+
+Requests and answers are JSON, as text. The last argument tells the tokens and the cost
+of the call, for the [budgets](budgets.md) of the task.
+
 ## What is worth a step
 
 A step suits a call that is slow, costs money or changes something outside.

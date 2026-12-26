@@ -4,6 +4,8 @@ mod backfill;
 mod budget;
 mod chain;
 pub mod channel;
+#[cfg(feature = "wasm")]
+mod component_steps;
 mod daemon;
 #[cfg(target_os = "linux")]
 mod divert;

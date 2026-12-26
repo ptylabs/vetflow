@@ -87,8 +87,9 @@ component are part of the version of the task. The first attempt compiles it,
 which can take a second or two and counts for the `timeout`.
 
 Limit: neither can receive `vf.Context` or `vf.Feedback`, and
-neither makes [steps](steps.md), except a program that speaks
-[the protocol](protocol.md) itself, with `channel=True`.
+a program behind the shim makes no [steps](steps.md). One that speaks
+[the protocol](protocol.md) itself, with `channel=True`, does, and so does
+[a component](steps.md#in-a-webassembly-component).
 
 In Rust they are `Task::process` and `Task::wasm`, which
 [Runners](design/runners.md) explains.

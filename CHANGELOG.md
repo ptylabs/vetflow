@@ -30,7 +30,8 @@ New:
 - Programs run as tasks on Windows too, and [their protocol](docs/protocol.md) is
   documented, so that a program in any language can write to the log and make steps.
 - A WebAssembly component can [make requests](docs/design/runners.md#webassembly-components)
-  to the hosts on a list and to no other, on every system.
+  to the hosts on a list and to no other, on every system, and
+  [steps](docs/steps.md#in-a-webassembly-component), so that a retry does not repeat them.
 - `vf.Fatal` fails a task without another attempt, and a program can say the same.
 - `vf.StoreError` and `vf.RunBusy`, for what used to be a `RuntimeError` without a name.
 - A [JSON Schema of the manifests](docs/manifests.md), so that editors complete them.

@@ -24,6 +24,7 @@ use wasmtime_wasi_http::body::HyperOutgoingBody;
 use wasmtime_wasi_http::types::{HostFutureIncomingResponse, OutgoingRequestConfig};
 use wasmtime_wasi_http::{HttpResult, WasiHttpCtx, WasiHttpView};
 
+use crate::component_steps::{self, Steps};
 use crate::requests::Requests;
 use crate::{Allow, Logger, Task, TaskCtx, TaskError};
 
@@ -142,13 +143,17 @@ impl Shared {
                 allow: self.wasm.allow.clone(),
                 logger: ctx.logger(),
             },
+            steps: Steps::new(ctx.journal()),
             table: ResourceTable::new(),
             limits: StoreLimitsBuilder::new()
                 .memory_size(self.wasm.max_memory)
                 .build(),
         };
-        let ended = execute(component, state).await;
+        let (ended, stopped) = execute(component, state).await;
         log.finish();
+        if let Some(why) = stopped {
+            return Err(why);
+        }
         match ended {
             Ok(Ok(())) => {}
             Ok(Err(())) => return Err(TaskError::msg(format!("{file} ended with an error"))),
@@ -258,7 +263,21 @@ fn parse(file: &str, output: &[u8]) -> Result<Value, TaskError> {
         .map_err(|err| TaskError::msg(format!("{file} printed something that is not JSON: {err}")))
 }
 
-async fn execute(component: &Component, state: State) -> wasmtime::Result<Result<(), ()>> {
+/// Runs the component to its end. The error is there when vetflow stopped it in the
+/// middle of a step.
+async fn execute(
+    component: &Component,
+    state: State,
+) -> (wasmtime::Result<Result<(), ()>>, Option<TaskError>) {
+    let mut store = Store::new(runtime(), state);
+    let ended = run_command(component, &mut store).await;
+    (ended, store.into_data().steps.stopped)
+}
+
+async fn run_command(
+    component: &Component,
+    store: &mut Store<State>,
+) -> wasmtime::Result<Result<(), ()>> {
     let mut linker = Linker::new(runtime());
     // WASI 0.2 has it by now and new components need it, but this version of
     // the runtime still leaves it out unless asked.
@@ -266,13 +285,13 @@ async fn execute(component: &Component, state: State) -> wasmtime::Result<Result
     options.cli_exit_with_code(true);
     wasmtime_wasi::p2::add_to_linker_with_options_async(&mut linker, &options)?;
     wasmtime_wasi_http::add_only_http_to_linker_async(&mut linker)?;
-    let mut store = Store::new(runtime(), state);
+    component_steps::add_to_linker(&mut linker)?;
     store.limiter(|state| &mut state.limits);
     // Every turn it gives way, which is also when a timeout can stop it.
     store.set_epoch_deadline(1);
     store.epoch_deadline_async_yield_and_update(1);
-    let command = Command::instantiate_async(&mut store, component, &linker).await?;
-    command.wasi_cli_run().call_run(&mut store).await
+    let command = Command::instantiate_async(&mut *store, component, &linker).await?;
+    command.wasi_cli_run().call_run(&mut *store).await
 }
 
 /// The one that all components run on, with a thread that marks the turns.
@@ -293,11 +312,12 @@ fn runtime() -> &'static Engine {
     })
 }
 
-struct State {
+pub(crate) struct State {
     wasi: WasiCtx,
     http: WasiHttpCtx,
     requests: Requests,
-    table: ResourceTable,
+    pub(crate) steps: Steps,
+    pub(crate) table: ResourceTable,
     limits: StoreLimits,
 }
 

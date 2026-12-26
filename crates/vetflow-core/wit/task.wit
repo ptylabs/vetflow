@@ -1,0 +1,36 @@
+package vetflow:task@1.0.0;
+
+/// What a component that does the work of a task can ask of vetflow. Importing it is
+/// optional, and every text in it that is not a name or an error is JSON.
+interface steps {
+    /// What a call to a model provider used.
+    record usage {
+        input-tokens: u32,
+        output-tokens: u32,
+        cost: option<f64>,
+    }
+
+    /// A call that the component has to make, whose answer is stored for later attempts.
+    resource step {
+        /// Stores the answer and gives it back as later attempts will get it, without the
+        /// secrets of the task.
+        succeed: static func(step: step, answer: string, usage: option<usage>) -> string;
+        /// Stores why the call failed. A later attempt makes it again.
+        fail: static func(step: step, error: string, usage: option<usage>);
+    }
+
+    variant begun {
+        /// An earlier attempt made this call, and this was the answer.
+        recorded(string),
+        /// The component has to make the call.
+        call(step),
+    }
+
+    /// Reaches the step `name`, whose call sends `request`, which is whatever decides
+    /// the answer. The attempt ends here when a budget has no room for the call.
+    begin: func(name: string, request: string) -> begun;
+}
+
+world task {
+    import steps;
+}

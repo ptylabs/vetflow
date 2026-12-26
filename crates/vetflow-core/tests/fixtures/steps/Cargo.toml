@@ -1,0 +1,12 @@
+# The component of the tests that make steps. It is not part of the workspace, since it is
+# built for `wasm32-wasip2` by those tests.
+[package]
+name = "steps"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+wit-bindgen = "0.57.1"
+
+[workspace]
