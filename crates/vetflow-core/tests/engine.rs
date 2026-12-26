@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 mod common;
@@ -587,6 +587,33 @@ async fn an_output_can_be_changed_before_it_is_stored() {
     let report = engine(&store).run(&flow, json!({})).await.unwrap();
     assert_eq!(report.outputs["a"], json!(42));
     assert_eq!(report.tasks["b"], TaskState::Failed);
+}
+
+#[tokio::test]
+async fn blocking_work_hears_that_its_time_ran_out() {
+    let store = TempStore::new();
+    let (tell, told) = std::sync::mpsc::channel();
+    let flow = Flow::new("f").task(
+        Task::new("long", move |ctx| {
+            let tell = tell.clone();
+            async move {
+                let cancel = ctx.cancel.clone();
+                let work = move || {
+                    let limit = Instant::now() + Duration::from_secs(10);
+                    while !cancel.is_cancelled() && Instant::now() < limit {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    tell.send(cancel.is_cancelled()).unwrap();
+                };
+                ctx.blocking(work).await?;
+                Ok(Value::Null)
+            }
+        })
+        .timeout(Duration::from_millis(50)),
+    );
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Failed);
+    assert_eq!(told.recv(), Ok(true), "the work never heard of the timeout");
 }
 
 #[tokio::test]

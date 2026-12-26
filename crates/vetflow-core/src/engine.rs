@@ -2334,6 +2334,8 @@ impl<'f> Exec<'f> {
         let handle = self.running.spawn(async move {
             let _clock = accounts.start_clock();
             let _over = of_attempt.until_over();
+            // Work that a timeout leaves on another thread hears that it is over.
+            let _tells = token.clone().drop_guard();
             let work = async {
                 let Some(limit) = timeout else {
                     return work.await;

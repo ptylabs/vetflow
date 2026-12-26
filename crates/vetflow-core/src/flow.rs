@@ -108,6 +108,8 @@ pub struct TaskCtx {
     /// Under [`OnReject::Repair`], why each earlier output of this task was
     /// rejected, oldest first, as `<verifier>: <feedback>`.
     pub feedback: Vec<String>,
+    /// Cancelled once nobody waits for the body, because a person cancelled the
+    /// task, its time ran out or the engine is stopping.
     pub cancel: CancellationToken,
     pub(crate) secrets: BTreeMap<String, Arc<Secret>>,
     pub(crate) logger: Logger,
