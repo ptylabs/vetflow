@@ -3,10 +3,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::process::Stdio;
 
 use serde::Deserialize;
+use tokio::io::AsyncWriteExt;
 use toml::Spanned;
-use vetflow_core::{After, Allow, Flow, Outcome, Overlap, Pool, Process, Schedule, Task};
+use vetflow_core::{
+    After, Allow, Flow, Outcome, Overlap, Pool, Process, RunReport, Schedule, Task, TaskError,
+    TaskState, WaitFor,
+};
 
 use crate::{Result, parse_age};
 
@@ -16,6 +22,9 @@ struct Manifest {
     name: Option<String>,
     project: Option<String>,
     max_parallel: Option<usize>,
+    on_success: Option<Spanned<Vec<String>>>,
+    on_failure: Option<Spanned<Vec<String>>>,
+    on_waiting: Option<Spanned<Vec<String>>>,
     #[serde(default)]
     schedule: Vec<Spanned<ScheduleEntry>>,
     #[serde(default)]
@@ -89,7 +98,9 @@ enum OverlapEntry {
 #[serde(deny_unknown_fields)]
 struct TaskEntry {
     name: String,
-    cmd: Vec<String>,
+    cmd: Option<Vec<String>>,
+    wait_for: Option<WaitEntry>,
+    approve: Option<String>,
     #[serde(default)]
     after: Vec<Spanned<String>>,
     #[serde(default)]
@@ -105,6 +116,29 @@ struct TaskEntry {
     #[serde(default)]
     output: OutputEntry,
     allow: Option<AllowEntry>,
+}
+
+impl TaskEntry {
+    /// Whether it has any of the keys that say how to run a command.
+    fn describes_a_command(&self) -> bool {
+        self.retries > 0
+            || self.retry_delay.is_some()
+            || self.timeout.is_some()
+            || self.pool.is_some()
+            || self.cache
+            || self.dir.is_some()
+            || !self.env.is_empty()
+            || self.output != OutputEntry::Log
+            || self.allow.is_some()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WaitEntry {
+    event: String,
+    key: Option<String>,
+    within: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -226,11 +260,18 @@ fn load(
                 &format!("task `{}` is defined twice", task.name),
             ));
         }
-        if task.cmd.is_empty() {
-            problems.push(at(
-                span.clone(),
-                &format!("task `{}` has an empty cmd", task.name),
-            ));
+        let mistake = match (&task.cmd, &task.wait_for) {
+            (Some(cmd), None) if cmd.is_empty() => Some("has an empty cmd"),
+            (Some(_), None) => None,
+            (None, Some(_)) if task.describes_a_command() => {
+                Some("waits for an event and runs no command, so it only takes after and approve")
+            }
+            (None, Some(_)) => None,
+            _ => Some("needs either cmd or wait_for"),
+        };
+        if let Some(mistake) = mistake {
+            let mistake = format!("task `{}` {mistake}", task.name);
+            problems.push(at(span.clone(), &mistake));
         }
         for dep in &task.after {
             if !names.contains(dep.get_ref().as_str()) {
@@ -274,7 +315,43 @@ fn load(
                 }
             };
         }
-        flow = flow.task(build_task(task, folder, shim, retry_delay, timeout, pool));
+        let mut built = match &task.wait_for {
+            Some(entry) => {
+                let within = duration(&entry.within, &mut problems);
+                Task::wait_for(&task.name, build_wait(entry, within))
+            }
+            None => build_task(task, folder, shim, retry_delay, timeout, pool),
+        };
+        built = built.after(task.after.iter().map(|dep| dep.get_ref().clone()));
+        if let Some(by) = &task.approve {
+            built = built.approve(by);
+        }
+        flow = flow.task(built);
+    }
+    let mut hook = |command: Option<Spanned<Vec<String>>>| {
+        let command = command?;
+        if command.get_ref().is_empty() {
+            problems.push(at(Some(command.span()), "a hook needs a command"));
+            return None;
+        }
+        Some(tell(
+            command.into_inner(),
+            folder,
+            flow.name(),
+            flow.project(),
+        ))
+    };
+    let on_success = hook(manifest.on_success);
+    let on_failure = hook(manifest.on_failure);
+    let on_waiting = hook(manifest.on_waiting);
+    if let Some(hook) = on_success {
+        flow = flow.on_success(hook);
+    }
+    if let Some(hook) = on_failure {
+        flow = flow.on_failure(hook);
+    }
+    if let Some(hook) = on_waiting {
+        flow = flow.on_waiting(hook);
     }
 
     let mut schedules = Vec::new();
@@ -418,7 +495,7 @@ fn build_task(
     }
     process = process
         .arg("--")
-        .args(task.cmd.iter().cloned())
+        .args(task.cmd.iter().flatten().cloned())
         .dir(folder.join(task.dir.as_deref().unwrap_or(Path::new(""))));
     for (name, value) in &task.env {
         process = process.env(name, value);
@@ -427,7 +504,6 @@ fn build_task(
         process = process.allow(allowed(entry, shim));
     }
     let mut built = Task::process(&task.name, process)
-        .after(task.after.iter().map(|dep| dep.get_ref().clone()))
         .retries(task.retries)
         .cache(task.cache);
     if let Some(delay) = retry_delay {
@@ -440,6 +516,78 @@ fn build_task(
         built = built.pool(pool);
     }
     built
+}
+
+fn build_wait(entry: &WaitEntry, within: Option<std::time::Duration>) -> WaitFor {
+    let mut wait = WaitFor::event(&entry.event);
+    if let Some(key) = &entry.key {
+        wait = wait.key(key);
+    }
+    if let Some(limit) = within {
+        wait = wait.within(limit);
+    }
+    wait
+}
+
+/// A hook that runs `command` like the tasks do, in `folder` and with nothing in
+/// its environment. It reads what happened on stdin, and nothing that a task
+/// returned.
+fn tell(
+    command: Vec<String>,
+    folder: &Path,
+    flow: &str,
+    project: &str,
+) -> impl Fn(RunReport) -> BoxFuture + Send + Sync + 'static {
+    let folder = folder.to_owned();
+    let flow = flow.to_owned();
+    let project = project.to_owned();
+    move |report| {
+        let failed: Vec<&String> = report
+            .tasks
+            .iter()
+            .filter(|(_, state)| **state == TaskState::Failed)
+            .map(|(name, _)| name)
+            .collect();
+        let news = serde_json::json!({
+            "project": project,
+            "flow": flow,
+            "run": report.run_id,
+            "state": report.state,
+            "failed": failed,
+            "asked": report.asked,
+        });
+        Box::pin(run_hook(command.clone(), folder.clone(), news.to_string()))
+    }
+}
+
+type BoxFuture = Pin<Box<dyn Future<Output = std::result::Result<(), TaskError>> + Send>>;
+
+async fn run_hook(
+    command: Vec<String>,
+    folder: PathBuf,
+    news: String,
+) -> std::result::Result<(), TaskError> {
+    let (program, args) = command.split_first().expect("checked when it was read");
+    let failed = |err: std::io::Error| TaskError::msg(format!("{program}: {err}"));
+    let mut child = tokio::process::Command::new(program)
+        .args(args)
+        .current_dir(folder)
+        .env_clear()
+        .stdin(Stdio::piped())
+        // One that takes too long is left behind, and its program with it.
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(failed)?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // Many commands do not read it.
+        let _ = stdin.write_all(news.as_bytes()).await;
+    }
+    let status = child.wait().await.map_err(failed)?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(TaskError::msg(format!("{program} ended with {status}")))
+    }
 }
 
 /// What the command may reach, and with it what the shim needs to start it.
@@ -498,6 +646,9 @@ mod tests {
 name = "backup"
 project = "server"
 max_parallel = 2
+on_success = ["./tell.sh", "done"]
+on_failure = ["./tell.sh", "failed"]
+on_waiting = ["./tell.sh", "waiting"]
 
 [[schedule]]
 cron = "0 3 * * *"
@@ -529,6 +680,12 @@ pool = { name = "db", slots = 2, starts = 50, every = "1m" }
 env = { PGHOST = "localhost" }
 
 [[task]]
+name = "copied"
+wait_for = { event = "tape", key = "dump", within = "2d" }
+after = ["dump"]
+approve = "the night shift"
+
+[[task]]
 name = "upload"
 cmd = ["./upload.sh"]
 after = ["dump"]
@@ -538,6 +695,23 @@ output = "json"
 allow = { read = ["."], write = ["/srv/out"], hosts = ["example.com:443"], network = true }
 "#;
         assert_eq!(problems("backup.toml", text), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_task_either_runs_a_command_or_waits() {
+        let of = |keys: &str| problems("bad.toml", &format!("[[task]]\nname = \"a\"\n{keys}\n"));
+        assert_eq!(of(""), ["1: task `a` needs either cmd or wait_for"]);
+        let both = "cmd = [\"true\"]\nwait_for = { event = \"e\" }";
+        assert_eq!(of(both), ["1: task `a` needs either cmd or wait_for"]);
+        let found = of("wait_for = { event = \"e\" }\ntimeout = \"1m\"");
+        assert!(
+            found[0].contains("only takes after and approve"),
+            "{found:?}"
+        );
+        let found = of("wait_for = { event = \"e\", within = \"soon\" }");
+        assert!(found[0].starts_with("3: `soon` is not an age"), "{found:?}");
+        let hook = problems("bad.toml", "on_failure = []\n");
+        assert_eq!(hook[0], "1: a hook needs a command");
     }
 
     #[test]
