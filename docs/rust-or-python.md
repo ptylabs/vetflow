@@ -37,7 +37,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | [Labels on data](labels.md) and policies on where it may go | `labels`, `removes`, `sends_to`, `Flow::policy` | The same options on the task, `policies` with `vf.deny` |
 | Task logs | `ctx.log` | `vf.log` |
 | Programs as tasks, with the `process` runner | `Task::process` | [`vf.process`](programs.md), behind `vetflow shim` |
-| Limits on the files and the network of a program | `Process::allow` | Not yet |
+| Limits on the files and the network of a program | `Process::allow` | `vf.allow` |
 | WebAssembly components as tasks | `Task::wasm`, with the `wasm` feature | [`vf.wasm`](programs.md) |
 | Cooperative cancellation (`ctx.cancel`) | Yes | Not yet |
 | Verifiers and reject policies | Yes | Yes, with `vf.check`, `vf.schema` and `vf.judge` |
@@ -63,6 +63,6 @@ with model providers, the integration is written in Python on top of the
 engine instead of being rebuilt in Rust. A Rust program gets the same
 behaviour by plugging its own client into the same engine interface.
 
-[Tasks in other languages](programs.md) run through the process runner, which starts any executable as a task and talks to it over an authenticated
-channel, so one flow can mix Rust, Python and anything else. Besides, the CLI
+[Tasks in other languages](programs.md) run through the process runner, which starts
+any executable as a task and talks to it over an authenticated channel, so one flow can mix Rust, Python and anything else. Besides, the CLI
 with `--json` and the SQLite store can be read from any language.
