@@ -132,6 +132,10 @@ impl Server {
         self.ask(Session::roll_back)
     }
 
+    pub fn roll_back_to(&self, savepoint: &'static str) -> Result<()> {
+        self.ask(move |session| session.roll_back_to(savepoint))
+    }
+
     /// Writes the tables that hold keys and events anew, without the rows that were
     /// deleted from them.
     pub fn forget_deleted(&self) -> Result<()> {
@@ -376,6 +380,14 @@ impl Session {
     fn roll_back(&mut self) -> Result<()> {
         self.transaction = Transaction::None;
         Ok(self.client.batch_execute("ROLLBACK")?)
+    }
+
+    /// What failed after the savepoint is forgotten, so the transaction goes on.
+    fn roll_back_to(&mut self, savepoint: &str) -> Result<()> {
+        self.client
+            .batch_execute(&format!("ROLLBACK TO {savepoint}; RELEASE {savepoint}"))?;
+        self.transaction = Transaction::Open;
+        Ok(())
     }
 
     fn batch(&mut self, sql: &str) -> Result<()> {

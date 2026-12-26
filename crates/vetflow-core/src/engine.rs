@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::{Id, JoinError, JoinSet};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -535,6 +535,13 @@ struct Lease {
     renewed_at: i64,
 }
 
+/// What has happened since the last turn of the loop.
+#[derive(Default)]
+struct News {
+    ended: Vec<Result<(Id, Outcome), JoinError>>,
+    steps: Vec<SaveStep>,
+}
+
 struct Exec<'f> {
     store: Store,
     flow: &'f Flow,
@@ -578,6 +585,11 @@ struct Exec<'f> {
     replay: Option<Arc<Replaying>>,
     /// The other machines that run tasks of this process.
     workers: Option<Workers>,
+    /// Cancelled once what the current turn wrote is stored, which is when the bodies
+    /// that it launched start.
+    turn_stored: CancellationToken,
+    /// The steps of this turn that wait for the same to go on.
+    steps_to_tell: Vec<oneshot::Sender<()>>,
     /// What each task that waits for a worker last wrote about it in its log.
     waits_for_worker: HashMap<usize, String>,
 }
@@ -659,6 +671,8 @@ impl<'f> Exec<'f> {
             replay: None,
             workers: None,
             waits_for_worker: HashMap::new(),
+            turn_stored: CancellationToken::new(),
+            steps_to_tell: Vec::new(),
         }
     }
 
@@ -691,10 +705,19 @@ impl<'f> Exec<'f> {
     /// Records every task as pending, in topological order, so readers see the
     /// whole plan.
     fn begin(&self) -> Result<(), Error> {
-        for &i in &self.plan.order {
-            self.record_task(i, 0, TaskState::Pending, None, SCHEDULER, None)?;
-        }
-        Ok(())
+        let pending = self.plan.order.iter().map(|&i| Transition {
+            run_id: &self.run_id,
+            task: Some(&self.nodes[i].name),
+            attempt: 0,
+            state: TaskState::Pending.as_str(),
+            reason: None,
+            actor: SCHEDULER,
+            output: None,
+            labels: self.labels_of(i, TaskState::Pending),
+        });
+        let pending: Vec<_> = pending.collect();
+        self.store
+            .record_all(&self.run_id, &pending, &self.lease.owner)
     }
 
     /// For a replay that starts from a task, copies how the tasks that do not
@@ -910,27 +933,17 @@ impl<'f> Exec<'f> {
 
     async fn drive(&mut self, shutdown: Shutdown) -> Result<RunReport, Error> {
         let mut stop_at = None;
+        let mut news = News::default();
         loop {
-            self.save_logs()?;
-            self.apply_controls()?;
-            self.withdraw_spawned()?;
-            self.skip_blocked()?;
             let stopping = shutdown.token.is_cancelled();
-            if stopping {
+            let has_to_stop = stopping && {
                 let now = Instant::now();
-                if now >= *stop_at.get_or_insert(now + shutdown.grace) {
-                    self.stop_running(SCHEDULER, "stopped by shutdown");
-                }
-            } else if !self.paused {
-                self.launch_ready()?;
-                // What depends on it can be decided now, without a wait.
-                if std::mem::take(&mut self.ended_early) {
-                    continue;
-                }
-                if self.waiting && !self.running.is_empty() {
-                    self.waiting = false;
-                    self.record_run(RunState::Running, Some("resumed"), SCHEDULER)?;
-                }
+                now >= *stop_at.get_or_insert(now + shutdown.grace)
+            };
+            self.turn(std::mem::take(&mut news), stopping, has_to_stop)?;
+            // What depends on it can be decided now, without a wait.
+            if std::mem::take(&mut self.ended_early) {
+                continue;
             }
             if self.running.is_empty() {
                 let unfinished = self.slots.iter().any(|s| {
@@ -959,27 +972,71 @@ impl<'f> Exec<'f> {
                 }
             }
             let wait = self.next_wake().min(self.lease.ttl / 3);
-            let mut step = None;
-            let joined = tokio::select! {
-                joined = self.running.join_next_with_id(), if !self.running.is_empty() => joined,
-                next = self.step_receiver.recv() => {
-                    step = next;
-                    None
+            tokio::select! {
+                Some(joined) = self.running.join_next_with_id(), if !self.running.is_empty() => {
+                    news.ended.push(joined);
                 }
-                () = tokio::time::sleep(wait) => None,
-                () = rung(self.doorbell.as_ref()) => None,
-                () = freed(self.workers.as_ref()) => None,
+                Some(step) = self.step_receiver.recv() => news.steps.push(step),
+                () = tokio::time::sleep(wait) => {}
+                () = rung(self.doorbell.as_ref()) => {}
+                () = freed(self.workers.as_ref()) => {}
             };
-            self.keep_lease()?;
-            while let Some(save) = step {
-                self.save_step(save)?;
-                step = self.step_receiver.try_recv().ok();
+            // Whatever else has come by now is stored with it.
+            if !news.ended.is_empty() {
+                news.ended
+                    .extend(std::iter::from_fn(|| self.running.try_join_next_with_id()));
             }
-            if let Some(joined) = joined {
-                self.finish(joined)?;
+            if !news.steps.is_empty() {
+                news.steps
+                    .extend(std::iter::from_fn(|| self.step_receiver.try_recv().ok()));
             }
         }
         self.close()
+    }
+
+    /// Stores what has happened and launches what can run now, all in one transaction,
+    /// since a disk takes as long to store one change as many. Nothing outside hears of
+    /// a change before it is stored. A body only starts after its attempt is in the
+    /// history, and a step only goes on after its answer is.
+    fn turn(&mut self, news: News, stopping: bool, has_to_stop: bool) -> Result<(), Error> {
+        self.store.begin()?;
+        let stored = self.take_turn(news, stopping, has_to_stop);
+        if let Err(err) = stored.and_then(|()| self.store.commit()) {
+            self.store.roll_back();
+            return Err(err);
+        }
+        std::mem::take(&mut self.turn_stored).cancel();
+        for step in self.steps_to_tell.drain(..) {
+            // Fails only when the attempt was stopped while it waited.
+            let _ = step.send(());
+        }
+        Ok(())
+    }
+
+    fn take_turn(&mut self, news: News, stopping: bool, has_to_stop: bool) -> Result<(), Error> {
+        self.keep_lease()?;
+        for step in news.steps {
+            self.save_step(step)?;
+        }
+        for ended in news.ended {
+            self.finish(ended)?;
+        }
+        self.save_logs()?;
+        self.apply_controls()?;
+        self.withdraw_spawned()?;
+        self.skip_blocked()?;
+        if has_to_stop {
+            self.stop_running(SCHEDULER, "stopped by shutdown");
+        }
+        if stopping || self.paused {
+            return Ok(());
+        }
+        self.launch_ready()?;
+        if self.waiting && !self.running.is_empty() && !self.ended_early {
+            self.waiting = false;
+            self.record_run(RunState::Running, Some("resumed"), SCHEDULER)?;
+        }
+        Ok(())
     }
 
     fn apply_controls(&mut self) -> Result<(), Error> {
@@ -1518,6 +1575,36 @@ impl<'f> Exec<'f> {
             return Ok(true);
         }
         let task = self.nodes[i].task;
+        if task.after_changed.is_empty() && task.conditions.is_empty() {
+            self.nodes[i].admitted = true;
+            return Ok(true);
+        }
+        // Conditions are code of the flow and earlier runs may be many, so others can
+        // write in the store meanwhile.
+        self.store.commit()?;
+        let ended = self.ended_by_conditions(i)?;
+        self.store.begin()?;
+        let Some((state, reason)) = ended else {
+            self.nodes[i].admitted = true;
+            return Ok(true);
+        };
+        // A skipped task made no attempt, and a failed one counts as one.
+        let attempt = match state {
+            TaskState::Failed => {
+                tracing::error!(run = %self.run_id, task = %self.nodes[i].name, error = %reason, "task failed");
+                attempt
+            }
+            _ => attempt.saturating_sub(1),
+        };
+        self.ended_early = true;
+        self.slots[i] = Slot::Finished(state);
+        self.record_task(i, attempt, state, Some(&reason), SCHEDULER, None)?;
+        Ok(false)
+    }
+
+    /// The state and the reason that task `i` ends with when a condition does not hold.
+    fn ended_by_conditions(&mut self, i: usize) -> Result<Option<(TaskState, String)>, Error> {
+        let task = self.nodes[i].task;
         let mut ended = None;
         for dep in &task.after_changed {
             let Some(d) = self.sibling(i, dep) else {
@@ -1551,22 +1638,7 @@ impl<'f> Exec<'f> {
                     Err(err) => Some((TaskState::Failed, err.to_string())),
                 });
         }
-        let Some((state, reason)) = ended else {
-            self.nodes[i].admitted = true;
-            return Ok(true);
-        };
-        // A skipped task made no attempt, and a failed one counts as one.
-        let attempt = match state {
-            TaskState::Failed => {
-                tracing::error!(run = %self.run_id, task = %self.nodes[i].name, error = %reason, "task failed");
-                attempt
-            }
-            _ => attempt.saturating_sub(1),
-        };
-        self.ended_early = true;
-        self.slots[i] = Slot::Finished(state);
-        self.record_task(i, attempt, state, Some(&reason), SCHEDULER, None)?;
-        Ok(false)
+        Ok(ended)
     }
 
     /// The dependencies of task `i` that have succeeded so far.
@@ -2410,7 +2482,9 @@ impl<'f> Exec<'f> {
             None,
         )?;
         let of_attempt = turns.clone();
+        let stored = self.turn_stored.clone();
         let handle = self.running.spawn(async move {
+            stored.cancelled().await;
             let _clock = accounts.start_clock();
             let _over = of_attempt.until_over();
             // Work that a timeout leaves on another thread hears that it is over.
@@ -2575,7 +2649,9 @@ impl<'f> Exec<'f> {
         let of_verifiers = turns.clone();
         let cancel = CancellationToken::new();
         let token = cancel.clone();
+        let stored = self.turn_stored.clone();
         let handle = self.running.spawn(async move {
+            stored.cancelled().await;
             let _over = of_verifiers.until_over();
             let mut verdicts = Vec::new();
             for verifier in verifiers {
@@ -3184,9 +3260,9 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// Stores a step and lets its task go on. One from an attempt that is over
-    /// is dropped, which tells whoever still waits for it.
-    fn save_step(&self, save: SaveStep) -> Result<(), Error> {
+    /// Stores a step, whose task goes on at the end of the turn. One from an attempt
+    /// that is over is dropped, which tells whoever still waits for it.
+    fn save_step(&mut self, save: SaveStep) -> Result<(), Error> {
         let current = match &self.slots[save.node] {
             Slot::Running {
                 attempt, checking, ..
@@ -3199,8 +3275,7 @@ impl<'f> Exec<'f> {
         let task = &self.nodes[save.node].name;
         self.store
             .add_step(&self.run_id, task, &save.step, &self.lease.owner)?;
-        // Fails only when the attempt was stopped while it waited.
-        let _ = save.stored.send(());
+        self.steps_to_tell.push(save.stored);
         Ok(())
     }
 

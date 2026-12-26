@@ -37,8 +37,15 @@ New:
 - A [JSON Schema of the manifests](docs/manifests.md), so that editors complete them.
 - A page with [every field of `--json`](docs/json.md) and the exit codes.
 
+Faster:
+
+- What happens at the same moment is stored together. On a disk, a flow with 500 tasks
+  in a row takes a third of the time, and one with 500 independent tasks a sixth.
+
 Fixed:
 
+- A task with `any_failed` after a mapped task could run when every instance had
+  succeeded.
 - A daemon goes on when its store is busy for a moment.
 - The command line no longer runs out of stack on Windows.
 

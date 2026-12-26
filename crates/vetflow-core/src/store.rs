@@ -2160,6 +2160,21 @@ impl Store {
         Ok(budget::uses(history, calls))
     }
 
+    /// Starts a transaction that everything until [`Store::commit`] or
+    /// [`Store::roll_back`] belongs to. Others wait meanwhile to write.
+    pub(crate) fn begin(&self) -> Result<(), Error> {
+        Ok(self.conn.begin()?)
+    }
+
+    pub(crate) fn commit(&self) -> Result<(), Error> {
+        Ok(self.conn.commit()?)
+    }
+
+    pub(crate) fn roll_back(&self) {
+        // It may be undone already, after an error such as a full disk.
+        let _ = self.conn.roll_back();
+    }
+
     /// Adds a transition while `owner` still holds the run, and fails with
     /// [`Error::LeaseLost`] otherwise. Checking in the same write transaction
     /// keeps a process that stalled past its lease from writing over the one

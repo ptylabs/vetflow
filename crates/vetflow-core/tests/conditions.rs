@@ -5,13 +5,13 @@ mod common;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::TempStore;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use vetflow_core::{
-    Control, Engine, Flow, Map, RunFilter, RunIf, RunReport, RunState, Spawned, Store, Task,
+    Control, Engine, Event, Flow, Map, RunFilter, RunIf, RunReport, RunState, Spawned, Store, Task,
     TaskError, TaskState, Verdict,
 };
 
@@ -652,4 +652,27 @@ fn conditions_that_make_no_sense_are_refused_before_the_run() {
         .task(echo("t").after_verified(["a"]).after_any(["a"]));
     verified.check().unwrap();
     assert!(verified.to_mermaid().contains("a --> t"));
+}
+
+/// A condition may take long, so the store is not kept from others meanwhile, not even
+/// from the condition itself.
+#[tokio::test]
+async fn a_condition_can_write_in_the_store() {
+    let store = TempStore::new();
+    let path = store.0.clone();
+    let flow = Flow::new("f")
+        .task(source("price", &holding(json!(3))))
+        .task(
+            echo("order")
+                .after(["price"])
+                .when("tell others", move |_| {
+                    let mut store = Store::open(&path)?;
+                    store.send_event("default", &Event::new("asked"), "ana")?;
+                    Ok(true)
+                }),
+        );
+    let started = Instant::now();
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.tasks["order"], TaskState::Done);
+    assert!(started.elapsed() < Duration::from_secs(3));
 }
