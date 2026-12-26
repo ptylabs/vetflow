@@ -104,6 +104,8 @@ CHECKS = {
             "run",
             "--locked",
             "pytest",
+            # Four files at the same time, since many tests only wait.
+            *("--numprocesses=4", "--dist=loadfile"),
             "--cov",
             f"--cov-fail-under={PYTHON_COVERAGE}",
         ],

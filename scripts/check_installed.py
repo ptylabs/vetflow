@@ -39,7 +39,12 @@ def main() -> None:
         python = bin_dir / "python"
         # With both extras, so the judge tests run and the extras are checked.
         with_extras = f"{wheel}[anthropic,openai]"
-        tools = ["pytest", "componentize-py>=0.26,<0.27", "noiseprotocol"]
+        tools = [
+            "pytest",
+            "pytest-xdist",
+            "componentize-py>=0.26,<0.27",
+            "noiseprotocol",
+        ]
         run([python, "-m", "pip", "install", "--quiet", with_extras, *tools])
 
         work = tmp / "work"
@@ -53,8 +58,9 @@ def main() -> None:
         env.pop("PYTHONPATH", None)
         # By its full path, so another vetflow on the PATH cannot stand in for it.
         run([bin_dir / "vetflow", "--version"], cwd=work, env=env)
+        pytest = ["-m", "pytest", "--numprocesses=4", "--dist=loadfile"]
         run(
-            [python, "-m", "pytest", "-q", "-W", "error", "-p", "no:cacheprovider"],
+            [python, *pytest, "-q", "-W", "error", "-p", "no:cacheprovider"],
             cwd=work / "python" / "tests",
             env=env,
         )
