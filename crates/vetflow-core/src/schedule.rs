@@ -202,6 +202,10 @@ impl Schedule {
             .ok()
             .or_else(|| moment(time, &zone))
             .ok_or_else(|| invalid("it is not a time such as 2026-12-24T09:00".into()))?;
+        // The store keeps milliseconds. With anything finer, the time would still be
+        // ahead right after the run that it started.
+        let at = Timestamp::from_millisecond(at.as_millisecond())
+            .map_err(|err| invalid(err.to_string()))?;
         Ok(Self {
             tz: zone,
             ..Self::new(When::At(at), format!("at {time} {tz}"))
@@ -572,6 +576,17 @@ mod tests {
         assert!(over("2027-03-31T18:00", "2027-03-31T16:00:01Z"));
         assert!(over("2027-03-31T18:00Z", "2027-03-31T18:00:01Z"));
         assert!(nightly.until("next spring").is_err());
+    }
+
+    #[test]
+    fn a_time_finer_than_the_store_keeps_comes_due_once() {
+        let schedule = Schedule::at("2026-12-26T03:36:57.697902715Z", "UTC").unwrap();
+        let before = "2026-12-26T03:00:00Z".parse().unwrap();
+        let Next::At(due) = schedule.first(before) else {
+            panic!("it never comes due");
+        };
+        let started = Timestamp::from_millisecond(due).unwrap();
+        assert!(matches!(schedule.following(started), Next::Never));
     }
 
     #[test]
