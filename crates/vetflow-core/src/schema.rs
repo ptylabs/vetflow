@@ -1,8 +1,8 @@
-//! The store's on-disk format, created from `schema.sql` and numbered in `user_version`.
-
-use crate::sql::{Connection, params};
+//! The store's on-disk format, created from `schema.sql`. Its number is in
+//! `user_version`, or in a table of its own in Postgres.
 
 use crate::Error;
+use crate::sql::Connection;
 
 const SCHEMA: &str = include_str!("schema.sql");
 
@@ -17,19 +17,14 @@ pub(crate) fn prepare(conn: &Connection) -> Result<(), Error> {
     if found == STORE_FORMAT {
         return Ok(());
     }
-    let tables: u32 = tx.query_row(
-        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table'",
-        params![],
-        |r| r.get(0),
-    )?;
-    if found != 0 || tables != 0 {
+    if found != 0 || tx.has_tables()? {
         // vetflow 0.0.0 wrote stores with tables and no format number.
         return Err(Error::StoreFormat {
             found,
             expected: STORE_FORMAT,
         });
     }
-    tx.execute_batch(SCHEMA)?;
+    tx.create_tables(SCHEMA)?;
     tx.set_format(STORE_FORMAT)?;
     tx.commit()?;
     Ok(())

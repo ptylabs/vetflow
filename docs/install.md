@@ -54,6 +54,9 @@ cargo add vetflow --features schema
 The `telemetry` feature sends each run as a [trace](traces.md) to the OpenTelemetry
 collector that the environment names, and it is off because it brings an HTTP client.
 
+The `postgres` feature lets the [store be in Postgres](store.md#a-store-in-postgres). The
+command line tool always has it.
+
 The command line tool comes in its own crate.
 
 ```sh

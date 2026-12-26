@@ -99,7 +99,8 @@ vf.serve([flow])
 Running "do this, then these two in parallel, then that" should not require a
 scheduler, a webserver, a metadata database and a pool of workers. Airflow and
 its successors are platforms you deploy; vetflow is a library you import, like
-DuckDB or Polars. State lives in a single SQLite file.
+DuckDB or Polars. State lives in a single SQLite file,
+or in Postgres when several machines share it.
 
 Pipelines that call LLMs or agents add three problems classic orchestrators do
 not solve well:

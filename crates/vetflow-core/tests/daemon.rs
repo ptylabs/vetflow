@@ -504,7 +504,7 @@ async fn overlapping_runs_are_allowed_up_to_the_daemon_limit() {
 
 #[tokio::test]
 async fn an_unfinished_replay_does_not_hold_back_a_schedule() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let flow = || Flow::new("f").task(Task::new("a", |_| async { Ok(json!(1)) }));
     let first = engine(&store).run(&flow(), json!({})).await.unwrap();
     let replayed = Store::open(&store.0)

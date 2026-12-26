@@ -8,7 +8,7 @@ Each layer is usable without the ones above it.
 | --- | --- |
 | Graph | Tasks, dependencies, validation, topological order |
 | Executor | Async execution on tokio, concurrency limits, retries, timeouts |
-| Store | Runs, task states and their transition history, outputs, journal; SQLite first, Postgres later |
+| Store | Runs, task states and their transition history, outputs, journal; in a SQLite file, or in Postgres |
 | Verifiers | Checks and failure policies |
 | Runners | `inline`, `process`, then `wasm` and `container` |
 | Scheduler | Cron, file and event triggers, backfill |
@@ -32,8 +32,11 @@ Each layer is usable without the ones above it.
 - **Rust owns the state.** Python only declares tasks and executes `inline`
   bodies. Scheduling, hashing, storage and the journal stay in Rust, so the
   behaviour is identical from both languages.
-- **One file of state.** SQLite in WAL mode by default. The store is a trait,
-  so Postgres can be added without touching the executor.
+- **One file of state.** SQLite in WAL mode by default. A store
+  [in Postgres](store.md#a-store-in-postgres) has the same tables and is asked with
+  the same SQL. The few differences are in one layer under the store, so the executor
+  does not know which one it uses. Whoever writes takes the turn of the whole store in both,
+  which is what the models in `spec/` count on.
 - **A store has one format and is never migrated.** The format number is
   part of the default store's file name, as in `store-v1.db`, so a vetflow
   with a new format starts a new file and an older vetflow on the same

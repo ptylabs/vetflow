@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use vetflow_core::{absolute_store, shown_store};
+
 use crate::Result;
 
 const SYSTEMD_UNIT: &str = "vetflow.service";
@@ -12,7 +14,14 @@ const LAUNCHD_LABEL: &str = "dev.vetflow.supervisor";
 /// Writes the service file and starts the service. With `dry_run` it prints
 /// the file and the commands instead.
 pub fn install(store: &Path, dry_run: bool) -> Result {
-    let store = std::path::absolute(store)?;
+    let store = absolute_store(store)?;
+    if shown_store(&store) != store.display().to_string() {
+        return Err(
+            "the file of the service would have the password of the store. Leave it \
+                    out, and give it to the service in PGPASSWORD"
+                .into(),
+        );
+    }
     let command = supervisor_command()?;
     let path_var = std::env::var("PATH").unwrap_or_default();
     let (file, contents, steps) = if cfg!(target_os = "linux") {

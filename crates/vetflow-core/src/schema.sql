@@ -33,6 +33,24 @@ CREATE TABLE blobs (
     PRIMARY KEY (run_id, hash)
 );
 
+-- Requests such as pause, cancel or approve, applied by the process running
+-- the run.
+CREATE TABLE controls (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id        TEXT NOT NULL REFERENCES runs(id),
+    action        TEXT NOT NULL,
+    task          TEXT,
+    output        TEXT,                     -- what a person approved or rejected
+    actor         TEXT NOT NULL,
+    reason        BLOB,                     -- why a person rejected an output, sealed
+    reason_id     TEXT,                     -- a keyed hash of it, which is what is signed
+    requested_at  INTEGER NOT NULL,
+    signer        TEXT NOT NULL,            -- the public key of who asked
+    signature     TEXT NOT NULL,            -- of everything above, see sign.rs
+    applied_at    INTEGER
+);
+CREATE INDEX controls_pending ON controls(run_id) WHERE applied_at IS NULL;
+
 -- Append-only history. The current state of a task (or of the run, when
 -- task IS NULL) is its last row; rows are never updated. Each row's hash
 -- covers its columns, its verdicts, the request it comes from, the steps stored
@@ -103,6 +121,7 @@ CREATE INDEX steps_uncovered ON steps(run_id) WHERE transition IS NULL;
 -- the flow declared it the last time a process took the run. Whatever has no
 -- limit is NULL. What was used comes from steps and transitions.
 CREATE TABLE budgets (
+    seq      INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id   TEXT NOT NULL REFERENCES runs(id),
     task     TEXT,
     is_flow  INTEGER NOT NULL,              -- 1 when it covers several tasks
@@ -159,24 +178,6 @@ CREATE TABLE cache (
     at      INTEGER NOT NULL,
     FOREIGN KEY (run_id, output) REFERENCES blobs(run_id, hash)
 );
-
--- Requests such as pause, cancel or approve, applied by the process running
--- the run.
-CREATE TABLE controls (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id        TEXT NOT NULL REFERENCES runs(id),
-    action        TEXT NOT NULL,
-    task          TEXT,
-    output        TEXT,                     -- what a person approved or rejected
-    actor         TEXT NOT NULL,
-    reason        BLOB,                     -- why a person rejected an output, sealed
-    reason_id     TEXT,                     -- a keyed hash of it, which is what is signed
-    requested_at  INTEGER NOT NULL,
-    signer        TEXT NOT NULL,            -- the public key of who asked
-    signature     TEXT NOT NULL,            -- of everything above, see sign.rs
-    applied_at    INTEGER
-);
-CREATE INDEX controls_pending ON controls(run_id) WHERE applied_at IS NULL;
 
 -- Runs that have not finished, with the process executing each one. The row
 -- appears with the run and is deleted when the run ends.

@@ -20,7 +20,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::time::{interval, timeout};
 use vetflow_core::remote::{self, Channel, Guest, Host, Identity, Known, PublicKey, Role};
-use vetflow_core::{CancellationToken, SignedRequest, Signers};
+use vetflow_core::{CancellationToken, SignedRequest, Signers, absolute_store};
 
 use crate::control::{Draft, Order};
 use crate::{Cli, Command, Result, output, serve, this_vetflow};
@@ -343,7 +343,7 @@ async fn converse(machine: &Host, ask: &Ask, order: Option<&Order<'_>>) -> Resul
 fn serve(store: &Path, listen: SocketAddr) -> Result {
     let door = Arc::new(Door {
         identity: Identity::of_user()?,
-        store: std::path::absolute(store)?,
+        store: absolute_store(store)?,
         vetflow: this_vetflow()?,
     });
     let runtime = tokio::runtime::Runtime::new()?;
@@ -468,7 +468,8 @@ impl Door {
     fn command(&self, name: &str, guest: &Guest) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(&self.vetflow[0]);
         command.args(&self.vetflow[1..]);
-        command.arg("--store").arg(&self.store);
+        // In the environment, since anyone can read the arguments of a program.
+        command.env("VETFLOW_STORE", &self.store);
         if !sees_content(guest) {
             command.arg("--metadata-only");
         }

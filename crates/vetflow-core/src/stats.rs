@@ -243,7 +243,7 @@ impl Store {
         gatherer: &mut Gatherer,
     ) -> Result<(), Error> {
         let mut verdicts = self.conn.prepare(
-            "SELECT v.run_id, v.task, COUNT(*), SUM(v.passed = 0)
+            "SELECT v.run_id, v.task, COUNT(*), CAST(SUM(1 - v.passed) AS BIGINT)
              FROM runs r JOIN verdicts v ON v.run_id = r.id
              WHERE r.project = ?1 AND r.flow = ?2 AND r.created_at >= ?3
              GROUP BY v.run_id, v.task",
@@ -275,7 +275,8 @@ impl Store {
         gatherer: &mut Gatherer,
     ) -> Result<(), Error> {
         let mut usage = self.conn.prepare(
-            "SELECT s.run_id, s.task, SUM(s.input_tokens), SUM(s.output_tokens), SUM(s.cost)
+            "SELECT s.run_id, s.task, CAST(SUM(s.input_tokens) AS BIGINT),
+                    CAST(SUM(s.output_tokens) AS BIGINT), SUM(s.cost)
              FROM runs r JOIN steps s ON s.run_id = r.id
              WHERE r.project = ?1 AND r.flow = ?2 AND r.created_at >= ?3
                AND s.input_tokens IS NOT NULL

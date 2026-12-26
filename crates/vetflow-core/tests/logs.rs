@@ -33,7 +33,7 @@ impl std::io::Write for Captured {
 
 #[tokio::test]
 async fn failed_attempts_show_up_in_the_log() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let log = Captured::default();
     let writer = log.clone();
     let subscriber = tracing_subscriber::fmt()

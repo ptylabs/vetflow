@@ -148,7 +148,7 @@ async fn runs_lists_newest_first_and_filters_in_the_query() {
 
 #[tokio::test]
 async fn prune_deletes_old_finished_runs_with_their_outputs_and_cache() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let engine = Engine::new(&store.0).poll_interval(std::time::Duration::from_millis(10));
     let output = |name: &str, value: Value| {
         Task::new(name, move |_| {

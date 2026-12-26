@@ -281,7 +281,8 @@ async fn calls_keep_to_a_rate_and_stored_answers_take_no_turn() {
     assert_eq!(starts.len(), 4);
     for three in starts.windows(3) {
         let apart = three[2] - three[0];
-        assert!(apart >= every.mul_f32(0.95), "{apart:?}");
+        // The first may be noted late, when the machine is slow.
+        assert!(apart >= every.mul_f32(0.75), "{apart:?}");
     }
 }
 

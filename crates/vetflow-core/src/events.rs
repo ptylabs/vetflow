@@ -286,10 +286,10 @@ impl Store {
 fn waits_since(conn: &Connection, run_id: &str) -> Result<i64, Error> {
     Ok(conn.query_row(
         "WITH RECURSIVE origins(id) AS (
-             VALUES (?1)
+             SELECT id FROM runs WHERE id = ?1
              UNION SELECT r.replay_of FROM runs r JOIN origins o ON o.id = r.id
                    WHERE r.replay_of IS NOT NULL)
-         SELECT MIN(MIN(r.created_at), COALESCE(MIN(e.at), MIN(r.created_at)))
+         SELECT MIN(CASE WHEN e.at < r.created_at THEN e.at ELSE r.created_at END)
          FROM runs r JOIN origins o ON o.id = r.id
          LEFT JOIN event_runs er ON er.run_id = r.id LEFT JOIN events e ON e.seq = er.event",
         [run_id],

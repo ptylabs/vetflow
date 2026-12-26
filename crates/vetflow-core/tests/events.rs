@@ -166,7 +166,7 @@ async fn an_event_schedule_skips_and_ends_like_any_other() {
 
 #[tokio::test]
 async fn the_data_of_an_event_is_sealed_and_goes_with_its_run() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let got = Got::default();
     let flows = vec![(flow("orders", &got), Schedule::on_event("order"))];
     let daemon = Running::start(&store, flows).await;

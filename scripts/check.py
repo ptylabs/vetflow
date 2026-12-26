@@ -35,7 +35,7 @@ CHECKS = {
             "--all-targets",
             "--locked",
             "--features",
-            "vetflow-core/schema,vetflow-core/telemetry,vetflow-core/wasm",
+            "vetflow-core/postgres,vetflow-core/schema,vetflow-core/telemetry,vetflow-core/wasm",
             "--",
             "-D",
             "warnings",
@@ -74,7 +74,7 @@ CHECKS = {
             "--exclude",
             "vetflow-py",
             "--features",
-            "vetflow-core/schema,vetflow-core/telemetry,vetflow-core/wasm",
+            "vetflow-core/postgres,vetflow-core/schema,vetflow-core/telemetry,vetflow-core/wasm",
             "--locked",
             # Tests kill processes at any moment, even while one writes its
             # coverage, so a damaged profile is left out instead of failing.
@@ -103,6 +103,9 @@ CHECKS = {
             "--cov",
             f"--cov-fail-under={PYTHON_COVERAGE}",
         ],
+    ],
+    "postgres": [
+        [sys.executable, "scripts/check_postgres.py"],
     ],
     "installed": [
         [sys.executable, "scripts/check_installed.py"],

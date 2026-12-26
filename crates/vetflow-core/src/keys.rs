@@ -9,7 +9,8 @@
 //!
 //! The master key lives in the OS keyring, or in a `<store>.key` file next to
 //! the store, readable only by its owner, where there is no keyring or
-//! `VETFLOW_KEYRING` is `off`. A file next to the store always wins, so a
+//! `VETFLOW_KEYRING` is `off`. For a store in a server that file is in the folder of
+//! the user, with the id of the store in its name. A file next to the store always wins, so a
 //! store copied together with its key keeps working.
 
 use std::fmt;
@@ -21,6 +22,7 @@ use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use zeroize::Zeroizing;
 
 use crate::Error;
+use crate::location::{is_server, user_folder};
 
 const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
@@ -152,29 +154,32 @@ impl fmt::Display for KeyLocation {
     }
 }
 
-/// Where the master key of the store at `store` (its path, `None` in
-/// memory) with id `store_id` is, or would be created.
-pub(crate) fn location(store: Option<&Path>, store_id: &str) -> KeyLocation {
+/// Where the master key of the store at `store` (`None` in memory) with id
+/// `store_id` is, or would be created.
+pub(crate) fn location(store: Option<&Path>, store_id: &str) -> Result<KeyLocation, Error> {
     let Some(store) = store else {
-        return KeyLocation::Memory;
+        return Ok(KeyLocation::Memory);
     };
-    let file = key_file(store);
+    let file = key_file(store, store_id)?;
     if file.exists() || !keyring_works() {
-        return KeyLocation::File(file);
+        return Ok(KeyLocation::File(file));
     }
-    KeyLocation::Keyring(format!("store {store_id}"))
+    Ok(KeyLocation::Keyring(format!("store {store_id}")))
 }
 
-/// The file next to the store, where the key goes when the keyring is not
-/// there or refuses it.
-pub(crate) fn file_location(store: &Path) -> KeyLocation {
-    KeyLocation::File(key_file(store))
+/// The file where the key goes when the keyring is not there or refuses it.
+pub(crate) fn file_location(store: &Path, store_id: &str) -> Result<KeyLocation, Error> {
+    key_file(store, store_id).map(KeyLocation::File)
 }
 
-fn key_file(store: &Path) -> PathBuf {
+/// Next to a store that is a file, and in the folder of the user for one in a server.
+fn key_file(store: &Path, store_id: &str) -> Result<PathBuf, Error> {
+    if is_server(store) {
+        return Ok(user_folder()?.join(format!("store-{store_id}.key")));
+    }
     let mut name = store.file_name().unwrap_or_default().to_os_string();
     name.push(".key");
-    store.with_file_name(name)
+    Ok(store.with_file_name(name))
 }
 
 /// The file a key waits in while it replaces another, see [`rotate`].

@@ -469,7 +469,7 @@ async fn a_withdrawn_instance_keeps_the_labels_of_its_task() {
 
 #[tokio::test]
 async fn labels_are_in_the_hash_chain() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let ran = engine(&store)
         .run(&flow([customers()]), Value::Null)
         .await

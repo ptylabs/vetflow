@@ -60,7 +60,7 @@ async fn respects_max_parallel() {
 /// the attempt had started.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_attempt_is_in_the_history_before_its_body_starts() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     drop(Store::open(&store.0).unwrap());
     // Open already, since the body has to look as soon as it starts.
     let reader = Arc::new(Mutex::new(rusqlite::Connection::open(&store.0).unwrap()));
@@ -523,7 +523,7 @@ async fn retry_leaves_a_task_that_did_not_fail_alone() {
 /// never lapse.
 #[tokio::test]
 async fn blocking_work_lets_other_tasks_and_the_lease_carry_on() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let path = store.0.clone();
     let (signal, wait) = std::sync::mpsc::channel::<()>();
     let wait = Arc::new(std::sync::Mutex::new(Some(wait)));

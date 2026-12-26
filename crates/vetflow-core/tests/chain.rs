@@ -104,7 +104,7 @@ async fn changing_any_column_of_a_transition_breaks_the_chain_at_it() {
         ("at", "at + 1"),
     ];
     for (column, value) in changes {
-        let store = TempStore::new();
+        let store = TempStore::in_file();
         let run = recorded_run(&store).await;
         let seq = seqs(&store, &run)[3];
         let conn = tamper(&store);
@@ -123,7 +123,7 @@ async fn changing_any_column_of_a_transition_breaks_the_chain_at_it() {
 
 #[tokio::test]
 async fn a_transition_that_moves_to_another_run_breaks_both() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let run = recorded_run(&store).await;
     let other = recorded_run(&store).await;
     let moved = seqs(&store, &run)[3];
@@ -142,7 +142,7 @@ async fn a_transition_that_moves_to_another_run_breaks_both() {
 
 #[tokio::test]
 async fn a_new_hash_for_a_changed_transition_breaks_the_chain_at_it() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let run = recorded_run(&store).await;
     let seq = seqs(&store, &run)[2];
     let conn = tamper(&store);
@@ -156,7 +156,7 @@ async fn a_new_hash_for_a_changed_transition_breaks_the_chain_at_it() {
 
 #[tokio::test]
 async fn removing_a_transition_breaks_the_chain_at_the_next_one() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let run = recorded_run(&store).await;
     let seqs = seqs(&store, &run);
     let conn = tamper(&store);
@@ -167,7 +167,7 @@ async fn removing_a_transition_breaks_the_chain_at_the_next_one() {
 
 #[tokio::test]
 async fn swapping_two_transitions_breaks_the_chain_at_the_first() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let run = recorded_run(&store).await;
     let seqs = seqs(&store, &run);
     let (a, b) = (seqs[3], seqs[6]);
@@ -187,7 +187,7 @@ async fn swapping_two_transitions_breaks_the_chain_at_the_first() {
 
 #[tokio::test]
 async fn removing_the_newest_transitions_is_caught_by_the_head() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let run = recorded_run(&store).await;
     let last = *seqs(&store, &run).last().unwrap();
     let conn = tamper(&store);
@@ -203,7 +203,7 @@ async fn removing_the_newest_transitions_is_caught_by_the_head() {
 
 #[tokio::test]
 async fn changing_or_removing_a_verdict_breaks_the_chain_at_its_transition() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let run = recorded_run(&store).await;
     let conn = tamper(&store);
     let verdicts = verdict_transitions(&conn, &run);
@@ -216,7 +216,7 @@ async fn changing_or_removing_a_verdict_breaks_the_chain_at_its_transition() {
     .unwrap();
     assert_eq!(verify(&store, &run), Some(Break::Transition(rejection)));
 
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let run = recorded_run(&store).await;
     let conn = tamper(&store);
     let (rejected, rejection) = verdict_transitions(&conn, &run)[0];
@@ -227,7 +227,7 @@ async fn changing_or_removing_a_verdict_breaks_the_chain_at_its_transition() {
 
 #[tokio::test]
 async fn a_changed_or_missing_output_is_named_by_its_transition() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let run = recorded_run(&store).await;
     let history = Store::open(&store.0).unwrap().history(&run).unwrap();
     let done = history.iter().find(|h| h.output.is_some()).unwrap();
@@ -246,7 +246,7 @@ async fn a_changed_or_missing_output_is_named_by_its_transition() {
 
 #[tokio::test]
 async fn a_verdict_of_no_transition_of_the_run_is_named() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let run = recorded_run(&store).await;
     let conn = tamper(&store);
     conn.execute(
@@ -261,7 +261,7 @@ async fn a_verdict_of_no_transition_of_the_run_is_named() {
 
 #[tokio::test]
 async fn changing_the_run_record_breaks_the_chain_at_the_first_transition() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let run = recorded_run(&store).await;
     let conn = tamper(&store);
     conn.execute(
@@ -296,7 +296,7 @@ async fn changing_the_request_of_a_person_breaks_the_chain_where_it_was_applied(
         "UPDATE transitions SET request = NULL WHERE actor = 'user:ana'",
     ];
     for change in changes {
-        let store = TempStore::new();
+        let store = TempStore::in_file();
         let run = recorded_run(&store).await;
         let history = Store::open(&store.0).unwrap().history(&run).unwrap();
         let asked = history.iter().find(|h| h.actor == "user:ana").unwrap().seq;
@@ -342,7 +342,7 @@ fn draft_for_ana() -> Flow {
 
 #[tokio::test]
 async fn what_people_did_and_the_end_of_a_run_are_signed() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let run = recorded_run(&store).await;
     let of_user = Signers::of_user().unwrap();
     assert_eq!(unproven(&store, &run, &of_user), None);
@@ -384,7 +384,7 @@ async fn a_request_changed_before_it_was_applied_is_a_forgery() {
         "UPDATE controls SET requested_at = requested_at + 1",
         "UPDATE controls SET reason_id = NULL",
     ] {
-        let (store, flow) = (TempStore::new(), draft_for_ana());
+        let (store, flow) = (TempStore::in_file(), draft_for_ana());
         let ana = Identity::generate().unwrap();
         let run = decided_run(&store, &flow, &ana).await;
         tamper(&store).execute(change, []).unwrap();

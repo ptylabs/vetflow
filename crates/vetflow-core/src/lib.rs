@@ -20,6 +20,8 @@ mod location;
 mod logs;
 mod metrics;
 mod pool;
+#[cfg(feature = "postgres")]
+mod postgres;
 mod process;
 #[cfg(target_os = "linux")]
 mod proxy;
@@ -56,7 +58,9 @@ pub use flow::{Flow, Map, RunIf, Spawned, Task, TaskCtx, TaskError};
 pub use journal::{Journal, OpenStep, Step, StepCtx, StepEntry};
 pub use keys::KeyLocation;
 pub use labels::Policy;
-pub use location::{default_store, older_default_stores, user_folder};
+pub use location::{
+    absolute_store, default_store, is_server, older_default_stores, shown_store, user_folder,
+};
 pub use logs::{LogEntry, Logger};
 pub use pool::{Pool, PoolWait, Turn, Turns};
 pub use process::{Allow, Process};

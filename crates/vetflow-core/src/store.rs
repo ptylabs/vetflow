@@ -358,7 +358,7 @@ pub(crate) struct Transition<'a> {
 
 pub struct Store {
     pub(crate) conn: Connection,
-    /// The store file, `None` for a store in memory.
+    /// The file of the store or the address of its server, `None` for one in memory.
     path: Option<PathBuf>,
     /// Who signs, read once something needs it.
     signer: std::cell::OnceCell<Identity>,
@@ -448,7 +448,7 @@ impl Store {
         let store_id = ulid::Ulid::generate().to_string();
         let master = Key::random()?;
         let id_key = master.seal(Key::random()?.as_bytes(), keys::STORE_CONTEXT)?;
-        let mut location = keys::location(self.path.as_deref(), &store_id);
+        let mut location = keys::location(self.path.as_deref(), &store_id)?;
         let mut why = "there is no OS keyring to use".to_owned();
         // A locked keyring waits for its owner to type a password, so it is
         // asked before the store is locked, which would stop every other
@@ -460,7 +460,7 @@ impl Store {
             // behind a prompt nobody answers. The file next to the store is
             // the fallback, as on a machine with no keyring at all.
             why = format!("the OS keyring refused it ({err})");
-            location = keys::file_location(path);
+            location = keys::file_location(path, &store_id)?;
         }
         let tx = self.conn.transaction()?;
         // Another process may have created it while this one waited.
@@ -498,7 +498,7 @@ impl Store {
     /// key left waiting by a rotation that stopped halfway takes over when it
     /// is the one that opens it.
     fn find_master(&self, store_id: &str, id_key: &[u8]) -> Result<Key, Error> {
-        let location = keys::location(self.path.as_deref(), store_id);
+        let location = keys::location(self.path.as_deref(), store_id)?;
         let opens = |key: &Key| key.open(id_key, keys::STORE_CONTEXT).is_ok();
         let current = keys::read(&location, store_id)?;
         if let Some(key) = current.as_ref().filter(|k| opens(k)) {
@@ -523,9 +523,9 @@ impl Store {
 
     /// Where the master key of this store is kept, `None` before it has one.
     pub fn key_location(&self) -> Result<Option<KeyLocation>, Error> {
-        Ok(self
-            .store_key_row()?
-            .map(|(store_id, _)| keys::location(self.path.as_deref(), &store_id)))
+        self.store_key_row()?
+            .map(|(store_id, _)| keys::location(self.path.as_deref(), &store_id))
+            .transpose()
     }
 
     /// The data key of a run, opened with the master key.
@@ -581,7 +581,7 @@ impl Store {
                 file.display()
             )));
         }
-        let location = keys::location(self.path.as_deref(), &store_id);
+        let location = keys::location(self.path.as_deref(), &store_id)?;
         keys::write(&location, &store_id, &key)?;
         self.master = std::cell::OnceCell::from(key);
         Ok(location)
@@ -596,7 +596,7 @@ impl Store {
         let (store_id, _) = self
             .store_key_row()?
             .ok_or_else(|| Error::Key("the store has no master key yet".into()))?;
-        let location = keys::location(self.path.as_deref(), &store_id);
+        let location = keys::location(self.path.as_deref(), &store_id)?;
         let new = Key::random()?;
         keys::write_next(&location, &store_id, &new)?;
 
@@ -1487,10 +1487,10 @@ impl Store {
                         (SELECT state FROM transitions t WHERE t.run_id = r.id AND t.task IS NULL
                          ORDER BY seq DESC LIMIT 1) AS state
                  FROM runs r
-                 WHERE (?2 IS NULL OR r.project = ?2) AND (?3 IS NULL OR r.flow = ?3)
-                   AND (?5 IS NULL OR r.created_at >= ?5)
-             )
-             WHERE ?4 IS NULL OR state = ?4
+                 WHERE (r.project = ?2 OR ?2 IS NULL) AND (r.flow = ?3 OR ?3 IS NULL)
+                   AND (r.created_at >= ?5 OR ?5 IS NULL)
+             ) AS known
+             WHERE state = ?4 OR ?4 IS NULL
              ORDER BY id DESC LIMIT ?1",
         )?;
         let state = filter.state.map(RunState::as_str);
@@ -1756,7 +1756,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT seq, attempt, line, at FROM logs
              WHERE run_id = ?1 AND task = ?2 AND seq > ?3
-               AND (?4 IS NULL OR attempt = ?4)
+               AND (attempt = ?4 OR ?4 IS NULL)
              ORDER BY seq",
         )?;
         let mut rows = stmt.query(params![run_id, task, after, attempt])?;
@@ -1954,7 +1954,8 @@ impl Store {
     /// whose steps recorded nothing are left out.
     pub fn step_usage(&self, run_id: &str) -> Result<BTreeMap<String, Usage>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT task, SUM(input_tokens), SUM(output_tokens), SUM(cost) FROM steps
+            "SELECT task, CAST(SUM(input_tokens) AS BIGINT), CAST(SUM(output_tokens) AS BIGINT),
+                    SUM(cost) FROM steps
              WHERE run_id = ?1 AND input_tokens IS NOT NULL GROUP BY task",
         )?;
         let rows = stmt.query_map([run_id], |r| Ok((r.get(0)?, usage_at(r, 1)?)))?;
@@ -2041,7 +2042,7 @@ impl Store {
     pub fn budgets(&self, run_id: &str) -> Result<Vec<BudgetEntry>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT task, is_flow, tokens, cost, time_ms, steps FROM budgets
-             WHERE run_id = ?1 ORDER BY rowid",
+             WHERE run_id = ?1 ORDER BY seq",
         )?;
         let rows = stmt.query_map([run_id], |r| {
             let time: Option<u64> = r.get(4)?;
@@ -2744,7 +2745,7 @@ impl Store {
         Ok(())
     }
 
-    /// The file of the store, `None` for one in memory.
+    /// The file of the store or the address of its server, `None` for one in memory.
     pub(crate) fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
@@ -2864,7 +2865,7 @@ fn trigger_state(
 ) -> Result<Option<TriggerState>, Error> {
     let state = conn.query_row(
         "SELECT due_at, started, succeeded, ended_at IS NOT NULL,
-                COALESCE(ended_why LIKE ?4 || '%', 0), seen, after_runs
+                ended_why IS NOT NULL AND ended_why LIKE ?4 || '%', seen, after_runs
          FROM triggers WHERE project = ?1 AND flow = ?2 AND name = ?3",
         [project, flow, name, ENDED_BY_TASK],
         |r| {
@@ -2903,7 +2904,8 @@ fn settle_trigger(
     };
     conn.execute(
         "UPDATE triggers SET due_at = ?4, ended_why = ?5,
-                ended_at = CASE WHEN ?5 IS NULL THEN NULL ELSE COALESCE(ended_at, ?6) END
+                ended_at = CASE WHEN CAST(?5 AS TEXT) IS NOT NULL
+                                THEN COALESCE(ended_at, ?6) END
          WHERE project = ?1 AND flow = ?2 AND name = ?3",
         params![project, flow, name, due, why, now_ms()],
     )?;

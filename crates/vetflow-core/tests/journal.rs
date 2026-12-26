@@ -252,7 +252,7 @@ async fn equal_calls_keep_their_order() {
 #[tokio::test]
 async fn secrets_are_replaced_in_what_is_stored_and_in_what_the_task_gets() {
     const KEY: &str = "sk-live-91c3e0";
-    let (store, world) = (TempStore::new(), World::default());
+    let (store, world) = (TempStore::in_file(), World::default());
     let key_file = store.0.with_extension("secret");
     std::fs::write(&key_file, KEY).unwrap();
     let task = agent(&world, |ctx, _| async move {
@@ -380,7 +380,7 @@ fn tamper(store: &TempStore, change: &str) {
 
 #[tokio::test]
 async fn changing_or_removing_a_step_breaks_the_chain() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let run = run_with_steps(&store).await;
     assert_eq!(open(&store).verify(&run).unwrap(), None);
     let conn = Connection::open(&store.0).unwrap();
@@ -407,7 +407,7 @@ async fn changing_or_removing_a_step_breaks_the_chain() {
         "UPDATE steps SET input_tokens = 1, output_tokens = 1, cost = 1 WHERE seq = 1",
         "DELETE FROM steps WHERE seq = 2",
     ] {
-        let store = TempStore::new();
+        let store = TempStore::in_file();
         let run = run_with_steps(&store).await;
         tamper(&store, change);
         let found = open(&store).verify(&run).unwrap();
@@ -422,7 +422,7 @@ async fn a_step_added_to_a_finished_run_is_named() {
                        SELECT run_id, :transition, task, 1, 'added', 1, x'00', 1, 1
                        FROM steps WHERE seq = 1";
     for transition in ["NULL", "9999"] {
-        let store = TempStore::new();
+        let store = TempStore::in_file();
         let run = run_with_steps(&store).await;
         tamper(&store, &ADD.replace(":transition", transition));
         assert_eq!(open(&store).verify(&run).unwrap(), Some(Break::Step(3)));
@@ -431,7 +431,7 @@ async fn a_step_added_to_a_finished_run_is_named() {
 
 #[tokio::test]
 async fn shredding_leaves_no_step_readable_and_pruning_deletes_them() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let run = run_with_steps(&store).await;
     let mut s = open(&store);
     assert!(s.shred(&run).unwrap());

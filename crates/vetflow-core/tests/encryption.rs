@@ -58,7 +58,7 @@ fn counted(runs: &Arc<AtomicUsize>) -> Flow {
 
 #[tokio::test]
 async fn params_and_outputs_are_not_in_the_store_file_in_plain_text() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let flow = Flow::new("f").task(Task::new("t", |_| async { Ok(json!(OUTPUT_MARK)) }));
     let report = Engine::new(&store.0)
         .run(&flow, json!({ "mark": PARAM_MARK }))
@@ -89,7 +89,7 @@ async fn params_and_outputs_are_not_in_the_store_file_in_plain_text() {
 
 #[tokio::test]
 async fn a_cache_hit_keeps_its_own_copy_under_the_new_runs_key() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let engine = Engine::new(&store.0);
     let runs = Arc::new(AtomicUsize::new(0));
     let first = engine.run(&counted(&runs), json!({})).await.unwrap();
@@ -132,7 +132,7 @@ async fn a_cache_hit_keeps_its_own_copy_under_the_new_runs_key() {
 
 #[tokio::test]
 async fn a_cached_output_whose_run_key_is_gone_is_computed_again() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let engine = Engine::new(&store.0);
     let runs = Arc::new(AtomicUsize::new(0));
     let first = engine.run(&counted(&runs), json!({})).await.unwrap();
@@ -154,7 +154,7 @@ async fn a_cached_output_whose_run_key_is_gone_is_computed_again() {
 
 #[tokio::test]
 async fn an_output_moved_to_another_place_does_not_open() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let engine = Engine::new(&store.0);
     let flow = Flow::new("f")
         .task(Task::new("a", |_| async { Ok(json!("a")) }))
@@ -207,7 +207,7 @@ async fn rotating_the_master_key_keeps_params_and_outputs_readable() {
 
 #[tokio::test]
 async fn logs_errors_feedback_and_reasons_are_not_in_the_store_file_in_plain_text() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let flow = Flow::new("f")
         .task(
             Task::new("logs", |ctx| {
@@ -293,7 +293,7 @@ async fn logs_errors_feedback_and_reasons_are_not_in_the_store_file_in_plain_tex
 
 #[tokio::test]
 async fn a_shredded_run_keeps_its_metadata_and_loses_its_content_for_good() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let engine = Engine::new(&store.0);
     let runs = Arc::new(AtomicUsize::new(0));
     let run = engine
@@ -358,7 +358,7 @@ async fn only_a_finished_run_can_be_shredded() {
 
 #[tokio::test]
 async fn without_the_master_key_the_metadata_still_reads_and_verifies() {
-    let store = TempStore::new();
+    let store = TempStore::in_file();
     let flow = Flow::new("f").task(
         Task::new("t", |ctx| {
             ctx.log(LOG_MARK);

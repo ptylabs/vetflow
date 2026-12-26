@@ -75,7 +75,8 @@ channel, after the handshake.
 The content of every run is encrypted, with no setting to turn it off. The
 first run in a store makes a master key, kept outside the store, in the OS
 keyring or, where there is none or it refuses, in a file next to the store
-readable only by its owner. Every run gets its own random data key, sealed
+readable only by its owner. For a store in Postgres that file is in the data
+folder of the user, so the server never has the key. Every run gets its own random data key, sealed
 with the master key and stored with the run. Everything is sealed with
 XChaCha20-Poly1305, with a random nonce and with what the value is for as
 associated data, so a sealed value moved to another run, another output or
@@ -107,7 +108,8 @@ read there.
   finished run, so its content can never be read again while its metadata
   and history stay and still verify. This is how retention and erasure
   requests are met. SQLite overwrites the deleted key and the write-ahead
-  log is emptied at once. A cache entry that pointed at the run becomes a
+  log is emptied at once. A Postgres server may still have it in its own
+  write-ahead log and backups. A cache entry that pointed at the run becomes a
   miss.
 
 What it does not protect against. When the key sits in the file next to the
