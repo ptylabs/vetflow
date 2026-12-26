@@ -6,65 +6,179 @@ use std::ops::Deref;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-pub(crate) use rusqlite::params;
+#[cfg(feature = "postgres")]
+use rusqlite::types::FromSqlError;
 pub(crate) use rusqlite::types::Value;
-use rusqlite::types::{FromSql, ToSql, ValueRef};
-use rusqlite::{ErrorCode, OptionalExtension as _};
+use rusqlite::types::{FromSql, ValueRef};
 
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+use rusqlite::{ErrorCode, params_from_iter};
+
+use crate::location::is_server;
+
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Enough for every statement of the store, so that none is parsed twice.
 const KEPT_STATEMENTS: usize = 256;
 
 /// What the database answered instead of doing what it was asked for.
 #[derive(Debug)]
-pub struct StoreError(rusqlite::Error);
+#[non_exhaustive]
+pub enum StoreError {
+    Sqlite(rusqlite::Error),
+    #[cfg(feature = "postgres")]
+    Postgres(postgres::Error),
+    Other(String),
+}
 
 impl StoreError {
-    /// Whether somebody else was writing for too long, which passes.
+    /// Whether it passes, because somebody else was writing for too long or the
+    /// server could not be reached.
     pub fn is_busy(&self) -> bool {
-        self.0.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+        match self {
+            Self::Sqlite(err) => err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy),
+            #[cfg(feature = "postgres")]
+            Self::Postgres(err) => crate::postgres::is_busy(err),
+            Self::Other(_) => false,
+        }
     }
 }
 
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        match self {
+            Self::Sqlite(err) => err.fmt(f),
+            #[cfg(feature = "postgres")]
+            Self::Postgres(err) => f.write_str(&crate::postgres::describe(err)),
+            Self::Other(why) => f.write_str(why),
+        }
     }
 }
 
 impl std::error::Error for StoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.0.source()
+        match self {
+            Self::Sqlite(err) => err.source(),
+            #[cfg(feature = "postgres")]
+            Self::Postgres(err) => err.source(),
+            Self::Other(_) => None,
+        }
     }
 }
 
 impl From<rusqlite::Error> for StoreError {
     fn from(err: rusqlite::Error) -> Self {
-        Self(err)
+        Self::Sqlite(err)
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl From<postgres::Error> for StoreError {
+    fn from(err: postgres::Error) -> Self {
+        Self::Postgres(err)
     }
 }
 
 pub(crate) type Result<T> = std::result::Result<T, StoreError>;
 
+/// What a statement takes in the place of `?1`.
+pub(crate) trait Param {
+    fn value(&self) -> Result<ValueRef<'_>>;
+}
+
+impl Param for i64 {
+    fn value(&self) -> Result<ValueRef<'_>> {
+        Ok(ValueRef::Integer(*self))
+    }
+}
+
+impl Param for u32 {
+    fn value(&self) -> Result<ValueRef<'_>> {
+        Ok(ValueRef::Integer((*self).into()))
+    }
+}
+
+impl Param for u64 {
+    fn value(&self) -> Result<ValueRef<'_>> {
+        let number = i64::try_from(*self);
+        let too_large = |_| StoreError::Other(format!("{self} is too large for the store"));
+        number.map(ValueRef::Integer).map_err(too_large)
+    }
+}
+
+impl Param for bool {
+    fn value(&self) -> Result<ValueRef<'_>> {
+        Ok(ValueRef::Integer((*self).into()))
+    }
+}
+
+impl Param for f64 {
+    fn value(&self) -> Result<ValueRef<'_>> {
+        Ok(ValueRef::Real(*self))
+    }
+}
+
+impl Param for str {
+    fn value(&self) -> Result<ValueRef<'_>> {
+        Ok(ValueRef::Text(self.as_bytes()))
+    }
+}
+
+impl Param for String {
+    fn value(&self) -> Result<ValueRef<'_>> {
+        self.as_str().value()
+    }
+}
+
+impl Param for [u8] {
+    fn value(&self) -> Result<ValueRef<'_>> {
+        Ok(ValueRef::Blob(self))
+    }
+}
+
+impl Param for Vec<u8> {
+    fn value(&self) -> Result<ValueRef<'_>> {
+        self.as_slice().value()
+    }
+}
+
+impl<T: Param> Param for Option<T> {
+    fn value(&self) -> Result<ValueRef<'_>> {
+        self.as_ref().map_or(Ok(ValueRef::Null), Param::value)
+    }
+}
+
+impl<T: Param + ?Sized> Param for &T {
+    fn value(&self) -> Result<ValueRef<'_>> {
+        (*self).value()
+    }
+}
+
 /// The values of `?1`, `?2` and the rest, as an array or with `params!`.
 pub(crate) trait Params {
-    fn values(&self) -> Vec<&dyn ToSql>;
+    fn values(&self) -> Result<Vec<ValueRef<'_>>>;
 }
 
-impl<T: ToSql, const N: usize> Params for [T; N] {
-    fn values(&self) -> Vec<&dyn ToSql> {
-        self.iter().map(|value| value as &dyn ToSql).collect()
+impl<T: Param, const N: usize> Params for [T; N] {
+    fn values(&self) -> Result<Vec<ValueRef<'_>>> {
+        self.iter().map(Param::value).collect()
     }
 }
 
-impl Params for &[&dyn ToSql] {
-    fn values(&self) -> Vec<&dyn ToSql> {
-        self.to_vec()
+impl Params for &[&dyn Param] {
+    fn values(&self) -> Result<Vec<ValueRef<'_>>> {
+        self.iter().map(|param| param.value()).collect()
     }
 }
+
+/// The values of a statement when they are of several types.
+macro_rules! params {
+    ($($value:expr),* $(,)?) => {
+        &[$(&$value as &dyn $crate::sql::Param),*] as &[&dyn $crate::sql::Param]
+    };
+}
+pub(crate) use params;
 
 /// One row of an answer.
-pub(crate) struct Row(Vec<Value>);
+pub(crate) struct Row(pub Vec<Value>);
 
 impl Row {
     fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
@@ -123,71 +237,128 @@ pub(crate) trait Optional<T> {
 
 impl<T> Optional<T> for Result<T> {
     fn optional(self) -> Result<Option<T>> {
-        Ok(self.map_err(|err| err.0).optional()?)
+        match self {
+            Err(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows)) => Ok(None),
+            found => found.map(Some),
+        }
     }
 }
 
-pub(crate) struct Connection {
-    sqlite: rusqlite::Connection,
+pub(crate) enum Connection {
+    Sqlite(rusqlite::Connection),
+    #[cfg(feature = "postgres")]
+    Postgres(crate::postgres::Server),
 }
 
 impl Connection {
-    /// Opens or creates the file. Nothing in it changes until [`Self::set_up`].
-    pub fn open(path: &Path) -> Result<Self> {
-        let sqlite = rusqlite::Connection::open(path)?;
+    /// Opens or creates the store. Nothing in a file changes until [`Self::set_up`].
+    pub fn open(location: &Path) -> Result<Self> {
+        if is_server(location) {
+            return Self::connect(location);
+        }
+        let sqlite = rusqlite::Connection::open(location)?;
         sqlite.busy_timeout(BUSY_TIMEOUT)?;
         sqlite.set_prepared_statement_cache_capacity(KEPT_STATEMENTS);
-        Ok(Self { sqlite })
+        Ok(Self::Sqlite(sqlite))
+    }
+
+    #[cfg(feature = "postgres")]
+    fn connect(location: &Path) -> Result<Self> {
+        let location = location
+            .to_str()
+            .ok_or_else(|| StoreError::Other("the location of the store is not text".into()))?;
+        crate::postgres::Server::connect(location).map(Self::Postgres)
+    }
+
+    #[cfg(not(feature = "postgres"))]
+    fn connect(_: &Path) -> Result<Self> {
+        Err(StoreError::Other(
+            "this vetflow was built without the `postgres` feature".into(),
+        ))
     }
 
     /// Prepares a store of this format for several processes at once.
     pub fn set_up(&self) -> Result<()> {
-        self.enable_wal()?;
-        Ok(self.sqlite.pragma_update(None, "foreign_keys", true)?)
+        match self {
+            Self::Sqlite(sqlite) => {
+                enable_wal(sqlite)?;
+                Ok(sqlite.pragma_update(None, "foreign_keys", true)?)
+            }
+            #[cfg(feature = "postgres")]
+            Self::Postgres(_) => Ok(()),
+        }
     }
 
-    /// Switches the store to WAL. On a new file SQLite reports `database is locked`
-    /// at once when another connection switches it too, so this retries for as
-    /// long as the busy timeout would wait.
-    fn enable_wal(&self) -> Result<()> {
-        let deadline = Instant::now() + BUSY_TIMEOUT;
-        loop {
-            let switched = self.sqlite.pragma_update(None, "journal_mode", "wal");
-            match switched.map_err(StoreError::from) {
-                Err(err) if err.is_busy() && Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                switched => return switched,
-            }
+    pub fn create_tables(&self, schema: &str) -> Result<()> {
+        match self {
+            Self::Sqlite(sqlite) => Ok(sqlite.execute_batch(schema)?),
+            #[cfg(feature = "postgres")]
+            Self::Postgres(server) => server.create_tables(schema),
+        }
+    }
+
+    pub fn has_tables(&self) -> Result<bool> {
+        match self {
+            Self::Sqlite(sqlite) => Ok(sqlite.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table')",
+                [],
+                |row| row.get(0),
+            )?),
+            #[cfg(feature = "postgres")]
+            Self::Postgres(server) => server.has_tables(),
         }
     }
 
     /// The format of the store, 0 for a new one.
     pub fn format(&self) -> Result<u32> {
-        Ok(self
-            .sqlite
-            .pragma_query_value(None, "user_version", |row| row.get(0))?)
+        match self {
+            Self::Sqlite(sqlite) => {
+                Ok(sqlite.pragma_query_value(None, "user_version", |row| row.get(0))?)
+            }
+            #[cfg(feature = "postgres")]
+            Self::Postgres(server) => server.format(),
+        }
     }
 
     pub fn set_format(&self, format: u32) -> Result<()> {
-        Ok(self.sqlite.pragma_update(None, "user_version", format)?)
+        match self {
+            Self::Sqlite(sqlite) => Ok(sqlite.pragma_update(None, "user_version", format)?),
+            #[cfg(feature = "postgres")]
+            Self::Postgres(server) => server.set_format(format),
+        }
     }
 
     /// Changes rows and says how many.
     pub fn execute(&self, sql: &str, params: impl Params) -> Result<usize> {
-        let mut statement = self.sqlite.prepare_cached(sql)?;
-        Ok(statement.execute(&*params.values())?)
+        match self {
+            Self::Sqlite(sqlite) => {
+                let mut statement = sqlite.prepare_cached(sql)?;
+                Ok(statement.execute(params_from_iter(params.values()?))?)
+            }
+            #[cfg(feature = "postgres")]
+            Self::Postgres(server) => server.execute(sql, owned(&params)?),
+        }
     }
 
     /// Runs several statements that take no values.
     pub fn execute_batch(&self, sql: &str) -> Result<()> {
-        Ok(self.sqlite.execute_batch(sql)?)
+        match self {
+            Self::Sqlite(sqlite) => Ok(sqlite.execute_batch(sql)?),
+            #[cfg(feature = "postgres")]
+            Self::Postgres(server) => server.execute_batch(sql),
+        }
     }
 
     fn rows(&self, sql: &str, params: &impl Params) -> Result<Vec<Row>> {
-        let mut statement = self.sqlite.prepare_cached(sql)?;
-        let rows = statement.query_map(&*params.values(), Row::read)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        match self {
+            Self::Sqlite(sqlite) => {
+                let mut statement = sqlite.prepare_cached(sql)?;
+                let rows = statement.query_map(params_from_iter(params.values()?), Row::read)?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            }
+            #[cfg(feature = "postgres")]
+            Self::Postgres(server) => server.rows(sql, owned(params)?),
+        }
     }
 
     /// The first row of the answer. See [`Optional`] for when there may be none.
@@ -208,47 +379,99 @@ impl Connection {
         })
     }
 
-    /// Starts to write. A transaction that reads and then writes fails at once,
-    /// without the busy timeout, when somebody else is writing. So this one takes its
-    /// turn to write from its start.
+    /// Starts to write. A transaction of SQLite that reads and then writes fails at
+    /// once, without the busy timeout, when somebody else is writing. So this one takes
+    /// its turn to write from its start.
     pub fn transaction(&self) -> Result<Transaction<'_>> {
-        self.begin("BEGIN IMMEDIATE")
+        match self {
+            Self::Sqlite(sqlite) => sqlite.execute_batch("BEGIN IMMEDIATE")?,
+            #[cfg(feature = "postgres")]
+            Self::Postgres(server) => server.begin_writing()?,
+        }
+        Ok(Transaction::of(self))
     }
 
     /// Reads several things as they were at one moment, while others write.
     pub fn read_transaction(&self) -> Result<Transaction<'_>> {
-        self.begin("BEGIN DEFERRED")
+        match self {
+            Self::Sqlite(sqlite) => sqlite.execute_batch("BEGIN DEFERRED")?,
+            #[cfg(feature = "postgres")]
+            Self::Postgres(server) => server.begin_reading()?,
+        }
+        Ok(Transaction::of(self))
     }
 
-    fn begin(&self, sql: &str) -> Result<Transaction<'_>> {
-        self.sqlite.execute_batch(sql)?;
-        Ok(Transaction {
-            connection: self,
-            open: true,
-        })
+    fn commit(&self) -> Result<()> {
+        match self {
+            Self::Sqlite(sqlite) => Ok(sqlite.execute_batch("COMMIT")?),
+            #[cfg(feature = "postgres")]
+            Self::Postgres(server) => server.commit(),
+        }
     }
 
-    /// Runs `delete`, and then leaves nothing of what it deleted in the file.
-    /// Limit: when another connection is reading at that moment, it stays in the
-    /// write-ahead log until a later checkpoint.
+    fn roll_back(&self) -> Result<()> {
+        match self {
+            Self::Sqlite(sqlite) => Ok(sqlite.execute_batch("ROLLBACK")?),
+            #[cfg(feature = "postgres")]
+            Self::Postgres(server) => server.roll_back(),
+        }
+    }
+
+    /// Runs `delete`, and then leaves nothing of what it deleted in the store.
+    /// Limit: in a file, when another connection is reading at that moment, it stays
+    /// in the write-ahead log until a later checkpoint. The write-ahead log and the
+    /// backups of a Postgres server are out of reach from here.
     pub fn for_good<T, E: From<StoreError>>(
         &self,
         delete: impl FnOnce() -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
-        let overwrite = |on: bool| {
-            let set = self.sqlite.pragma_update(None, "secure_delete", on);
-            set.map_err(|err| E::from(err.into()))
-        };
-        overwrite(true)?;
+        self.overwrite_deleted(true)?;
         let deleted = delete();
-        overwrite(false)?;
+        self.overwrite_deleted(false)?;
         let deleted = deleted?;
-        let emptied = self
-            .sqlite
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-        emptied.map_err(|err| E::from(err.into()))?;
+        match self {
+            Self::Sqlite(sqlite) => sqlite
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+                .map_err(StoreError::from)?,
+            #[cfg(feature = "postgres")]
+            Self::Postgres(server) => server.forget_deleted()?,
+        }
         Ok(deleted)
     }
+
+    fn overwrite_deleted(&self, on: bool) -> Result<()> {
+        match self {
+            Self::Sqlite(sqlite) => Ok(sqlite.pragma_update(None, "secure_delete", on)?),
+            #[cfg(feature = "postgres")]
+            Self::Postgres(_) => Ok(()),
+        }
+    }
+}
+
+/// Switches a file to WAL. On a new one SQLite reports `database is locked` at once
+/// when another connection switches it too, so this retries for as long as the busy
+/// timeout would wait.
+fn enable_wal(sqlite: &rusqlite::Connection) -> Result<()> {
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        let switched = sqlite.pragma_update(None, "journal_mode", "wal");
+        match switched.map_err(StoreError::from) {
+            Err(err) if err.is_busy() && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            switched => return switched,
+        }
+    }
+}
+
+/// The values of a statement, to send them to another thread.
+#[cfg(feature = "postgres")]
+fn owned(params: &impl Params) -> Result<Vec<Value>> {
+    let owned = |value: ValueRef<'_>| value.try_into();
+    let owned = params.values()?.into_iter().map(owned);
+    owned
+        .collect::<std::result::Result<_, FromSqlError>>()
+        .map_err(|err| StoreError::Other(err.to_string()))
 }
 
 pub(crate) struct Statement<'c> {
@@ -282,9 +505,16 @@ pub(crate) struct Transaction<'c> {
     open: bool,
 }
 
-impl Transaction<'_> {
+impl<'c> Transaction<'c> {
+    fn of(connection: &'c Connection) -> Self {
+        Self {
+            connection,
+            open: true,
+        }
+    }
+
     pub fn commit(mut self) -> Result<()> {
-        self.execute_batch("COMMIT")?;
+        self.connection.commit()?;
         self.open = false;
         Ok(())
     }
@@ -301,8 +531,8 @@ impl Deref for Transaction<'_> {
 impl Drop for Transaction<'_> {
     fn drop(&mut self) {
         if self.open {
-            // SQLite may have undone it already, after an error such as a full disk.
-            let _ = self.execute_batch("ROLLBACK");
+            // It may be undone already, after an error such as a full disk.
+            let _ = self.connection.roll_back();
         }
     }
 }

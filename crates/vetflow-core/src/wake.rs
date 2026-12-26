@@ -8,7 +8,8 @@
 //! under a short name hashed from the store and the run, since socket paths
 //! have to be short.
 //!
-//! Limit: Unix only. On Windows a request waits for the next poll.
+//! Limit: Unix only, and for whoever is on the same machine and names the store in
+//! the same way, when it is in a server. Otherwise a request waits for the next poll.
 
 use std::path::Path;
 #[cfg(unix)]
@@ -21,11 +22,17 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
+#[cfg(unix)]
+use crate::location::is_server;
+
 /// Where the engine running `run_id` of the store at `store` listens.
 #[cfg(unix)]
 fn address(store: &Path, run_id: &str) -> Option<PathBuf> {
     // The same store reached by another relative path must give the same name.
-    let store = std::fs::canonicalize(store).ok()?;
+    let store = match is_server(store) {
+        true => store.to_path_buf(),
+        false => std::fs::canonicalize(store).ok()?,
+    };
     let mut hasher = blake3::Hasher::new();
     hasher.update(store.as_os_str().as_encoded_bytes());
     hasher.update(b"\0");
