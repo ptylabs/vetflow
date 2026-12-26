@@ -20,8 +20,8 @@ mod common;
 use common::TempStore;
 use vetflow_core::remote::{self, Guest, Identity, Known, PublicKey, Role};
 use vetflow_core::{
-    CancellationToken, Control, Daemon, Engine, Error, Flow, RunState, SecretRef, Spawned, Store,
-    Task, TaskError, TaskState, Verdict, Worker, Workers,
+    CancellationToken, Control, Daemon, Engine, Error, Flow, Map, RunState, SecretRef, Spawned,
+    Store, Task, TaskError, TaskState, Verdict, Worker, Workers,
 };
 
 /// A daemon and the keys of the machines that may work for it.
@@ -137,7 +137,9 @@ impl Shop {
     async fn until_lost(&self, run: &str, worker: &str) {
         let reason = format!("the worker {worker} was lost");
         self.until(&reason, |s| {
-            state_of(s, run, "train") == TaskState::Pending && reason_of(s, run, "train") == reason
+            let history = s.history(run).unwrap();
+            let last = history.iter().rfind(|h| h.task.as_deref() == Some("train"));
+            last.is_some_and(|h| h.state == "pending" && h.reason.as_ref() == Some(&reason))
         })
         .await;
     }
@@ -576,6 +578,42 @@ async fn a_task_waits_for_a_worker_with_the_same_code_and_a_key_that_may_work() 
     for worker in [old, other_work, stranger, operator, new] {
         worker.abort();
     }
+    shop.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_instances_of_a_mapped_task_use_every_slot_and_no_more() {
+    let (busy, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let flow = |busy: Arc<AtomicUsize>, most: Arc<AtomicUsize>| {
+        let square = Task::new("square", move |ctx| {
+            let (busy, most) = (Arc::clone(&busy), Arc::clone(&most));
+            async move {
+                most.fetch_max(busy.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                busy.fetch_sub(1, Ordering::SeqCst);
+                let n: u64 = ctx.input("n")?;
+                Ok(json!(n * n))
+            }
+        });
+        project(
+            Flow::new("models")
+                .task(Task::new("list", |_| async { Ok(json!([1, 2, 3, 4, 5])) }))
+                .task(square.map(Map::over("list", "n")).on("gpu")),
+        )
+    };
+    let shop = Shop::open(flow(Arc::default(), Arc::default()));
+    let worker = Worker::new(shop.address.to_string(), shop.key)
+        .identity(shop.ann.clone())
+        .flow(flow(busy, Arc::clone(&most)))
+        .takes(["gpu"])
+        .slots(2);
+    let worker = tokio::spawn(worker.run(CancellationToken::new()));
+    let run = shop.start(json!({})).await;
+    assert_eq!(shop.end(&run).await, RunState::Succeeded);
+    let squares = shop.see().output(&run, "square").unwrap().unwrap();
+    assert_eq!(squares, json!([1, 4, 9, 16, 25]));
+    assert_eq!(most.load(Ordering::SeqCst), 2);
+    worker.abort();
     shop.close().await;
 }
 
