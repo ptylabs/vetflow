@@ -60,6 +60,22 @@ cargo install vetflow-cli
 vetflow needs Rust 1.89 or newer. SQLite is compiled into the crate, so
 nothing has to be installed on the system.
 
+## Checking a download
+
+The files of a release are built and signed by a GitHub workflow of this
+repository, from 0.7.0 on. With the [GitHub command line](https://cli.github.com)
+anyone can check that a wheel is one of them and that nobody has changed it since.
+
+```sh
+pip download vetflow --no-deps
+gh attestation verify vetflow-*.whl --repo ptylabs/vetflow
+```
+
+Each wheel lists the crates that went into it, with their versions, in a CycloneDX
+file of its `dist-info/sboms` folder. The same files are attached to the
+[release](https://github.com/ptylabs/vetflow/releases), for tools that look for
+known vulnerabilities.
+
 ## Where the state goes
 
 The first run creates the store, a file called `store-v7.db` in the user's
