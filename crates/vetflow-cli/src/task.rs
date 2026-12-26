@@ -49,9 +49,10 @@ impl TaskDetail {
             }) if content == Content::Readable => Some(store.get_blob(run_id, hash)?),
             _ => None,
         };
-        let succeeded = row.state == "done" || row.state == "verified";
+        // A waiting one is there for the person who has to approve it.
+        let has_output = matches!(row.state.as_str(), "done" | "verified" | "waiting");
         let output = match history.iter().rev().find_map(|e| e.output.as_deref()) {
-            Some(hash) if content == Content::Readable && succeeded => {
+            Some(hash) if content == Content::Readable && has_output => {
                 Some(store.get_blob(run_id, hash)?)
             }
             _ => None,
@@ -74,70 +75,90 @@ impl TaskDetail {
     }
 
     pub fn text(self) -> Result<String> {
-        let row = self.task;
-        let mut out = format!(
-            "{}/{}  {}  attempt {}  took {}  total {}\n\n",
-            self.run,
-            row.task,
+        let mut out = format!("{}/{}  {}\n\n", self.run, self.task.task, self.summary());
+        for note in self.notes() {
+            out += &format!("{note}\n\n");
+        }
+        for (place, (title, shown)) in self.sections()?.into_iter().enumerate() {
+            if place > 0 {
+                out += &format!("\n{title}\n");
+            }
+            match shown {
+                Shown::Table(headers, rows) => out += &output::table(&headers, &rows),
+                Shown::Json(value) => out += &format!("{value}\n"),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Its state and how long it took.
+    pub fn summary(&self) -> String {
+        let row = &self.task;
+        format!(
+            "{}  attempt {}  took {}  total {}",
             row.state,
             row.attempt,
             output::or_dash(row.attempt_ms.map(output::duration)),
             output::or_dash(row.duration_ms.map(output::duration)),
-        );
-        if !row.labels.is_empty() {
-            out += &format!("labelled {}\n\n", row.labels.join(", "));
-        }
-        if let Some(why) = unreadable(&self.content) {
-            out += &format!("{why}\n\n");
-        }
-        let rows: Vec<Vec<String>> = self
-            .history
+        )
+    }
+
+    /// Its labels, and why its content cannot be read when it cannot.
+    pub fn notes(&self) -> Vec<String> {
+        let labels = &self.task.labels;
+        let labelled = (!labels.is_empty()).then(|| format!("labelled {}", labels.join(", ")));
+        labelled
             .into_iter()
-            .map(|e| {
-                vec![
-                    output::time(e.at),
-                    e.attempt.to_string(),
-                    e.state,
-                    e.actor,
-                    e.reason.unwrap_or_default(),
-                ]
-            })
-            .collect();
-        out += &output::table(&["AT", "ATTEMPT", "STATE", "ACTOR", "REASON"], &rows);
+            .chain(unreadable(&self.content))
+            .collect()
+    }
+
+    /// Everything else, each with its title and starting with the history.
+    pub fn sections(self) -> Result<Vec<(&'static str, Shown)>> {
+        let rows = self.history.into_iter().map(|e| {
+            vec![
+                output::time(e.at),
+                e.attempt.to_string(),
+                e.state,
+                e.actor,
+                e.reason.unwrap_or_default(),
+            ]
+        });
+        let headers = vec!["AT", "ATTEMPT", "STATE", "ACTOR", "REASON"];
+        let mut sections = vec![("history", Shown::Table(headers, rows.collect()))];
         if !self.steps.is_empty() {
-            out += &format!("\nsteps\n{}", steps_table(self.steps));
+            sections.push(("steps", steps_table(self.steps)));
         }
         if !self.verdicts.is_empty() {
-            let rows: Vec<Vec<String>> = self
-                .verdicts
-                .into_iter()
-                .map(|v| {
-                    vec![
-                        output::time(v.at),
-                        v.attempt.to_string(),
-                        v.verifier,
-                        if v.passed { "passed" } else { "rejected" }.to_string(),
-                        v.feedback.unwrap_or_default(),
-                    ]
-                })
-                .collect();
-            let headers = ["AT", "ATTEMPT", "VERIFIER", "VERDICT", "FEEDBACK"];
-            out += &format!("\nverdicts\n{}", output::table(&headers, &rows));
+            let rows = self.verdicts.into_iter().map(|v| {
+                vec![
+                    output::time(v.at),
+                    v.attempt.to_string(),
+                    v.verifier,
+                    if v.passed { "passed" } else { "rejected" }.to_string(),
+                    v.feedback.unwrap_or_default(),
+                ]
+            });
+            let headers = vec!["AT", "ATTEMPT", "VERIFIER", "VERDICT", "FEEDBACK"];
+            sections.push(("verdicts", Shown::Table(headers, rows.collect())));
         }
-        if let Some(value) = self.input {
-            let value = serde_json::to_string_pretty(&value)?;
-            out += &format!("\nspawned with\n{value}\n");
+        for (title, value) in [("spawned with", self.input), ("output", self.output)] {
+            if let Some(value) = value {
+                sections.push((title, Shown::Json(serde_json::to_string_pretty(&value)?)));
+            }
         }
-        if let Some(value) = self.output {
-            let value = serde_json::to_string_pretty(&value)?;
-            out += &format!("\noutput\n{value}\n");
-        }
-        Ok(out)
+        Ok(sections)
     }
 }
 
+pub enum Shown {
+    /// The headers and the rows.
+    Table(Vec<&'static str>, Vec<Vec<String>>),
+    Json(String),
+}
+
 /// The calls a task made, with what they used when any step recorded it.
-fn steps_table(steps: Vec<StepEntry>) -> String {
+fn steps_table(steps: Vec<StepEntry>) -> Shown {
     let any_usage = steps.iter().any(|s| s.usage.is_some());
     let mut headers = vec!["AT", "ATTEMPT", "STEP", "TOOK"];
     if any_usage {
@@ -169,5 +190,5 @@ fn steps_table(steps: Vec<StepEntry>) -> String {
             row
         })
         .collect();
-    output::table(&headers, &rows)
+    Shown::Table(headers, rows)
 }
