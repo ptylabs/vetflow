@@ -217,3 +217,30 @@ fn a_name_and_a_key_are_checked_before_they_are_kept() {
     let twice = user.run(&["remote", "allow", "bob", &key]);
     assert!(error(&twice).contains("ann already has that key"));
 }
+
+/// Someone who gets a copy of a store sees whose signatures it has, once they know them.
+#[tokio::test]
+async fn a_signature_counts_for_whoever_knows_the_key_also_after_a_denial() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = folder.path().join("store.db");
+    let flow = Flow::new("f").task(Task::new("t", |_| async { Ok(json!(1)) }));
+    Engine::new(&store).run(&flow, json!({})).await.unwrap();
+
+    let auditor = User::new();
+    let verify = || {
+        let store = store.to_str().unwrap();
+        auditor.run(&["--store", store, "verify", "--all", "--json"])
+    };
+    let seen = verify();
+    assert!(!seen.status.success());
+    assert!(error(&seen).contains("1 run has a signature"), "{seen:?}");
+    let seen: Value = serde_json::from_slice(&seen.stdout).unwrap();
+    assert_eq!(seen[0]["intact"], true);
+    assert_eq!(seen[0]["unproven"]["why"], "unknown_key");
+
+    let key = seen[0]["unproven"]["key"].as_str().unwrap();
+    auditor.ok(&["remote", "allow", "ana", key, "--role", "viewer"]);
+    assert!(verify().status.success());
+    auditor.ok(&["remote", "deny", "ana"]);
+    assert!(verify().status.success(), "what ana signed is still hers");
+}

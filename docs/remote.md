@@ -80,7 +80,8 @@ The server prints the key it refused, which helps when you are the one who knock
 
 If a machine is lost, deny it on every server that knew it. To give a user a new key,
 delete the file `identity` in the folder of vetflow, which is
-`~/.local/share/vetflow` on Linux, and allow the new key where it is needed.
+`~/.local/share/vetflow` on Linux, and allow the new key where it is needed. What the
+old one [signed](cli.md#checking-that-a-history-was-not-changed) still counts.
 
 ## Limits
 

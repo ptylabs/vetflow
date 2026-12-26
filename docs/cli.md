@@ -466,6 +466,23 @@ when the newest transitions of a run are missing. Without the run's key, as
 after a shred, it checks everything but the outputs. What this does and does not
 prove is in [Security](security.md#4-integrity-and-audit).
 
+It also checks signatures. What a person asks for, such as an approval or a
+cancellation, is signed with their key, and so is the end of each run with the key of
+the user that ran it. A history that adds up and has a signature that does not count is
+`unproven`, and the command fails too.
+
+```text
+RUN                         HISTORY   PROBLEM
+01MA2Q5M2DJ4VQ1E8ZK0R5W3TN  unproven  the end of the run is signed with a key not known here, 9ab4...07
+```
+
+That is what you see on a copy of a store from another machine until you know the key of
+its owner. `vetflow remote` prints it there, and `vetflow remote allow <name> <key>
+--role viewer` makes it known here. The keys that count are in the file `signers`, next
+to the default store. A key stays there after `vetflow remote deny`, and also your own
+when you replace it, since what it signed before still counts. If a key was stolen, take
+its line out of the file.
+
 ## In scripts
 
 With `--json` every command prints JSON instead of a table, a list of runs for

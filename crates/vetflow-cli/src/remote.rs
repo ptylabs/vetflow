@@ -19,8 +19,8 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::time::{interval, timeout};
-use vetflow_core::CancellationToken;
 use vetflow_core::remote::{self, Channel, Guest, Host, Identity, Known, PublicKey, Role};
+use vetflow_core::{CancellationToken, Signers};
 
 use crate::{Cli, Command, Result, output, serve, this_vetflow};
 
@@ -177,6 +177,8 @@ pub fn remote(store: &Path, action: Option<&RemoteAction>, json: bool) -> Result
             roles.dedup();
             let guest = Guest { key: *key, roles };
             known.allowed.insert(name.clone(), guest);
+            // What they sign counts here also after they are denied.
+            Signers::remember(*key, Some(name))?;
         }
         Some(RemoteAction::Deny { name }) => {
             let gone = known.allowed.remove(name);
