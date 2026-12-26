@@ -30,7 +30,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{CommandFactory, Parser, Subcommand};
-use vetflow_core::{Backfill, Content, Control, Replay, ReplayInfo, RunFilter, RunState, Store};
+use vetflow_core::{
+    Backfill, Collector, Content, Control, Replay, ReplayInfo, RunFilter, RunState, Store,
+};
 
 #[derive(Parser)]
 #[command(name = "vetflow", version, about = "Inspect and control vetflow runs")]
@@ -212,6 +214,12 @@ enum Command {
         /// Keep printing new lines until the attempt, or the task, ends.
         #[arg(long, short)]
         follow: bool,
+    },
+    /// Send a run as a trace to the OpenTelemetry collector that
+    /// `OTEL_EXPORTER_OTLP_ENDPOINT` names, such as one from before it was set.
+    Export {
+        /// Run id or a unique prefix of it.
+        run: String,
     },
     /// Destroy the key of a finished run, so its params, outputs, logs and
     /// reasons can never be read again. Its states, times and history stay,
@@ -536,6 +544,7 @@ fn run(cli: &Cli) -> Result {
         Command::Schedules { restart, project } => {
             run::schedules(&store, restart.as_deref(), project.as_deref(), cli.json)
         }
+        Command::Export { run } => export(&store, run, cli.json),
         Command::Timeline { run, all } => timeline::timeline(&store, run, *all, cli.json),
         Command::Stats {
             flow,
@@ -688,6 +697,22 @@ fn prune(store: &mut Store, older_than: Duration, dry_run: bool, json: bool) -> 
         let outputs = plural(pruned.blobs, "stored output", "stored outputs");
         let events = plural(pruned.events, "event", "events");
         println!("{verb} {runs}, {outputs} and {events}");
+    }
+    Ok(())
+}
+
+/// Sends a run to the collector of the environment, whatever state it is in.
+fn export(store: &Store, run: &str, json: bool) -> Result {
+    let run_id = store.resolve_run(run)?;
+    let collector = Collector::from_env()?.ok_or(
+        "no collector to send it to, set OTEL_EXPORTER_OTLP_ENDPOINT to its address, \
+         such as http://localhost:4318",
+    )?;
+    let spans = collector.export(store, &run_id)?;
+    if json {
+        println!("{}", serde_json::json!({ "id": run_id, "spans": spans }));
+    } else {
+        println!("sent {run_id} with {spans} spans");
     }
     Ok(())
 }
