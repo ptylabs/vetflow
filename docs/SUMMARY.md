@@ -57,6 +57,7 @@
 - [Agents and budgets](design/agents.md)
 - [Runners](design/runners.md)
 - [The protocol of programs](protocol.md)
+- [The format of the store](store-format.md)
 - [Operations](design/operations.md)
 
 # Project
