@@ -51,6 +51,9 @@ of its own.
 cargo add vetflow --features schema
 ```
 
+The `telemetry` feature sends each run as a [trace](traces.md) to the OpenTelemetry
+collector that the environment names, and it is off because it brings an HTTP client.
+
 The command line tool comes in its own crate.
 
 ```sh

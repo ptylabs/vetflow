@@ -28,6 +28,7 @@
 - [Schedules and the daemon](scheduler.md)
 - [Hearing about a run that ended or waits](hooks.md)
 - [Metrics for Prometheus](metrics.md)
+- [Traces for OpenTelemetry](traces.md)
 - [Flows of commands](manifests.md)
 - [The supervisor](supervisor.md)
 - [Watching and steering runs](cli.md)

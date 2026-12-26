@@ -502,6 +502,7 @@ vetflow flows                               # flows that running processes serve
 vetflow schedules [--restart <flow>]        # every schedule, with why those that ended did
 vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # list runs, newest first
 vetflow timeline <run> [--all]              # its tasks as bars over time
+vetflow export <run>                        # send it as a trace to OpenTelemetry
 vetflow stats <flow> [--since 30d] [--project P]  # how its tasks do over many runs
 vetflow show <run>                          # tasks of a run with states and times
 vetflow ui [--port N]                       # the same on a web page of this machine

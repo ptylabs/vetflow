@@ -198,8 +198,11 @@ elsewhere.
 
 ### 7. Telemetry
 
-OpenTelemetry export carries metadata only: names, ids, states, timings,
-cost. Content is opt-in per task and always passes through redaction.
+[Traces for OpenTelemetry](traces.md) are off unless the environment names a
+collector, and carry metadata only, which is names, ids, states, times, tokens and
+cost. Inputs, outputs, logs and the reasons of failures are never read for them, so
+there is nothing to redact. The headers for the collector, which often hold a key,
+are treated as secrets.
 
 ### 8. Handshake and channels
 
