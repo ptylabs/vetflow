@@ -245,7 +245,7 @@ impl Workers {
     }
 
     /// How long a worker may be without a word before its task starts again on
-    /// another, 30 seconds by default. Workers speak every 5.
+    /// another, 30 seconds by default. Workers are asked six times in that time.
     pub fn silence(self, silence: Duration) -> Self {
         Self::new(self.0.address, silence, self.0.given.clone())
     }
@@ -791,7 +791,11 @@ impl Bench {
                 biased;
                 () = shutdown.cancelled() => return,
                 word = channel.recv() => match word {
-                    Ok(Some(Word::Alive)) => {}
+                    Ok(Some(Word::Alive)) => {
+                        if !answer(channel).await {
+                            return;
+                        }
+                    }
                     Ok(Some(Word::Start(start))) => {
                         if !self.attempt(channel, *start).await {
                             return;
@@ -844,7 +848,7 @@ impl Bench {
                 }
                 last = &mut body => break last,
                 word = channel.recv() => match word {
-                    Ok(Some(Word::Alive)) => true,
+                    Ok(Some(Word::Alive)) => answer(channel).await,
                     Ok(Some(Word::Stored { id })) => {
                         if let Some(stored) = saving.remove(&id) {
                             let _: Result<(), ()> = stored.send(());
@@ -874,6 +878,12 @@ impl Bench {
             told => told.is_ok(),
         }
     }
+}
+
+/// Tells the daemon at once that this worker is there, since only the daemon knows how
+/// long it waits to hear it.
+async fn answer(channel: &mut Channel) -> bool {
+    channel.send(&Word::Alive).await.is_ok()
 }
 
 async fn send_log(channel: &mut Channel, lines: &mut std_mpsc::Receiver<LogLine>) -> bool {

@@ -48,6 +48,8 @@ Fixed:
   succeeded.
 - A daemon goes on when its store is busy for a moment.
 - The command line no longer runs out of stack on Windows.
+- With `Workers::silence` under five seconds, a worker with nothing to say was taken for
+  lost.
 
 ## 0.7.1, 2026-12-26
 
