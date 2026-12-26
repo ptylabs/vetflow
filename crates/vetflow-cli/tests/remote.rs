@@ -178,10 +178,6 @@ async fn each_one_does_on_the_other_machine_what_they_were_allowed() {
         "--reason",
         "too \"short\"",
     ]);
-    for flag in ["--draft", "--signed={}"] {
-        let out = guest.run(&["--host", "work", flag, "approve", &answer]);
-        assert!(!out.status.success(), "{flag}");
-    }
 
     owner.ok(&["remote", "deny", "ann"]);
     assert!(!guest.run(&["--host", "work", "runs"]).status.success());

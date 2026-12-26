@@ -574,6 +574,8 @@ fn exit_code(status: ExitStatus) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use vetflow_core::Request;
+
     use super::*;
 
     fn guest(roles: &[Role]) -> Guest {
@@ -692,5 +694,26 @@ mod tests {
         };
         assert_eq!(of("vetflow --host pc runs --json"), "runs --json");
         assert_eq!(of("vetflow runs --host=pc --limit 3"), "runs --limit 3");
+    }
+
+    /// These are for the server to give to the command that it runs.
+    #[test]
+    fn a_guest_cannot_use_what_is_between_the_server_and_its_commands() {
+        let ann = Identity::generate().unwrap();
+        let request = Request {
+            run: "01".into(),
+            action: "approve".into(),
+            task: Some("a".into()),
+            output: None,
+            actor: "bob".into(),
+            reason_id: None,
+            requested_at: 0,
+        };
+        let signed = serde_json::to_string(&request.sign(&ann)).unwrap();
+        assert!(allows(&[Role::Approver], "approve 01/a"));
+        for flag in ["--draft", "--metadata-only", &format!("--signed={signed}")] {
+            let line = format!("{flag} approve 01/a");
+            assert!(!allows(&[Role::Approver], &line), "{flag}");
+        }
     }
 }
