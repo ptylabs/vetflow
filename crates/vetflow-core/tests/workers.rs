@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::net::{SocketAddr, TcpListener};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -44,9 +44,7 @@ impl Shop {
 
     fn with_silence(silence: Duration, flow: Flow) -> Self {
         let store = TempStore::new();
-        let free = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = free.local_addr().unwrap();
-        drop(free);
+        let address = free_address();
         let [ann, bob, eve] = [(); 3].map(|()| Identity::generate().unwrap());
         let guest = |identity: &Identity, role| Guest {
             key: identity.public_key(),
@@ -106,7 +104,10 @@ impl Shop {
                 .start("default", "models", &params, "tester", true)
             {
                 Ok(run) => return run,
-                Err(Error::NotServed { .. }) => pause().await,
+                Err(Error::NotServed { .. }) => {
+                    assert!(!self.daemon.is_finished(), "the daemon stopped");
+                    pause().await;
+                }
                 Err(err) => panic!("{err}"),
             }
         }
@@ -148,6 +149,20 @@ impl Shop {
     async fn close(self) {
         self.stop.cancel();
         self.daemon.await.unwrap().unwrap();
+    }
+}
+
+/// Where nothing listens. The system never gives these ports to a connection or to who
+/// asks for any, so nobody takes it before the daemon does.
+fn free_address() -> SocketAddr {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let first = 20_000 + u16::try_from(std::process::id() % 10_000).unwrap();
+    loop {
+        let port = first + NEXT.fetch_add(1, Ordering::Relaxed);
+        let address = SocketAddr::from(([127, 0, 0, 1], port));
+        if TcpListener::bind(address).is_ok() {
+            return address;
+        }
     }
 }
 
