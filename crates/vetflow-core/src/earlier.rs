@@ -23,7 +23,7 @@ impl EarlierRuns {
         let store = self
             .store
             .as_ref()
-            .ok_or_else(|| TaskError::fatal("a store in memory only has this run"))?;
+            .ok_or_else(|| TaskError::fatal("there is no store here with other runs"))?;
         let store = Store::open(store)?;
         let labels = store.last_labels(run_id, task)?;
         if let Some(label) = labels.iter().find(|label| !self.labels.contains(label)) {

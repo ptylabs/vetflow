@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -19,7 +18,7 @@ use crate::budget::{Account, Accounts, AttemptUse, Declared, INTERRUPTED, Spent}
 use crate::channel::RunKey;
 use crate::events::Heard;
 use crate::flow::{Inner, Planned};
-use crate::flow::{Plan, Retry, RunIf, TaskCtx, TaskError, is_instance, panic_message};
+use crate::flow::{Plan, Retry, RunIf, TaskCtx, TaskError, TaskFn, is_instance, panic_message};
 use crate::hooks;
 use crate::journal::{Journal, SaveStep};
 use crate::logs::{LogLine, Logger};
@@ -31,7 +30,7 @@ use crate::verify::NewVerdict;
 use crate::wake::{Doorbell, rung};
 use crate::{
     Budget, EarlierRuns, Error, Flow, HistoryEntry, Map, OnReject, Replay, RunState, Secret,
-    SecretRef, Spawner, Store, Task, TaskState, Turns, Verdict, VerifyCtx, WaitFor,
+    SecretRef, Spawner, Store, Task, TaskState, Turns, Verdict, VerifyCtx, WaitFor, Workers,
 };
 
 const SCHEDULER: &str = "scheduler";
@@ -47,6 +46,7 @@ pub struct Engine {
     pub(crate) store_path: PathBuf,
     poll: Duration,
     lease: Duration,
+    pub(crate) workers: Option<Workers>,
 }
 
 /// Result of a run. `paused` and `waiting` runs are left for a person to
@@ -70,6 +70,7 @@ impl Engine {
             store_path: store_path.into(),
             poll: Duration::from_millis(250),
             lease: Duration::from_secs(30),
+            workers: None,
         }
     }
 
@@ -110,6 +111,7 @@ impl Engine {
         let replay = replay.transpose()?.map(Arc::new);
         let mut exec = Exec::new(store, flow, plan, run_id.into(), params, self.poll, lease);
         exec.replay = replay;
+        exec.workers.clone_from(&self.workers);
         Ok(exec)
     }
 
@@ -533,6 +535,8 @@ struct Exec<'f> {
     earlier: Vec<AttemptUse>,
     /// For a replay, the run it takes its answers from.
     replay: Option<Arc<Replaying>>,
+    /// The other machines that run tasks of this process.
+    workers: Option<Workers>,
 }
 
 fn belongs_to(store: &Store, run_id: &str, flow: &Flow) -> Result<(), Error> {
@@ -610,6 +614,7 @@ impl<'f> Exec<'f> {
             accounts: HashMap::new(),
             earlier: Vec::new(),
             replay: None,
+            workers: None,
         }
     }
 
@@ -2309,11 +2314,13 @@ impl<'f> Exec<'f> {
         let secrets = Arc::new(OnceLock::new());
         let to_redact = Arc::clone(&secrets);
         let sources = task.secrets.clone();
-        let body = Arc::clone(&task.body);
+        let body = self.body_of(i);
+        // Those of a task for another machine are read there.
+        let has_no_secrets = replays_only || task.on.is_some();
         let work = async move {
             // A secret that cannot be read fails the attempt like an error in
             // the body, so retries apply to it too.
-            ctx.secrets = match replays_only {
+            ctx.secrets = match has_no_secrets {
                 true => without_values(sources),
                 false => read_secrets(sources).await?,
             };
@@ -2376,6 +2383,28 @@ impl<'f> Exec<'f> {
             turns: Some(turns),
         };
         Ok(())
+    }
+
+    /// What runs task `i`, which is its own body or a worker.
+    fn body_of(&self, i: usize) -> TaskFn {
+        let task = self.nodes[i].task;
+        let Some(label) = task.on.clone() else {
+            return Arc::clone(&task.body);
+        };
+        let (workers, task) = (self.workers.clone(), task.clone());
+        let (project, flow) = (self.flow.project.clone(), self.flow.name.clone());
+        Arc::new(move |ctx| {
+            let (workers, task, label) = (workers.clone(), task.clone(), label.clone());
+            let (project, flow) = (project.clone(), flow.clone());
+            Box::pin(async move {
+                let workers = workers.ok_or_else(|| {
+                    TaskError::fatal(format!(
+                        "it is for a worker with `{label}`, and only a daemon that waits for workers has them"
+                    ))
+                })?;
+                workers.run(&label, &task, (&project, &flow), &ctx).await
+            })
+        })
     }
 
     /// What task `i` has got of the event it waits for. It is an error of the task when
@@ -2553,7 +2582,7 @@ impl<'f> Exec<'f> {
             .collect();
         let ends_schedule = spawner
             .as_ref()
-            .is_some_and(|spawner| spawner.ends_schedule.load(Ordering::Relaxed));
+            .is_some_and(|spawner| spawner.ends_schedule());
         let spawned: Vec<Request> = spawner
             .map(|spawner| spawner.take())
             .unwrap_or_default()
@@ -3205,7 +3234,7 @@ fn without_values(sources: BTreeMap<String, SecretRef>) -> BTreeMap<String, Arc<
 
 /// Reads the secrets of a task away from the scheduler, since a locked keyring
 /// may wait for someone to type its password.
-async fn read_secrets(
+pub(crate) async fn read_secrets(
     sources: BTreeMap<String, SecretRef>,
 ) -> Result<BTreeMap<String, Arc<Secret>>, TaskError> {
     if sources.is_empty() {

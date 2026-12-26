@@ -5,7 +5,6 @@
 //! keys it was told of, and runs what each one asks for as a `vetflow` of its own
 //! next to the store, once it has checked that the roles of that key allow it.
 
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -14,14 +13,14 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::time::{interval, timeout};
 use vetflow_core::CancellationToken;
-use vetflow_core::remote::{self, Channel, Identity, PublicKey};
+use vetflow_core::remote::{self, Channel, Guest, Host, Identity, Known, PublicKey, Role};
 
 use crate::{Cli, Command, Result, output, serve, this_vetflow};
 
@@ -41,26 +40,25 @@ pub enum RemoteAction {
     /// Doing it again replaces their key and their roles.
     Allow {
         /// A name for them, which the history shows for what they do.
-        #[arg(value_parser = parse_name)]
+        #[arg(value_parser = Known::parse_name)]
         name: String,
         /// Their key, which `vetflow remote` prints on their machine.
-        #[arg(value_parser = parse_key)]
-        key: String,
-        /// What they may do. Give it once per role.
-        #[arg(long, value_enum, default_value = "viewer")]
+        key: PublicKey,
+        /// What they may do, any of viewer, reader, operator, approver and
+        /// worker. Give it once per role.
+        #[arg(long, default_value = "viewer")]
         role: Vec<Role>,
     },
     /// Stop letting them in. What they have running ends within seconds.
     Deny { name: String },
     /// Remember another machine under a name, for `--host`.
     Add {
-        #[arg(value_parser = parse_name)]
+        #[arg(value_parser = Known::parse_name)]
         name: String,
         /// Its address and port, such as `minipc.lan:8401`.
         address: String,
         /// Its key, which `vetflow remote` prints there.
-        #[arg(value_parser = parse_key)]
-        key: String,
+        key: PublicKey,
     },
     /// Forget a machine.
     Forget { name: String },
@@ -71,19 +69,6 @@ pub enum RemoteAction {
         #[arg(long, value_name = "[ADDRESS:]PORT", value_parser = crate::parse_address)]
         listen: SocketAddr,
     },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, ValueEnum, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    /// See states, times and costs, without any content.
-    Viewer,
-    /// Also see parameters, outputs, logs and reasons.
-    Reader,
-    /// Also start, pause, resume, cancel, retry and replay runs.
-    Operator,
-    /// Also approve and reject outputs, without what an operator does.
-    Approver,
 }
 
 /// What a command needs of whoever asks for it from another machine.
@@ -138,74 +123,19 @@ fn needs(command: &Command) -> Needs {
     }
 }
 
-/// What this user knows of other machines, in `remote.json` of their folder.
-#[derive(Default, Serialize, Deserialize)]
-struct Known {
-    /// The machines that `--host` reaches.
-    #[serde(default)]
-    hosts: BTreeMap<String, Host>,
-    /// Who may use the store of this one.
-    #[serde(default)]
-    allowed: BTreeMap<String, Guest>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Host {
-    address: String,
-    key: String,
-}
-
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-struct Guest {
-    key: String,
-    roles: Vec<Role>,
-}
-
-impl Guest {
-    fn may(&self, needs: Needs) -> bool {
-        match needs {
-            Needs::Any => true,
-            Needs::Role(role) => self.roles.contains(&role),
-            Needs::BeingThere => false,
-        }
-    }
-
-    /// Whoever starts a run or judges an output has to see what is in it.
-    fn sees_content(&self) -> bool {
-        self.roles.iter().any(|role| *role != Role::Viewer)
+/// Whether the roles of `guest` allow it.
+fn may(guest: &Guest, needs: Needs) -> bool {
+    match needs {
+        Needs::Any => guest.roles.iter().any(|role| *role != Role::Worker),
+        Needs::Role(role) => guest.roles.contains(&role),
+        Needs::BeingThere => false,
     }
 }
 
-impl Known {
-    fn file() -> Result<PathBuf> {
-        Ok(vetflow_core::user_folder()?.join("remote.json"))
-    }
-
-    fn read() -> Result<Self> {
-        let file = Self::file()?;
-        match std::fs::read_to_string(&file) {
-            Ok(text) => Ok(serde_json::from_str(&text)
-                .map_err(|err| format!("cannot read {}: {err}", file.display()))?),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(err) => Err(format!("cannot read {}: {err}", file.display()).into()),
-        }
-    }
-
-    /// Replaces the file whole, since a server may read it at any moment.
-    fn write(&self) -> Result {
-        let file = Self::file()?;
-        let draft = file.with_extension(format!("{}.tmp", std::process::id()));
-        std::fs::write(&draft, serde_json::to_string_pretty(self)?)?;
-        std::fs::rename(&draft, &file)?;
-        Ok(())
-    }
-
-    fn guest(&self, key: &PublicKey) -> Option<(String, Guest)> {
-        let key = key.to_string();
-        let mut all = self.allowed.iter();
-        let (name, guest) = all.find(|(_, guest)| guest.key == key)?;
-        Some((name.clone(), guest.clone()))
-    }
+/// Whoever starts a run or judges an output has to see what is in it.
+fn sees_content(guest: &Guest) -> bool {
+    let sees = |role| matches!(role, Role::Reader | Role::Operator | Role::Approver);
+    guest.roles.iter().copied().any(sees)
 }
 
 /// The client asks once, and the server answers until the command ends.
@@ -232,11 +162,6 @@ enum Answer {
     },
 }
 
-fn identity() -> Result<Identity> {
-    let file = vetflow_core::user_folder()?.join("identity");
-    Ok(Identity::at(&file).map_err(|err| format!("your key: {err}"))?)
-}
-
 pub fn remote(store: &Path, action: Option<&RemoteAction>, json: bool) -> Result {
     let mut known = Known::read()?;
     match action {
@@ -250,10 +175,7 @@ pub fn remote(store: &Path, action: Option<&RemoteAction>, json: bool) -> Result
             let mut roles = role.clone();
             roles.sort();
             roles.dedup();
-            let guest = Guest {
-                key: key.clone(),
-                roles,
-            };
+            let guest = Guest { key: *key, roles };
             known.allowed.insert(name.clone(), guest);
         }
         Some(RemoteAction::Deny { name }) => {
@@ -263,7 +185,7 @@ pub fn remote(store: &Path, action: Option<&RemoteAction>, json: bool) -> Result
         Some(RemoteAction::Add { name, address, key }) => {
             let host = Host {
                 address: address.clone(),
-                key: key.clone(),
+                key: *key,
             };
             known.hosts.insert(name.clone(), host);
         }
@@ -278,7 +200,7 @@ pub fn remote(store: &Path, action: Option<&RemoteAction>, json: bool) -> Result
 
 /// Prints the key of this user and what they know of other machines.
 fn status(known: &Known, json: bool) -> Result {
-    let key = identity()?.public_key().to_string();
+    let key = Identity::of_user()?.public_key().to_string();
     if json {
         let out = serde_json::json!({
             "key": key, "hosts": known.hosts, "allowed": known.allowed,
@@ -294,7 +216,11 @@ fn status(known: &Known, json: bool) -> Result {
     }
     if !known.allowed.is_empty() {
         let row = |(name, guest): (&String, &Guest)| {
-            vec![name.clone(), role_names(&guest.roles), guest.key.clone()]
+            vec![
+                name.clone(),
+                role_names(&guest.roles),
+                guest.key.to_string(),
+            ]
         };
         let rows: Vec<_> = known.allowed.iter().map(row).collect();
         print!("\n{}", output::table(&["ALLOWED", "ROLES", "KEY"], &rows));
@@ -303,12 +229,8 @@ fn status(known: &Known, json: bool) -> Result {
 }
 
 fn role_names(roles: &[Role]) -> String {
-    let names: Vec<String> = roles.iter().map(role_name).collect();
+    let names: Vec<String> = roles.iter().map(Role::to_string).collect();
     names.join(", ")
-}
-
-fn role_name(role: &Role) -> String {
-    format!("{role:?}").to_lowercase()
 }
 
 /// Runs the command of `cli` on the machine called `host`, and returns its exit code.
@@ -348,12 +270,11 @@ fn without_host(args: &[OsString]) -> Result<Vec<String>> {
 }
 
 async fn converse(machine: &Host, ask: &Ask) -> Result<u8> {
-    let identity = identity()?;
+    let identity = Identity::of_user()?;
     let stream = timeout(PATIENCE, TcpStream::connect(&machine.address))
         .await
         .map_err(|_| "it does not answer")??;
-    let key = machine.key.parse()?;
-    let mut channel = timeout(PATIENCE, remote::connect(stream, &identity, &key))
+    let mut channel = timeout(PATIENCE, remote::connect(stream, &identity, &machine.key))
         .await
         .map_err(|_| "it does not answer")??;
     channel.send(ask).await?;
@@ -376,7 +297,7 @@ async fn converse(machine: &Host, ask: &Ask) -> Result<u8> {
 
 fn serve(store: &Path, listen: SocketAddr) -> Result {
     let door = Arc::new(Door {
-        identity: identity()?,
+        identity: Identity::of_user()?,
         store: std::path::absolute(store)?,
         vetflow: this_vetflow()?,
     });
@@ -472,7 +393,7 @@ impl Door {
         let mut command = tokio::process::Command::new(&self.vetflow[0]);
         command.args(&self.vetflow[1..]);
         command.arg("--store").arg(&self.store);
-        if !guest.sees_content() {
+        if !sees_content(guest) {
             command.arg("--metadata-only");
         }
         let mut child = command
@@ -529,13 +450,13 @@ fn checked(args: &[String], guest: &Guest) -> std::result::Result<String, (Strin
         ));
     }
     let needs = needs(&cli.command);
-    if guest.may(needs) {
+    if may(guest, needs) {
         return Ok(command_name(args));
     }
     let why = match needs {
         Needs::Role(role) => format!(
             "this needs the role {}, and yours there is {}",
-            role_name(&role),
+            role,
             role_names(&guest.roles)
         ),
         _ => "this command only works on the machine itself".into(),
@@ -585,33 +506,18 @@ fn exit_code(status: ExitStatus) -> u8 {
         .unwrap_or(1)
 }
 
-fn parse_name(text: &str) -> std::result::Result<String, String> {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "-_.@".contains(c);
-    if text.is_empty() || text.len() > 64 || !text.chars().all(plain) {
-        return Err("a name is made of letters, digits, `-`, `_`, `.` and `@`".into());
-    }
-    Ok(text.to_owned())
-}
-
-fn parse_key(text: &str) -> std::result::Result<String, String> {
-    let key: PublicKey = text.parse().map_err(
-        |_| "a key is 64 hexadecimal digits, as `vetflow remote` prints it on the other machine",
-    )?;
-    Ok(key.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn guest(roles: &[Role]) -> Guest {
         Guest {
-            key: String::new(),
+            key: Identity::generate().unwrap().public_key(),
             roles: roles.to_vec(),
         }
     }
 
-    fn may(roles: &[Role], line: &str) -> bool {
+    fn allows(roles: &[Role], line: &str) -> bool {
         let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
         checked(&args, &guest(roles)).is_ok()
     }
@@ -666,7 +572,8 @@ mod tests {
 
     #[test]
     fn each_role_does_what_is_its_own_and_nothing_else() {
-        use Role::{Approver, Operator, Reader, Viewer};
+        use Role::{Approver, Operator, Reader, Viewer, Worker};
+        assert!(!LOOK.iter().any(|line| allows(&[Worker], line)));
         let everyone: [&[Role]; 5] = [
             &[Viewer],
             &[Reader],
@@ -676,28 +583,28 @@ mod tests {
         ];
         for roles in everyone {
             for line in LOOK {
-                assert!(may(roles, line), "{roles:?} {line}");
+                assert!(allows(roles, line), "{roles:?} {line}");
             }
             for line in OPERATE {
                 assert_eq!(
-                    may(roles, line),
+                    allows(roles, line),
                     roles.contains(&Operator),
                     "{roles:?} {line}"
                 );
             }
             for line in APPROVE {
                 assert_eq!(
-                    may(roles, line),
+                    allows(roles, line),
                     roles.contains(&Approver),
                     "{roles:?} {line}"
                 );
             }
             for line in NEVER {
-                assert!(!may(roles, line), "{roles:?} {line}");
+                assert!(!allows(roles, line), "{roles:?} {line}");
             }
         }
-        assert!(!guest(&[Viewer]).sees_content());
-        assert!(guest(&[Viewer, Approver]).sees_content());
+        assert!(!sees_content(&guest(&[Viewer, Worker])));
+        assert!(sees_content(&guest(&[Viewer, Approver])));
     }
 
     #[test]

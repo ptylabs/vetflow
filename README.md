@@ -143,7 +143,8 @@ def summarize(extract: list[Doc], feedback: vf.Feedback) -> Summary:
 
 - Not a visual workflow builder. Flows are code, plus TOML manifests for
   flows made only of commands.
-- Not a distributed cluster. One process, one machine, first.
+- Not a distributed cluster. One process on one machine decides, and others can
+  [run some of its tasks](docs/workers.md).
 - Not tied to Python. The same core is a Rust crate, and tasks can run any
   executable.
 

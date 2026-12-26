@@ -339,6 +339,7 @@ class Task:
         retry_delay: float | None = None,
         timeout: float | None = None,
         pool: Pool | None = None,
+        on: str | None = None,
         budget: Budget | None = None,
         version: str | None = None,
         depends_on: Dependency | Iterable[Dependency] = (),
@@ -365,6 +366,7 @@ class Task:
         if pool is not None and not isinstance(pool, Pool):
             raise TypeError(f"{self.name}: pool takes vf.pool(...), not {pool!r}")
         self.pool = pool
+        self.on = on
         self.budget = _checked_budget(self.name, budget)
         verify = list(verify)
         for verifier in verify:
@@ -494,6 +496,7 @@ def task(
     retry_delay: float | None = None,
     timeout: float | None = None,
     pool: Pool | None = None,
+    on: str | None = None,
     budget: Budget | None = None,
     version: str | None = None,
     depends_on: Dependency | Iterable[Dependency] = (),
@@ -521,6 +524,7 @@ def task(  # type: ignore[misc]
     retry_delay: float | None = None,
     timeout: float | None = None,
     pool: Pool | None = None,
+    on: str | None = None,
     budget: Budget | None = None,
     version: str | None = None,
     depends_on: Dependency | Iterable[Dependency] = (),
@@ -543,7 +547,9 @@ def task(  # type: ignore[misc]
     error or a timeout, with ``timeout`` in seconds. ``retry_delay`` is the
     wait in seconds before the first retry, 0.2 unless set, and it doubles
     after each failure. ``pool``, made with ``vf.pool``, makes each attempt wait
-    for a slot that it shares with other runs. ``budget``, made with
+    for a slot that it shares with other runs. ``on``, such as ``"gpu"``, runs the
+    function on another machine, one where ``vf.work`` takes tasks with that name.
+    ``budget``, made with
     ``vf.budget``, limits what all the attempts of the task may use together, and
     using it up is not retried. ``version`` replaces the hash of the function's
     source in the cache key. ``depends_on`` adds tasks that must finish
@@ -598,6 +604,7 @@ def task(  # type: ignore[misc]
             retry_delay=retry_delay,
             timeout=timeout,
             pool=pool,
+            on=on,
             budget=budget,
             version=version,
             depends_on=depends_on,
@@ -1258,6 +1265,7 @@ def serve(
     store: str | os.PathLike[str] | None = None,
     max_runs: int | None = None,
     metrics: int | str | None = None,
+    workers: int | str | None = None,
 ) -> None:
     """Keeps the flows going until Ctrl-C or SIGTERM.
 
@@ -1268,14 +1276,56 @@ def serve(
     ``metrics`` is a port of this machine where Prometheus can read how the flows
     do, at ``/metrics``, or an address such as ``"0.0.0.0:9464"`` for others to
     reach it. They have the names of flows and tasks and no content.
+
+    ``workers`` is an address such as ``"0.0.0.0:8402"``, or a port of this
+    machine, where the machines that ``vetflow remote allow`` let in with the role
+    ``worker`` connect with ``vf.work`` to run the tasks that have ``on``.
     """
     if max_runs is not None and max_runs < 1:
         raise ValueError(f"max_runs must be at least 1, not {max_runs}")
     flows = list(flows)
-    address = f"127.0.0.1:{metrics}" if isinstance(metrics, int) else metrics
+    with _until_stopped():
+        _core.serve(flows, store, max_runs, _address(metrics), _address(workers))
+
+
+def _address(place: int | str | None) -> str | None:
+    """A port alone is one that only this machine reaches."""
+    return f"127.0.0.1:{place}" if isinstance(place, int) else place
+
+
+def work(
+    flows: Iterable[Flow],
+    *,
+    host: str,
+    port: int | None = None,
+    takes: str | Iterable[str],
+    slots: int = 1,
+) -> None:
+    """Runs tasks for a ``vf.serve`` on another machine, until Ctrl-C or SIGTERM.
+
+    It takes the tasks of ``flows`` whose ``on`` is in ``takes``, up to ``slots`` at
+    a time. ``host`` is the name that ``vetflow remote add`` gave to the other
+    machine, and ``port`` is where it waits for workers, unless that is the port it
+    was added with.
+
+    Both sides need the same flows, since the code of the tasks does not travel. A
+    task whose code is different here is left for another worker. The inputs, the
+    output, the log and the steps do travel, encrypted, and the secrets of a task are
+    read here. On a stop, the tasks it has get up to 10 seconds and then start again
+    on another worker.
+    """
+    if slots < 1:
+        raise ValueError(f"slots must be at least 1, not {slots}")
+    with _until_stopped():
+        _core.work(list(flows), host, port, names(takes), slots)
+
+
+@contextlib.contextmanager
+def _until_stopped() -> Iterator[None]:
+    """Ends the block on Ctrl-C or SIGTERM."""
     previous = _raise_on_sigterm()
     try:
-        _core.serve(flows, store, max_runs, address)
+        yield
     except (KeyboardInterrupt, _Terminated):
         pass
     finally:
@@ -1284,11 +1334,11 @@ def serve(
 
 
 class _Terminated(Exception):
-    """Raised by the SIGTERM handler that ``serve`` installs."""
+    """Raised by the SIGTERM handler that ``serve`` and ``work`` install."""
 
 
 def _raise_on_sigterm() -> Any:
-    """Makes SIGTERM stop ``serve`` like Ctrl-C and returns the old handler, or
+    """Makes SIGTERM stop them like Ctrl-C and returns the old handler, or
     ``None`` off the main thread, where handlers cannot be set.
     """
 
@@ -1372,6 +1422,7 @@ class _Spec:
         self.retry_delay = task.retry_delay
         self.timeout = task.timeout
         self.pool = task.pool
+        self.on = task.on
         self.budget = task.budget
         self.cache = task.cache
         self.version = task.version

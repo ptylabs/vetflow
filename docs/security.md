@@ -215,6 +215,7 @@ the `snow` crate.
 | --- | --- | --- | --- |
 | Runner | `process` or `container` task | Engine | Engine key per run; task proves itself with an attempt token |
 | Remote | `vetflow --host` | `vetflow remote serve` | One per user, each known beforehand by the other side |
+| Worker | `vf.work` | `vf.serve` with `workers` | One per user, each known beforehand by the other side |
 
 Runner handshake:
 
@@ -258,6 +259,10 @@ Control plane on top of it:
 - [`vetflow remote serve`](remote.md) gives other machines the commands of the CLI
   over the same handshake, with a pinned key on each side. It only listens where it
   is told to.
+- [Workers](workers.md) are other machines that run tasks. One receives what its tasks
+  read and nothing else of the store. It reads the secrets of those tasks itself, so
+  they never go over the network, and takes them out of what it sends back. Whoever
+  has the key of a worker decides what its tasks return, so a verifier is worth having.
 - An HTTP API for external tools, if added, uses mutual TLS (rustls).
 - Roles: `viewer` (metadata), `reader` (content), `operator` (pause, cancel,
   retry), `approver` (approval gates), bound to the identity key. A viewer is served

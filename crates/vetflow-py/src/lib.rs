@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::IsTerminal;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,11 +16,12 @@ use pyo3::prelude::*;
 use pyo3::types::{PyCFunction, PyDict, PyString, PyTuple};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
+use vetflow_core::remote::Known;
 use vetflow_core::{
     After, Allow, Backfill, Budget, CancellationToken, Daemon, EarlierRuns, Engine, Error, Event,
     Flow, Journal, Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Process,
     Replay, RunIf, RunReport, Schedule, SecretRef, Spawned, Spawner, Step, Task, TaskCtx,
-    TaskError, Turn, Turns, Usage, Verdict, VerifyCtx, WaitFor, Wasm,
+    TaskError, Turn, Turns, Usage, Verdict, VerifyCtx, WaitFor, Wasm, Worker, Workers,
 };
 
 create_exception!(
@@ -72,6 +74,7 @@ struct TaskSpec {
     retry_delay: Option<f64>,
     timeout: Option<f64>,
     pool: Option<PoolSpec>,
+    on: Option<String>,
     budget: Option<BudgetSpec>,
     cache: bool,
     version: String,
@@ -604,13 +607,14 @@ fn ended(report: RunReport) -> PyResult<Report> {
 /// Runs the flows until a Python signal handler raises, usually
 /// `KeyboardInterrupt`, then stops the daemon and raises that exception.
 #[pyfunction]
-#[pyo3(signature = (flows, store, max_runs, metrics))]
+#[pyo3(signature = (flows, store, max_runs, metrics, workers))]
 fn serve(
     py: Python<'_>,
     flows: Vec<FlowSpec>,
     store: Option<PathBuf>,
     max_runs: Option<usize>,
     metrics: Option<String>,
+    workers: Option<String>,
 ) -> PyResult<()> {
     log_to_stderr();
     let mut daemon = Daemon::new(Engine::new(store_or_default(store)?));
@@ -618,12 +622,10 @@ fn serve(
         daemon = daemon.max_runs(max_runs);
     }
     if let Some(address) = metrics {
-        let address = address.parse().map_err(|_| {
-            PyValueError::new_err(format!(
-                "metrics must be a port or an address such as '127.0.0.1:9464', not {address:?}"
-            ))
-        })?;
-        daemon = daemon.metrics(address);
+        daemon = daemon.metrics(socket_address("metrics", &address)?);
+    }
+    if let Some(address) = workers {
+        daemon = daemon.workers(Workers::at(socket_address("workers", &address)?));
     }
     for spec in flows {
         let schedules = spec
@@ -634,8 +636,52 @@ fn serve(
         daemon = daemon.flow(build_flow(spec)?, schedules);
     }
     let shutdown = CancellationToken::new();
+    until_interrupted(py, &shutdown, daemon.run(shutdown.clone()))
+}
+
+/// Runs tasks for the daemon of another machine, until a signal like [`serve`].
+#[pyfunction]
+#[pyo3(signature = (flows, host, port, takes, slots))]
+fn work(
+    py: Python<'_>,
+    flows: Vec<FlowSpec>,
+    host: &str,
+    port: Option<u16>,
+    takes: Vec<String>,
+    slots: usize,
+) -> PyResult<()> {
+    log_to_stderr();
+    let known = Known::read().map_err(to_py_err)?;
+    let mut host = known.host(host).map_err(to_py_err)?;
+    if let Some(port) = port {
+        host = host.at_port(port);
+    }
+    let mut worker = Worker::new(host.address, host.key)
+        .takes(takes)
+        .slots(slots);
+    for spec in flows {
+        worker = worker.flow(build_flow(spec)?);
+    }
+    let shutdown = CancellationToken::new();
+    until_interrupted(py, &shutdown, worker.run(shutdown.clone()))
+}
+
+fn socket_address(option: &str, address: &str) -> PyResult<SocketAddr> {
+    address.parse().map_err(|_| {
+        PyValueError::new_err(format!(
+            "{option} must be a port or an address such as '127.0.0.1:9464', not {address:?}"
+        ))
+    })
+}
+
+/// Runs `work` until a Python signal handler raises, and then lets it end before
+/// raising that exception.
+fn until_interrupted(
+    py: Python<'_>,
+    shutdown: &CancellationToken,
+    work: impl Future<Output = Result<(), Error>> + Send,
+) -> PyResult<()> {
     block_on(py, async {
-        let work = daemon.run(shutdown.clone());
         tokio::pin!(work);
         tokio::select! {
             result = &mut work => result.map_err(to_py_err),
@@ -981,6 +1027,9 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
             .map_err(|err| PyValueError::new_err(format!("invalid timeout: {err}")))?;
         task = task.timeout(timeout);
     }
+    if let Some(label) = spec.on {
+        task = task.on(label);
+    }
     if let Some(pool) = spec.pool {
         task = task.pool(self::pool(pool)?);
     }
@@ -1274,6 +1323,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(replay, m)?)?;
     m.add_function(wrap_pyfunction!(backfill, m)?)?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
+    m.add_function(wrap_pyfunction!(work, m)?)?;
     m.add_function(wrap_pyfunction!(send_event, m)?)?;
     m.add_function(wrap_pyfunction!(cli, m)?)?;
     m.add_function(wrap_pyfunction!(to_mermaid, m)?)?;

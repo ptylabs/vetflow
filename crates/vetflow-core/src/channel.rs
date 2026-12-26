@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::time::Instant;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -22,7 +23,7 @@ use serde_json::Value;
 use snow::params::NoiseParams;
 use snow::{Builder, HandshakeState, TransportState};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::journal::StepCtx;
 use crate::{TaskError, Usage};
@@ -167,10 +168,29 @@ pub(crate) fn params() -> NoiseParams {
 }
 
 pub struct Channel<S> {
-    pub(crate) stream: S,
-    pub(crate) noise: TransportState,
+    stream: S,
+    noise: TransportState,
     /// The protocol version both sides agreed on.
     pub version: u32,
+    /// What has arrived and is not a whole frame yet, and the frames of a message
+    /// that is not whole yet, so that a `recv` that is dropped loses nothing.
+    arrived: Vec<u8>,
+    message: Zeroizing<Vec<u8>>,
+    /// When the last bytes arrived, also those of a message that is not whole yet.
+    pub(crate) heard_at: Instant,
+}
+
+impl<S> Channel<S> {
+    pub(crate) fn new(stream: S, noise: TransportState, version: u32) -> Self {
+        Self {
+            stream,
+            noise,
+            version,
+            arrived: Vec::new(),
+            message: Zeroizing::default(),
+            heard_at: Instant::now(),
+        }
+    }
 }
 
 /// The engine side. Accepts only a task that presents `token` and speaks a
@@ -227,11 +247,7 @@ where
     let mut buf = vec![0; MAX_FRAME];
     let len = noise.write_message(&welcome, &mut buf)?;
     write_frame(&mut stream, &buf[..len]).await?;
-    Ok(Channel {
-        stream,
-        noise: noise.into_transport_mode()?,
-        version,
-    })
+    Ok(Channel::new(stream, noise.into_transport_mode()?, version))
 }
 
 /// The task side: reads the bootstrap and opens the channel to the engine.
@@ -328,11 +344,8 @@ where
             "the engine chose a version this task does not speak",
         ));
     }
-    Ok(Channel {
-        stream,
-        noise: noise.into_transport_mode()?,
-        version: welcome.version,
-    })
+    let noise = noise.into_transport_mode()?;
+    Ok(Channel::new(stream, noise, welcome.version))
 }
 
 pub(crate) fn read_handshake(
@@ -434,7 +447,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     }
 
     /// Receives the next message, or `None` once the other side has closed
-    /// the channel between messages.
+    /// the channel between messages. Dropping it before it ends loses nothing.
     pub async fn recv(&mut self) -> Result<Option<Message>, ChannelError> {
         self.recv_json().await
     }
@@ -442,32 +455,56 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     pub(crate) async fn recv_json<T: DeserializeOwned>(
         &mut self,
     ) -> Result<Option<T>, ChannelError> {
-        let mut message = Vec::new();
-        let mut plain = vec![0; MAX_FRAME];
-        loop {
-            let Some(frame) = read_frame(&mut self.stream).await? else {
-                if message.is_empty() {
-                    return Ok(None);
+        while !self.read_arrived_frames()? {
+            match self.stream.read_buf(&mut self.arrived).await {
+                Ok(0) => {}
+                Ok(_) => {
+                    self.heard_at = Instant::now();
+                    continue;
                 }
-                return Err(refused("the channel closed in the middle of a message"));
+                Err(err) if closed(&err) => {}
+                Err(err) => return Err(err.into()),
+            }
+            if self.arrived.is_empty() && self.message.is_empty() {
+                return Ok(None);
+            }
+            return Err(refused("the channel closed in the middle of a message"));
+        }
+        let message = std::mem::take(&mut self.message);
+        Ok(Some(serde_json::from_slice(&message)?))
+    }
+
+    /// Decrypts the whole frames that have arrived up to the end of a message, and
+    /// says whether there was one.
+    fn read_arrived_frames(&mut self) -> Result<bool, ChannelError> {
+        let mut read = 0;
+        let mut whole = false;
+        let mut plain = vec![0; MAX_FRAME];
+        while !whole {
+            let Some(frame) = first_frame(&self.arrived[read..]) else {
+                break;
             };
-            let len = self.noise.read_message(&frame, &mut plain)?;
+            let len = self.noise.read_message(frame, &mut plain)?;
+            read += 2 + frame.len();
             let (&last, part) = plain[..len]
                 .split_first()
                 .ok_or_else(|| refused("an empty frame"))?;
-            if message.len() + part.len() > MAX_MESSAGE {
+            if self.message.len() + part.len() > MAX_MESSAGE {
                 return Err(refused("the message is over 64 MiB"));
             }
-            message.extend_from_slice(part);
-            if last == 1 {
-                break;
-            }
+            self.message.extend_from_slice(part);
+            whole = last == 1;
         }
         plain.zeroize();
-        let parsed = serde_json::from_slice(&message);
-        message.zeroize();
-        Ok(Some(parsed?))
+        self.arrived.drain(..read);
+        Ok(whole)
     }
+}
+
+/// The first frame in `bytes`, once all of it is there.
+fn first_frame(bytes: &[u8]) -> Option<&[u8]> {
+    let (len, rest) = bytes.split_first_chunk()?;
+    rest.get(..usize::from(u16::from_be_bytes(*len)))
 }
 
 pub(crate) fn refused(why: &str) -> ChannelError {
