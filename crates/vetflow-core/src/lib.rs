@@ -9,6 +9,7 @@ mod daemon;
 mod divert;
 mod earlier;
 mod engine;
+mod events;
 mod flow;
 mod hooks;
 mod journal;
@@ -76,6 +77,8 @@ pub enum Error {
     InvalidBackfill(String),
     #[error("invalid schedule {0}")]
     InvalidSchedule(String),
+    #[error("invalid event {0}")]
+    InvalidEvent(String),
     #[error("cannot serve the metrics at {0}")]
     Metrics(String),
     #[error("no running process serves the flow {flow} of project {project}")]

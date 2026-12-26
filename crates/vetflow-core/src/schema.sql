@@ -217,9 +217,30 @@ CREATE TABLE triggers (
     -- For one that waits for runs of a flow to end, the last transition it has
     -- looked at, and the ids of those that count so far, as a JSON array.
     seen       INTEGER NOT NULL DEFAULT 0,
+    seen_event INTEGER NOT NULL DEFAULT 0,  -- for one that events start, the last it received
     after_runs TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (project, flow, name)
 );
+
+-- What was sent with `vetflow event`, kept until it is pruned so that every flow
+-- receives it, also one whose daemon was not running.
+CREATE TABLE events (
+    seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+    project  TEXT NOT NULL,
+    name     TEXT NOT NULL,
+    data     BLOB NOT NULL,                 -- JSON, sealed with a key made from id_key
+    actor    TEXT NOT NULL,
+    at       INTEGER NOT NULL               -- unix ms
+);
+CREATE INDEX events_by_name ON events(project, name, seq);
+
+-- The runs that each event started.
+CREATE TABLE event_runs (
+    event   INTEGER NOT NULL REFERENCES events(seq) ON DELETE CASCADE,
+    run_id  TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    PRIMARY KEY (event, run_id)
+);
+CREATE INDEX event_runs_by_run ON event_runs(run_id);
 
 -- The flows that each running daemon has, so that a run asked for by hand is
 -- refused when nobody would execute it. A daemon renews its rows and deletes

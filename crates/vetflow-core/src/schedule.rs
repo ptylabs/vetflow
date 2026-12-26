@@ -43,6 +43,8 @@ enum When {
     /// Since the last run of the flow ended.
     EveryAfterEnd(Duration),
     After(After),
+    /// The name of the event.
+    Event(String),
 }
 
 /// How a run of another flow has to end to start one, for [`Schedule::after`].
@@ -241,6 +243,16 @@ impl Schedule {
         Self::new(When::After(after), name)
     }
 
+    /// Each time that [`Store::send_event`](crate::Store::send_event) sends an event
+    /// of this name to the project of the flow. The run gets its data in the param
+    /// `event`. Only those sent after the daemon first sees this schedule count,
+    /// each one once, also when no daemon was running then.
+    pub fn on_event(event: impl Into<String>) -> Self {
+        let event = event.into();
+        let name = format!("on event {event}");
+        Self::new(When::Event(event), name)
+    }
+
     fn new(when: When, name: String) -> Self {
         Self {
             when,
@@ -315,7 +327,7 @@ impl Schedule {
             }
             When::At(at) => (*at > t).then_some(*at),
             When::Every(every) => t.checked_add(*every).ok(),
-            When::EveryAfterEnd(_) | When::After(_) => None,
+            When::EveryAfterEnd(_) | When::After(_) | When::Event(_) => None,
         }
     }
 
@@ -323,7 +335,7 @@ impl Schedule {
     pub(crate) fn first(&self, now: Timestamp) -> Next {
         match self.when {
             When::Every(_) | When::EveryAfterEnd(_) => Next::At(now.as_millisecond()),
-            When::After(_) => Next::Waiting,
+            When::After(_) | When::Event(_) => Next::Waiting,
             When::Cron(_) | When::At(_) => self.next_after(now).into(),
         }
     }
@@ -331,7 +343,7 @@ impl Schedule {
     /// When it comes due after it started a run at `now`.
     pub(crate) fn following(&self, now: Timestamp) -> Next {
         match self.when {
-            When::EveryAfterEnd(_) | When::After(_) => Next::Waiting,
+            When::EveryAfterEnd(_) | When::After(_) | When::Event(_) => Next::Waiting,
             _ => self.next_after(now).into(),
         }
     }
@@ -359,6 +371,15 @@ impl Schedule {
         }
     }
 
+    /// The name of the event that starts its runs, for one made with
+    /// [`Schedule::on_event`].
+    pub(crate) fn event(&self) -> Option<&str> {
+        match &self.when {
+            When::Event(name) => Some(name),
+            _ => None,
+        }
+    }
+
     /// Why it makes no sense for a flow, if it does not.
     pub(crate) fn unfit(&self, project: &str, flow: &str) -> Option<String> {
         let name = &self.name;
@@ -374,6 +395,7 @@ impl Schedule {
                     "{name}, which is the flow itself, use `every_after_end` for that"
                 ))
             }
+            When::Event(name) if name.is_empty() => Some("on an event without a name".into()),
             When::Cron(_) => None,
             _ if self.interval => Some(format!("{name}, and only a cron has intervals")),
             _ => None,
@@ -392,11 +414,7 @@ impl Schedule {
         };
         let cron = match &self.when {
             When::Cron(cron) if self.interval => cron,
-            When::After(_) => {
-                let mut params = params.clone();
-                params.insert("after_runs".into(), after.into());
-                return params.into();
-            }
+            When::After(_) => return self.run_params_with("after_runs", after.into()),
             _ => return self.params.clone(),
         };
         let end = due.to_zoned_datetime(self.tz.clone());
@@ -405,6 +423,15 @@ impl Schedule {
             // The first occurrence there is has nothing before it.
             Err(_) => Interval::new(&end, &end, params.clone()).params,
         }
+    }
+
+    /// The params of a run, with one more that says what started it.
+    pub(crate) fn run_params_with(&self, name: &str, value: Value) -> Value {
+        let mut params = self.params.clone();
+        if let Value::Object(params) = &mut params {
+            params.insert(name.into(), value);
+        }
+        params
     }
 
     pub(crate) fn overlap(&self) -> Overlap {

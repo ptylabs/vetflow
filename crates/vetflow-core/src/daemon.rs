@@ -11,11 +11,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::Shutdown;
 use crate::metrics::{self, Metrics};
-use crate::store::{Fired, Occurrence, Trigger, now_ms};
+use crate::store::{Arrived, Fired, Occurrence, Trigger, now_ms};
 use crate::{Engine, Error, Flow, RunReport, Schedule, Store};
 
 /// How long the store says that a daemon has its flows after it last said so.
 const SERVING: Duration = Duration::from_secs(60);
+
+/// How many runs a schedule starts at each look at the store at most, so that a
+/// burst of events does not keep the daemon from anything else.
+const AT_ONCE: usize = 100;
 
 /// Runs registered flows on their schedules, and those asked for by hand with
 /// [`Store::start`].
@@ -199,43 +203,11 @@ impl Daemon {
         let now = Timestamp::now();
         for (flow, schedules) in &self.flows {
             for schedule in schedules {
-                let name = store.trigger_name(schedule)?;
-                let Some(due) = due(store, flow, schedule, &name, now)? else {
-                    continue;
-                };
-                if due > now.as_millisecond() {
-                    continue;
-                }
-                let anchor = schedule.anchor(&flow.project, &flow.name);
-                let after = store.after_runs(&flow.project, &flow.name, &name)?;
-                let params = match Timestamp::from_millisecond(due) {
-                    Ok(at) => schedule.run_params_at(at, &after),
-                    Err(_) => schedule.run_params().clone(),
-                };
-                let cause = format!("{} {}", schedule.name(), schedule.run_params());
-                let fired = store.fire_trigger(&Occurrence {
-                    project: &flow.project,
-                    flow: &flow.name,
-                    name: &name,
-                    cause: &cause,
-                    due,
-                    next: schedule.following(now),
-                    params: &params,
-                    overlap: schedule.overlap(),
-                    ends: &schedule.ends,
-                    forgets_runs: anchor.is_some_and(|anchor| !anchor.queues),
-                })?;
-                match fired {
-                    Fired::Started(run_id) => {
-                        tracing::info!(run = %run_id, flow = %flow.name, schedule = schedule.name(), "schedule fired");
+                // Several events may have arrived since the last look.
+                for _ in 0..AT_ONCE {
+                    if !fire(store, flow, schedule, now)? {
+                        break;
                     }
-                    Fired::Skipped => {
-                        tracing::info!(flow = %flow.name, schedule = schedule.name(), "schedule skipped, the flow has an unfinished run");
-                    }
-                    Fired::Waiting => {
-                        tracing::debug!(flow = %flow.name, schedule = schedule.name(), "schedule waits for the unfinished run");
-                    }
-                    Fired::Taken => {}
                 }
             }
         }
@@ -247,7 +219,7 @@ impl Daemon {
     fn wait(&self, store: &mut Store) -> Result<Duration, Error> {
         let mut wait = self.tick;
         for (flow, schedules) in &self.flows {
-            for schedule in schedules {
+            for schedule in schedules.iter().filter(|s| s.event().is_none()) {
                 let name = store.trigger_name(schedule)?;
                 if let Some(due) = due(store, flow, schedule, &name, Timestamp::now())? {
                     let ms = due.saturating_sub(now_ms());
@@ -259,6 +231,64 @@ impl Daemon {
         }
         Ok(wait)
     }
+}
+
+/// Fires a schedule if there is something to start a run for, and says whether
+/// there may be more.
+fn fire(
+    store: &mut Store,
+    flow: &Flow,
+    schedule: &Schedule,
+    now: Timestamp,
+) -> Result<bool, Error> {
+    let name = store.trigger_name(schedule)?;
+    let trigger = [flow.project.as_str(), flow.name.as_str(), &name];
+    let (arrived, params) = if let Some(event) = schedule.event() {
+        let Some(event) = store.next_event(trigger, event)? else {
+            return Ok(false);
+        };
+        let (seq, at) = (event.seq, event.at);
+        let params = schedule.run_params_with("event", event.data);
+        (Arrived::Event { seq, at }, params)
+    } else {
+        let due = due(store, flow, schedule, &name, now)?;
+        let Some(due) = due.filter(|due| *due <= now.as_millisecond()) else {
+            return Ok(false);
+        };
+        let after = store.after_runs(&flow.project, &flow.name, &name)?;
+        let params = match Timestamp::from_millisecond(due) {
+            Ok(at) => schedule.run_params_at(at, &after),
+            Err(_) => schedule.run_params().clone(),
+        };
+        (Arrived::Due(due), params)
+    };
+    let anchor = schedule.anchor(&flow.project, &flow.name);
+    let cause = format!("{} {}", schedule.name(), schedule.run_params());
+    let fired = store.fire_trigger(&Occurrence {
+        project: &flow.project,
+        flow: &flow.name,
+        name: &name,
+        cause: &cause,
+        arrived,
+        next: schedule.following(now),
+        params: &params,
+        overlap: schedule.overlap(),
+        ends: &schedule.ends,
+        forgets_runs: anchor.is_some_and(|anchor| !anchor.queues),
+    })?;
+    match &fired {
+        Fired::Started(run_id) => {
+            tracing::info!(run = %run_id, flow = %flow.name, schedule = schedule.name(), "schedule fired");
+        }
+        Fired::Skipped => {
+            tracing::info!(flow = %flow.name, schedule = schedule.name(), "schedule skipped, the flow has an unfinished run");
+        }
+        Fired::Waiting => {
+            tracing::debug!(flow = %flow.name, schedule = schedule.name(), "schedule waits for the unfinished run");
+        }
+        Fired::Taken => {}
+    }
+    Ok(matches!(fired, Fired::Started(_) | Fired::Skipped))
 }
 
 /// As project, run id and flow.

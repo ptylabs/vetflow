@@ -17,7 +17,9 @@ use crate::keys::{self, Key, KeyLocation};
 use crate::logs::{LogEntry, LogLine};
 use crate::schedule::{Anchor, Ends, Next};
 use crate::verify::{NewVerdict, Usage, Verdict, VerdictEntry};
-use crate::{Error, Overlap, Replay, ReplayInfo, RunState, Schedule, TaskState, pool, schema};
+use crate::{
+    Error, Overlap, Replay, ReplayInfo, RunState, Schedule, TaskState, events, pool, schema,
+};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -256,6 +258,7 @@ pub struct RunFilter<'a> {
 pub struct Pruned {
     pub runs: usize,
     pub blobs: usize,
+    pub events: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -347,7 +350,7 @@ impl Store {
 
     /// The master key, read from where it is kept, or created with the
     /// store's id and blob-id key the first time a store needs one.
-    fn master(&self) -> Result<&Key, Error> {
+    pub(crate) fn master(&self) -> Result<&Key, Error> {
         if let Some(master) = self.master.get() {
             return Ok(master);
         }
@@ -462,7 +465,7 @@ impl Store {
 
     /// The key that turns an output into its blob id, opened with the master
     /// key.
-    fn id_key(&self) -> Result<&Key, Error> {
+    pub(crate) fn id_key(&self) -> Result<&Key, Error> {
         if let Some(key) = self.id_key.get() {
             return Ok(key);
         }
@@ -801,8 +804,9 @@ impl Store {
         } in declared
         {
             tx.execute(
-                "INSERT OR IGNORE INTO triggers (project, flow, name, title, seen)
-                 VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(seq), 0) FROM transitions))",
+                "INSERT OR IGNORE INTO triggers (project, flow, name, title, seen, seen_event)
+                 VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(seq), 0) FROM transitions),
+                         (SELECT COALESCE(MAX(seq), 0) FROM events))",
                 params![project, flow, name, title],
             )?;
             tx.execute(
@@ -972,7 +976,8 @@ impl Store {
     pub fn restart_schedules(&self, project: &str, flow: &str) -> Result<usize, Error> {
         Ok(self.conn.execute(
             "UPDATE triggers SET started = 0, succeeded = 0, ended_at = NULL, ended_why = NULL,
-                    after_runs = '[]', seen = (SELECT COALESCE(MAX(seq), 0) FROM transitions)
+                    after_runs = '[]', seen = (SELECT COALESCE(MAX(seq), 0) FROM transitions),
+                    seen_event = (SELECT COALESCE(MAX(seq), 0) FROM events)
              WHERE project = ?1 AND flow = ?2 AND ended_at IS NOT NULL",
             [project, flow],
         )?)
@@ -985,7 +990,7 @@ impl Store {
             project,
             flow,
             name,
-            due,
+            arrived,
             cause,
             next,
             params,
@@ -1001,13 +1006,33 @@ impl Store {
         if busy && overlap == Overlap::Wait {
             return Ok(Fired::Waiting);
         }
+        let (due, event) = match arrived {
+            Arrived::Due(at) => (at, None),
+            Arrived::Event { seq, at } => {
+                let new: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM triggers WHERE project = ?1 AND flow = ?2
+                                    AND name = ?3 AND seen_event < ?4)",
+                    params![project, flow, name, seq],
+                    |r| r.get(0),
+                )?;
+                if !new {
+                    return Ok(Fired::Taken);
+                }
+                // It makes the trigger due now, unless that had ended by then.
+                settle_trigger(&tx, [project, flow, name], Next::At(at), ends)?;
+                (at, Some(seq))
+            }
+        };
         let moved = tx.execute(
             "UPDATE triggers SET due_at = NULL, started = started + ?5, after_runs = '[]',
-                    seen = CASE WHEN ?6 THEN (SELECT COALESCE(MAX(seq), 0) FROM transitions) ELSE seen END
+                    seen = CASE WHEN ?6 THEN (SELECT COALESCE(MAX(seq), 0) FROM transitions) ELSE seen END,
+                    seen_event = COALESCE(?7, seen_event)
              WHERE project = ?1 AND flow = ?2 AND name = ?3 AND due_at = ?4",
-            params![project, flow, name, due, !busy, forgets_runs],
+            params![project, flow, name, due, !busy, forgets_runs, event],
         )?;
         if moved == 0 {
+            // Keeps why it ended, if it did just now.
+            tx.commit()?;
             return Ok(Fired::Taken);
         }
         settle_trigger(&tx, [project, flow, name], next, ends)?;
@@ -1031,6 +1056,9 @@ impl Store {
             "UPDATE active_runs SET trigger = ?2 WHERE run_id = ?1",
             [&id, name],
         )?;
+        if let Some(event) = event {
+            events::note_run(&tx, event, &id)?;
+        }
         tx.commit()?;
         Ok(Fired::Started(id))
     }
@@ -1178,6 +1206,7 @@ impl Store {
             return Err(Error::RunNotFinished(run_id.into()));
         }
         let deleted = tx.execute("DELETE FROM run_keys WHERE run_id = ?1", [run_id])?;
+        events::delete_of_run(&tx, run_id)?;
         tx.commit()?;
         Ok(deleted > 0)
     }
@@ -1250,7 +1279,7 @@ impl Store {
 
     /// Deletes finished runs created before `before`, in Unix milliseconds, with
     /// their history, steps, logs, requests, keys, outputs and the cache entries
-    /// that point at their outputs. With `dry_run` it only counts.
+    /// that point at their outputs, and the events sent before then. With `dry_run` it only counts.
     pub fn prune(&mut self, before: i64, dry_run: bool) -> Result<Pruned, Error> {
         let tx = self.conn.transaction()?;
         // Emptied first in case an earlier call left rows behind.
@@ -1287,12 +1316,17 @@ impl Store {
             "DELETE FROM runs WHERE id IN (SELECT id FROM pruned_runs)",
             [],
         )?;
+        let events = tx.execute("DELETE FROM events WHERE at < ?1", [before])?;
         if dry_run {
             tx.rollback()?;
         } else {
             tx.commit()?;
         }
-        Ok(Pruned { runs, blobs })
+        Ok(Pruned {
+            runs,
+            blobs,
+            events,
+        })
     }
 
     /// Registers a project, or replaces how an already registered one starts.
@@ -2327,8 +2361,7 @@ pub(crate) struct Occurrence<'a> {
     pub name: &'a str,
     /// The schedule with its params, the reason of the run.
     pub cause: &'a str,
-    /// In Unix milliseconds.
-    pub due: i64,
+    pub arrived: Arrived,
     /// When the trigger fires after this.
     pub next: Next,
     pub params: &'a Value,
@@ -2336,6 +2369,17 @@ pub(crate) struct Occurrence<'a> {
     pub ends: &'a Ends,
     /// Whether the runs that ended before now do not count for the next time.
     pub forgets_runs: bool,
+}
+
+/// What makes a trigger fire, with its time in Unix milliseconds.
+#[derive(Clone, Copy)]
+pub(crate) enum Arrived {
+    /// The time it was due at.
+    Due(i64),
+    Event {
+        seq: i64,
+        at: i64,
+    },
 }
 
 /// A schedule as the daemon declares it to the store.
@@ -2877,7 +2921,7 @@ mod tests {
             flow,
             name,
             cause: name,
-            due,
+            arrived: Arrived::Due(due),
             next: next.into().map_or(Next::Never, Next::At),
             params: &Value::Null,
             overlap,
