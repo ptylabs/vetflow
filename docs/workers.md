@@ -67,9 +67,11 @@ In Rust the same things are `Task::on`, `Daemon::workers` with `Workers::at`, an
 ## What stays the same
 
 Retries, timeouts, the cache, verifiers, budgets and [steps](steps.md) work as for any other
-task, since the server decides all of that. The log of the task arrives while it runs,
-and it starts with the name of the worker that has it. Cancelling the run stops the
-function there too.
+task, since the server decides all of that. The log of the task arrives while it runs.
+Cancelling the run stops the function there too.
+
+`vetflow show` has a column with the worker of each task, and `vetflow task` tells which
+one had each attempt.
 
 The secrets of the task are read on the worker, from its own environment, files or
 keyring. The server does not need to have them, and they are taken out of what the
@@ -77,12 +79,13 @@ task returns or logs before that leaves the machine.
 
 ## When something goes wrong
 
-- When no worker is free, the task waits. That does not count against its timeout, and
-  its log says what it is waiting for.
+- When no worker is free, the task waits as `pending`. That does not count against its
+  timeout, and its log says what it is waiting for.
 - When a worker is turned off or stops answering for 30 seconds, the task
-  starts again on the next one. The steps that had finished are not repeated. After three
-  workers are lost with the same attempt, it fails, since the task may be what brings
-  them down.
+  starts again on the next one. The steps that had finished are not repeated. The first two
+  workers that a task loses do not count as a failure. From the third on they do,
+  since the task may be what brings them down.
+- `vetflow remote deny` takes a worker out, and what it was running goes to another.
 - The code of the tasks does not travel, so both machines need the same one. A worker
   whose function is different is left without that task, and the log says so.
 

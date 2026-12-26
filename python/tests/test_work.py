@@ -94,7 +94,10 @@ def wait_until(what: str, done: Callable[[], Any]) -> Any:
     raise AssertionError(f"timed out waiting for {what}")
 
 
-def test_a_worker_that_stops_leaves_its_task_to_another(tmp_path: Path) -> None:
+@pytest.mark.parametrize("how", ["turned off", "taken out"])
+def test_a_worker_that_stops_leaves_its_task_to_another(
+    how: str, tmp_path: Path
+) -> None:
     program = tmp_path / "program.py"
     program.write_text(textwrap.dedent(PROGRAM))
     store = str(tmp_path / "store.db")
@@ -120,6 +123,9 @@ def test_a_worker_that_stops_leaves_its_task_to_another(tmp_path: Path) -> None:
         command = ["--store", store, "logs", f"{run}/train"]
         return home.ask(*command).stdout
 
+    def task_text() -> str:
+        return home.vetflow("--store", store, "task", f"{run}/train")
+
     try:
         start(home, "serve")
         first = start(slow, "work")
@@ -133,8 +139,11 @@ def test_a_worker_that_stops_leaves_its_task_to_another(tmp_path: Path) -> None:
         )
         run = json.loads(out)["id"]
         wait_until("the first worker", lambda: "half done" in log())
-        first.kill()
-        wait_until("the daemon to miss it", lambda: "slow was lost" in log())
+        if how == "turned off":
+            first.kill()
+        else:
+            home.vetflow("remote", "deny", "slow")
+        wait_until("the daemon to miss it", lambda: "slow was lost" in task_text())
         second = start(fast, "work")
 
         def shown() -> Any:
@@ -142,7 +151,10 @@ def test_a_worker_that_stops_leaves_its_task_to_another(tmp_path: Path) -> None:
             shown = json.loads(text)
             return shown if shown["run"]["state"] != "running" else None
 
-        assert wait_until("the end", shown)["run"]["state"] == "succeeded"
+        ended = wait_until("the end", shown)
+        assert ended["run"]["state"] == "succeeded"
+        workers = {task["task"]: task["worker"] for task in ended["tasks"]}
+        assert workers == {"data": None, "train": "fast", "report": None}
         text = home.vetflow("--store", store, "--json", "task", f"{run}/report")
         assert json.loads(text)["output"] == "home fast 0.9 home"
         assert (tmp_path / "calls").read_text() == "call\n"
