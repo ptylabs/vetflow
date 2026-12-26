@@ -17,7 +17,7 @@ use crate::keys::{self, Key, KeyLocation};
 use crate::logs::{LogEntry, LogLine};
 use crate::remote::{Identity, PublicKey};
 use crate::schedule::{Anchor, Ends, Next};
-use crate::sign::{self, Doubt, Signers, Unproven};
+use crate::sign::{self, Doubt, ReasonKey, Request, SignedRequest, Signers, Unproven};
 use crate::verify::{NewVerdict, Usage, Verdict, VerdictEntry};
 use crate::{
     Error, Overlap, Replay, ReplayInfo, RunState, Schedule, TaskState, events, files, pool, schema,
@@ -2175,17 +2175,18 @@ impl Store {
             let why = match request.and_then(|id| requests.get(&id)) {
                 None => Some(Doubt::Unsigned),
                 Some(request)
-                    if person.is_some_and(|person| person != request.actor)
-                        || !request.allows(task.as_deref(), &state, output.as_deref()) =>
+                    if person.is_some_and(|person| person != request.request.actor)
+                        || !request.allows(task.as_deref(), &state, output.as_deref())
+                        || !self.has_its_reason(request)? =>
                 {
                     Some(Doubt::Forged)
                 }
                 Some(request) => doubt(
                     sign::REQUEST,
-                    &request.to_sign(run_id),
+                    &request.request.to_sign(),
                     &request.signer,
                     &request.signature,
-                    |key| known.accept(key, &request.actor),
+                    |key| known.accept(key, &request.request.actor),
                 ),
             };
             if let Some(why) = why {
@@ -2215,6 +2216,23 @@ impl Store {
             transition: None,
             why,
         }))
+    }
+
+    /// Whether the reason stored with a request is the one that was signed, which only
+    /// the key of the run can tell.
+    fn has_its_reason(&self, stored: &StoredRequest) -> Result<bool, Error> {
+        let request = &stored.request;
+        if stored.reason.is_none() || self.content(&request.run)? != Content::Readable {
+            return Ok(true);
+        }
+        let mut opener = TextOpener::new(self, &request.run);
+        let reason = match opener.open(stored.reason.as_deref(), CONTROL_CONTEXT) {
+            Ok(reason) => reason.unwrap_or_default(),
+            Err(Error::Decrypt) => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        let key = self.reason_key(&request.run, request.requested_at)?;
+        Ok(request.reason_id == Some(key.id_of(&reason)))
     }
 
     /// Whether output `hash` of `run_id` is there, opens with the run's key
@@ -2416,9 +2434,9 @@ impl Store {
         run_state(&self.conn, run_id)
     }
 
-    /// Queues a control request. A retry of a finished run also reopens it, so a
-    /// daemon or [`crate::Engine::resume`] applies it. `reason` is only read
-    /// for a rejection.
+    /// Queues a control request, signed by [`Store::signed_by`] or this user. A retry of
+    /// a finished run also reopens it, so a daemon or [`crate::Engine::resume`] applies
+    /// it. `reason` is only read for a rejection.
     pub fn request(
         &mut self,
         run_id: &str,
@@ -2427,17 +2445,78 @@ impl Store {
         actor: &str,
         reason: Option<&str>,
     ) -> Result<(), Error> {
+        let request = self.draft(run_id, action, task, actor, reason)?;
+        let signed = request.sign(self.signer()?);
+        self.send(&signed, reason)
+    }
+
+    /// A request for someone to sign, maybe on another machine. Nothing is stored yet.
+    pub fn draft(
+        &self,
+        run_id: &str,
+        action: Control,
+        task: Option<&str>,
+        actor: &str,
+        reason: Option<&str>,
+    ) -> Result<Request, Error> {
         self.run_info(run_id)?;
+        let requested_at = now_ms();
+        let reason_id = match reason {
+            Some(reason) => Some(self.reason_key(run_id, requested_at)?.id_of(reason)),
+            None => None,
+        };
+        let output = match (action, task) {
+            (Control::Approve | Control::Reject, Some(task)) => {
+                waiting_output(&self.conn, run_id, task)?
+            }
+            _ => None,
+        };
+        Ok(Request {
+            run: run_id.into(),
+            action: action.as_str().into(),
+            task: task.map(Into::into),
+            output,
+            actor: actor.into(),
+            reason_id,
+            requested_at,
+        })
+    }
+
+    /// What names the reason of a request of that moment, see [`Request::reason_id`].
+    pub fn reason_key(&self, run_id: &str, requested_at: i64) -> Result<ReasonKey, Error> {
+        let key = self.run_key(run_id)?;
+        Ok(ReasonKey::new(key.as_bytes(), requested_at))
+    }
+
+    /// Queues a request that someone signed, with the `reason` it has.
+    pub fn send(&mut self, signed: &SignedRequest, reason: Option<&str>) -> Result<(), Error> {
+        let request = &signed.request;
+        let run_id = request.run.as_str();
+        let action: Control = parse(&request.action)?;
+        self.run_info(run_id)?;
+        let reason_id = match reason {
+            Some(reason) => {
+                let key = self.reason_key(run_id, request.requested_at)?;
+                Some(key.id_of(reason))
+            }
+            None => None,
+        };
+        let message = request.to_sign();
+        if reason_id != request.reason_id
+            || !signed
+                .signer
+                .signed(sign::REQUEST, &message, &signed.signature)
+        {
+            return Err(Error::Remote("the signature is not of this request".into()));
+        }
         // Only a reason and a retry, which reopens the run, need the run's
         // key, so a pause or a cancel also works where the key is not.
-        let requested_at = now_ms();
-        let (reason, reason_id) = match reason {
-            Some(text) => {
-                let key = self.run_key(run_id)?;
-                let sealed = key.seal(text.as_bytes(), CONTROL_CONTEXT)?;
-                (Some(sealed), Some(reason_id(&key, requested_at, text)))
-            }
-            None => (None, None),
+        let reason = match reason {
+            Some(text) => Some(
+                self.run_key(run_id)?
+                    .seal(text.as_bytes(), CONTROL_CONTEXT)?,
+            ),
+            None => None,
         };
         let retry_key = match action {
             Control::Retry => Some(self.run_key(run_id)?),
@@ -2445,26 +2524,7 @@ impl Store {
         };
         // It has the turn to write, so two retries of the same finished run cannot both
         // see it finished and reopen it twice.
-        let signer = self.signer()?.clone();
         let tx = self.conn.transaction()?;
-        let output = match (action, task) {
-            (Control::Approve | Control::Reject, Some(task)) => waiting_output(&tx, run_id, task)?,
-            _ => None,
-        };
-        let mut request = StoredRequest {
-            action: action.as_str().into(),
-            task: task.map(Into::into),
-            output,
-            actor: actor.into(),
-            reason,
-            reason_id,
-            requested_at,
-            signer: signer.public_key().to_string(),
-            signature: String::new(),
-        };
-        request.signature = signer
-            .sign(sign::REQUEST, &request.to_sign(run_id))
-            .to_string();
         tx.execute(
             "INSERT INTO controls (run_id, action, task, output, actor, reason, reason_id,
                                    requested_at, signer, signature)
@@ -2475,19 +2535,19 @@ impl Store {
                 request.task,
                 request.output,
                 request.actor,
-                request.reason,
+                reason,
                 request.reason_id,
                 request.requested_at,
-                request.signer,
-                request.signature,
+                signed.signer.to_string(),
+                signed.signature.to_string(),
             ],
         )?;
-        let request = tx.last_insert_rowid();
+        let id = tx.last_insert_rowid();
         if let Some(key) = &retry_key
             && run_state(&tx, run_id)?.is_some_and(RunState::is_terminal)
         {
             tx.execute("INSERT INTO active_runs (run_id) VALUES (?1)", [run_id])?;
-            let actor = format!("user:{actor}");
+            let name = format!("user:{}", request.actor);
             append(
                 &tx,
                 key,
@@ -2498,8 +2558,8 @@ impl Store {
                     state: RunState::Running.as_str(),
                     reason: Some("reopened to retry a task"),
                     actor: Actor {
-                        name: &actor,
-                        request: Some(request),
+                        name: &name,
+                        request: Some(id),
                     },
                     output: None,
                     labels: &[],
@@ -2545,10 +2605,10 @@ impl Store {
             .map(|(id, stored)| {
                 Ok(ControlRequest {
                     id,
-                    action: parse(&stored.action)?,
-                    task: stored.task,
-                    output: stored.output,
-                    actor: stored.actor,
+                    action: parse(&stored.request.action)?,
+                    task: stored.request.task,
+                    output: stored.request.output,
+                    actor: stored.request.actor,
                     reason: opener.open(stored.reason.as_deref(), CONTROL_CONTEXT)?,
                 })
             })
@@ -2927,16 +2987,6 @@ fn steps_by_transition(
     Ok((covered, uncovered))
 }
 
-/// Names the reason of a request, so that it can be signed without telling it to who
-/// has no key of the run.
-fn reason_id(run_key: &Key, requested_at: i64, reason: &str) -> String {
-    let key = blake3::derive_key("vetflow 2026 reason of a request", run_key.as_bytes());
-    let text = format!("{requested_at} {reason}");
-    blake3::keyed_hash(&key, text.as_bytes())
-        .to_hex()
-        .to_string()
-}
-
 /// Signs the head that the run has now.
 fn sign_end(conn: &Connection, run_id: &str, signer: &Identity) -> Result<(), Error> {
     let head: String = conn.query_row("SELECT head FROM runs WHERE id = ?1", [run_id], |r| {
@@ -2993,50 +3043,32 @@ fn waiting_output(conn: &Connection, run_id: &str, task: &str) -> Result<Option<
 
 /// A request of a person as stored, with its reason sealed.
 struct StoredRequest {
-    action: String,
-    task: Option<String>,
-    output: Option<String>,
-    actor: String,
+    request: Request,
     reason: Option<Vec<u8>>,
-    reason_id: Option<String>,
-    requested_at: i64,
     signer: String,
     signature: String,
 }
 
 impl StoredRequest {
-    /// What the person who asked signs.
-    fn to_sign(&self, run_id: &str) -> Vec<u8> {
-        let content = json!([
-            run_id,
-            self.action,
-            self.task,
-            self.output,
-            self.actor,
-            self.reason_id,
-            self.requested_at,
-        ]);
-        content.to_string().into_bytes()
-    }
-
     /// Whether it can have led to `state` of `task`. Only an approval verifies an
     /// output, and only the one it is about.
     fn allows(&self, task: Option<&str>, state: &str, output: Option<&str>) -> bool {
         state != TaskState::Verified.as_str()
-            || (self.action == Control::Approve.as_str()
-                && self.task.as_deref() == task
-                && self.output.as_deref() == output)
+            || (self.request.action == Control::Approve.as_str()
+                && self.request.task.as_deref() == task
+                && self.request.output.as_deref() == output)
     }
 
     /// What the hash chain covers of it.
     fn content(&self) -> Value {
         chain::RequestRecord {
-            action: &self.action,
-            task: self.task.as_deref(),
-            output: self.output.as_deref(),
-            actor: &self.actor,
+            action: &self.request.action,
+            task: self.request.task.as_deref(),
+            output: self.request.output.as_deref(),
+            actor: &self.request.actor,
             reason: self.reason.as_deref(),
-            requested_at: self.requested_at,
+            reason_id: self.request.reason_id.as_deref(),
+            requested_at: self.request.requested_at,
             signer: &self.signer,
             signature: &self.signature,
         }
@@ -3057,13 +3089,16 @@ fn requests(
     ))?;
     let rows = stmt.query_map([run_id], |r| {
         let request = StoredRequest {
-            action: r.get(1)?,
-            task: r.get(2)?,
-            output: r.get(3)?,
-            actor: r.get(4)?,
+            request: Request {
+                run: run_id.into(),
+                action: r.get(1)?,
+                task: r.get(2)?,
+                output: r.get(3)?,
+                actor: r.get(4)?,
+                reason_id: r.get(7)?,
+                requested_at: r.get(6)?,
+            },
             reason: stored_bytes(r, 5)?,
-            requested_at: r.get(6)?,
-            reason_id: r.get(7)?,
             signer: r.get(8)?,
             signature: r.get(9)?,
         };

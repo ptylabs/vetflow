@@ -151,10 +151,37 @@ async fn each_one_does_on_the_other_machine_what_they_were_allowed() {
         error(&retry)
     );
     let controls = rusqlite::Connection::open(&store).unwrap();
-    let who: String = controls
-        .query_row("SELECT actor FROM controls", [], |row| row.get(0))
+    let (who, signer): (String, String) = controls
+        .query_row("SELECT actor, signer FROM controls", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .unwrap();
-    assert!(who.contains("ann"), "{who}");
+    assert_eq!(who, "ann");
+    assert_eq!(signer, key, "she signs it herself and not the server");
+
+    // What cannot be asked for is not signed either, and says why.
+    let again = guest.run(&[
+        "--host",
+        "work",
+        "reject",
+        &format!("{run}/read"),
+        "--reason",
+        "no",
+    ]);
+    assert_eq!(again.status.code(), Some(1));
+    assert!(error(&again).contains("only waiting tasks"), "{again:?}");
+    guest.ok(&[
+        "--host",
+        "work",
+        "reject",
+        &answer,
+        "--reason",
+        "too \"short\"",
+    ]);
+    for flag in ["--draft", "--signed={}"] {
+        let out = guest.run(&["--host", "work", flag, "approve", &answer]);
+        assert!(!out.status.success(), "{flag}");
+    }
 
     owner.ok(&["remote", "deny", "ann"]);
     assert!(!guest.run(&["--host", "work", "runs"]).status.success());

@@ -30,9 +30,10 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::control::Order;
 use clap::{CommandFactory, Parser, Subcommand};
 use vetflow_core::{
-    Backfill, Collector, Content, Control, Replay, ReplayInfo, RunFilter, RunState, Store,
+    Backfill, Collector, Content, Replay, ReplayInfo, RunFilter, RunState, SignedRequest, Store,
 };
 
 #[derive(Parser)]
@@ -52,6 +53,12 @@ struct Cli {
     /// Leave out what is encrypted, for someone who may not see it.
     #[arg(long, global = true, hide = true)]
     metadata_only: bool,
+    /// Print what there is to sign for a control command, and ask for nothing.
+    #[arg(long, global = true, hide = true)]
+    draft: bool,
+    /// The same as somebody signed it, which is what is asked for then.
+    #[arg(long, global = true, hide = true, value_parser = control::parse_signed)]
+    signed: Option<SignedRequest>,
     #[command(subcommand)]
     command: Command,
 }
@@ -492,6 +499,13 @@ fn run(cli: &Cli) -> Result {
     if cli.metadata_only {
         store = store.without_key();
     }
+    if let Some(order) = Order::of(&cli.command)? {
+        return match &cli.signed {
+            _ if cli.draft => control::draft(&store, &order),
+            Some(signed) => control::send(&mut store, &order, signed, cli.json),
+            None => control::request(&mut store, &order, cli.json),
+        };
+    }
     match &cli.command {
         Command::Runs {
             project,
@@ -600,60 +614,15 @@ fn run(cli: &Cli) -> Result {
             attempt,
             follow,
         } => logs::logs(&store, target, *attempt, *follow, cli.json),
-        Command::Pause { run, hard } => {
-            let action = if *hard {
-                Control::PauseHard
-            } else {
-                Control::Pause
-            };
-            control::request(&mut store, run, None, action, None, cli.json)
-        }
-        Command::Resume { run } => {
-            control::request(&mut store, run, None, Control::Resume, None, cli.json)
-        }
-        Command::Cancel { target, downstream } => {
-            let (run, task) = match target.split_once('/') {
-                Some((run, task)) => (run, Some(task)),
-                None if *downstream => return Err("--downstream needs <run>/<task>".into()),
-                None => (target.as_str(), None),
-            };
-            let action = if *downstream {
-                Control::CancelDownstream
-            } else {
-                Control::Cancel
-            };
-            control::request(&mut store, run, task, action, None, cli.json)
-        }
-        Command::Retry { target } => {
-            let (run, task) = run_and_task(target)?;
-            control::request(&mut store, run, Some(task), Control::Retry, None, cli.json)
-        }
         Command::Replay { run, from, live } => {
             replay(&mut store, run, from.as_deref(), *live, cli.json)
         }
-        Command::Approve { target } => {
-            let (run, task) = run_and_task(target)?;
-            control::request(
-                &mut store,
-                run,
-                Some(task),
-                Control::Approve,
-                None,
-                cli.json,
-            )
-        }
-        Command::Reject { target, reason } => {
-            let (run, task) = run_and_task(target)?;
-            let reason = Some(reason.as_str());
-            control::request(
-                &mut store,
-                run,
-                Some(task),
-                Control::Reject,
-                reason,
-                cli.json,
-            )
-        }
+        Command::Pause { .. }
+        | Command::Resume { .. }
+        | Command::Cancel { .. }
+        | Command::Retry { .. }
+        | Command::Approve { .. }
+        | Command::Reject { .. } => unreachable!("handled as an order"),
         Command::Register { .. }
         | Command::Supervise
         | Command::Serve { .. }

@@ -20,8 +20,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::time::{interval, timeout};
 use vetflow_core::remote::{self, Channel, Guest, Host, Identity, Known, PublicKey, Role};
-use vetflow_core::{CancellationToken, Signers};
+use vetflow_core::{CancellationToken, SignedRequest, Signers};
 
+use crate::control::{Draft, Order};
 use crate::{Cli, Command, Result, output, serve, this_vetflow};
 
 /// How long the other side may take to connect, to say hello and to ask.
@@ -138,7 +139,9 @@ fn sees_content(guest: &Guest) -> bool {
     guest.roles.iter().copied().any(sees)
 }
 
-/// The client asks once, and the server answers until the command ends.
+/// The client asks once, and the server answers until the command ends. For what a
+/// person signs, the server first sends [`Answer::ToSign`] and waits for a
+/// [`SignedRequest`], so it never signs for anyone else.
 #[derive(Serialize, Deserialize)]
 struct Ask {
     /// The command as it was written, without `vetflow` and `--host`.
@@ -154,6 +157,8 @@ enum Answer {
     Err {
         text: String,
     },
+    /// What the server is about to ask for, if the client signs it.
+    ToSign(Draft),
     /// Nothing new, but the server is there.
     Alive,
     /// The last one.
@@ -248,11 +253,12 @@ pub fn call(host: &str, cli: &Cli, args: &[OsString]) -> Result<u8> {
     let ask = Ask {
         args: without_host(args)?,
     };
+    let order = Order::of(&cli.command)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime
-        .block_on(converse(machine, &ask))
+        .block_on(converse(machine, &ask, order.as_ref()))
         .map_err(|err| format!("{host} at {}: {err}", machine.address).into())
 }
 
@@ -271,7 +277,7 @@ fn without_host(args: &[OsString]) -> Result<Vec<String>> {
     Ok(kept)
 }
 
-async fn converse(machine: &Host, ask: &Ask) -> Result<u8> {
+async fn converse(machine: &Host, ask: &Ask, order: Option<&Order<'_>>) -> Result<u8> {
     let identity = Identity::of_user()?;
     let stream = timeout(PATIENCE, TcpStream::connect(&machine.address))
         .await
@@ -291,6 +297,12 @@ async fn converse(machine: &Host, ask: &Ask) -> Result<u8> {
                 stdout.flush()?;
             }
             Answer::Err { text } => std::io::stderr().write_all(text.as_bytes())?,
+            Answer::ToSign(draft) => {
+                if !order.is_some_and(|order| draft.is_for(order)) {
+                    return Err("it wants a signature of something you did not ask for".into());
+                }
+                channel.send(&draft.request.sign(&identity)).await?;
+            }
             Answer::Alive => {}
             Answer::Exit { code } => return Ok(code),
         }
@@ -368,7 +380,14 @@ impl Door {
             Ok(command) => {
                 // Without its arguments, which may hold data.
                 eprintln!("{name}: {command}");
-                return self.execute(&mut channel, &name, &guest, &ask.args).await;
+                let mut args = ask.args;
+                if signs(&args) {
+                    match self.signed(&mut channel, &name, &guest, &args).await? {
+                        Some(signed) => args.insert(0, format!("--signed={signed}")),
+                        None => return Ok(()),
+                    }
+                }
+                return self.execute(&mut channel, &name, &guest, &args).await;
             }
             Err(refusal) => refusal,
         };
@@ -383,6 +402,53 @@ impl Door {
         say(&mut channel, &Answer::Exit { code }).await
     }
 
+    /// Has the guest sign what they ask for. `None` when it cannot be asked for, which
+    /// they have been told by then.
+    async fn signed(
+        &self,
+        channel: &mut Channel<TcpStream>,
+        name: &str,
+        guest: &Guest,
+        args: &[String],
+    ) -> Result<Option<String>> {
+        let mut command = self.command(name, guest);
+        let out = command.arg("--draft").args(args).output().await?;
+        if !out.status.success() {
+            let text = String::from_utf8_lossy(&out.stderr).into_owned();
+            say(channel, &Answer::Err { text }).await?;
+            let code = exit_code(out.status);
+            say(channel, &Answer::Exit { code }).await?;
+            return Ok(None);
+        }
+        let draft: Draft = serde_json::from_slice(&out.stdout)?;
+        let request = draft.request.clone();
+        say(channel, &Answer::ToSign(draft)).await?;
+        let signed: SignedRequest = timeout(PATIENCE, channel.recv())
+            .await
+            .map_err(|_| format!("{name} signed nothing"))??
+            .ok_or_else(|| format!("{name} did not sign"))?;
+        if signed.signer != guest.key || signed.request != request {
+            return Err(format!("{name} signed something else").into());
+        }
+        Ok(Some(serde_json::to_string(&signed)?))
+    }
+
+    /// This program on the store of the server, as `guest` may use it.
+    fn command(&self, name: &str, guest: &Guest) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new(&self.vetflow[0]);
+        command.args(&self.vetflow[1..]);
+        command.arg("--store").arg(&self.store);
+        if !sees_content(guest) {
+            command.arg("--metadata-only");
+        }
+        command
+            // It is who the history names for what the command does.
+            .env("USER", name)
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        command
+    }
+
     /// Runs the command as a process of its own and passes on what it writes. The
     /// process is killed when the client goes away or is no longer allowed.
     async fn execute(
@@ -392,20 +458,11 @@ impl Door {
         guest: &Guest,
         args: &[String],
     ) -> Result {
-        let mut command = tokio::process::Command::new(&self.vetflow[0]);
-        command.args(&self.vetflow[1..]);
-        command.arg("--store").arg(&self.store);
-        if !sees_content(guest) {
-            command.arg("--metadata-only");
-        }
-        let mut child = command
+        let mut child = self
+            .command(name, guest)
             .args(args)
-            // It is who the history names for what the command does.
-            .env("USER", name)
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
             .spawn()?;
         let (sender, mut written) = mpsc::channel(16);
         if let Some(stdout) = child.stdout.take() {
@@ -445,9 +502,10 @@ fn checked(args: &[String], guest: &Guest) -> std::result::Result<String, (Strin
         let code = u8::try_from(err.exit_code()).unwrap_or(2);
         (err.render().to_string(), code)
     })?;
-    if cli.store.is_some() || cli.host.is_some() || cli.metadata_only {
+    let internal = cli.metadata_only || cli.draft || cli.signed.is_some();
+    if cli.store.is_some() || cli.host.is_some() || internal {
         return Err((
-            "error: the other machine decides which store it is\n".into(),
+            "error: the other machine decides which store it is and how it is used\n".into(),
             2,
         ));
     }
@@ -464,6 +522,12 @@ fn checked(args: &[String], guest: &Guest) -> std::result::Result<String, (Strin
         _ => "this command only works on the machine itself".into(),
     };
     Err((format!("error: {why}\n"), 1))
+}
+
+/// Whether whoever asks for this command signs it.
+fn signs(args: &[String]) -> bool {
+    let written = std::iter::once("vetflow").chain(args.iter().map(String::as_str));
+    Cli::try_parse_from(written).is_ok_and(|cli| matches!(Order::of(&cli.command), Ok(Some(_))))
 }
 
 /// The subcommand in `args`, which clap has accepted, for the log of the server.

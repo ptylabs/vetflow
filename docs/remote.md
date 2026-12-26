@@ -64,7 +64,8 @@ that destroy something or that manage the machine, such as `prune`, `shred`, `ke
 `register` and `remote`, and the interactive ones, `top` and `ui`.
 
 The history shows the name you gave them for each thing they do, and not one that they
-choose. The server also prints who asked for which command, without its arguments.
+choose. An approval, a rejection, a cancellation and the like are also signed with your
+key, on your machine and not on the server. The server also prints who asked for which command, without its arguments.
 
 ## Taking it back
 

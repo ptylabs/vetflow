@@ -127,8 +127,8 @@ master key is designed but not built.
   transition then stores the hash of the one before it together with its own
   columns, the verdicts written with it, people's decisions included, what a
   person asked for when it comes from that, and the steps stored since the one
-  before. An approval names the output it is about and counts for no other. The run keeps the newest hash as its head.
-  `vetflow verify <run>` or `vetflow verify --all` walks the chain again, reads
+  before. An approval names the output it is about and counts for no other. The run
+  keeps the newest hash as its head. `vetflow verify <run>` or `vetflow verify --all` walks the chain again, reads
   every output back against its id, and names the first transition, verdict,
   step or output that no longer matches. A step stored after the newest
   transition is covered once the next one is written. The chain covers the
@@ -152,11 +152,15 @@ the keyboard. Whoever can read the files of a user can sign as them, so it prote
 the history from those who can write to the store and not from the user who runs the
 flows. A run that has not ended has no signature of its end, so someone who removes
 the end of a run and what came before it can make it look unfinished. Who started a
-run by hand is a name and is not signed. With `--host`, it is the serving machine that
-signs what a guest asks for.
+run by hand is a name and is not signed.
 
-Task logs, control requests
-that led to nothing and the cache are outside the chain, and a pruned run leaves no trace at all.
+With `--host` it is the person who asks that signs, on their own machine. The server
+sends what it is about to store, the client checks that it is the same command, run,
+task and reason that were asked for, and only then signs it. It cannot check that the id
+of an output belongs to what the server showed, so an approval trusts the server that far.
+
+Task logs, control requests that led to nothing and the cache are outside the chain,
+and a pruned run leaves no trace at all.
 
 ### 5. Isolation and egress
 

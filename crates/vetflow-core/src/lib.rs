@@ -63,7 +63,7 @@ pub use replay::{Replay, ReplayInfo};
 pub use schedule::{After, Outcome, Overlap, Schedule};
 pub use schema::STORE_FORMAT;
 pub use secret::{Secret, SecretRef};
-pub use sign::{Doubt, Signers, Unproven};
+pub use sign::{Doubt, ReasonKey, Request, SignedRequest, Signers, Unproven};
 pub use spawn::Spawner;
 pub use state::{RunState, TaskState};
 pub use stats::{FlowStats, Percentiles, TaskStats, UsageStats};

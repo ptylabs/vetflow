@@ -7,15 +7,84 @@ use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
-use crate::remote::PublicKey;
+use crate::remote::{Identity, PublicKey, Signature};
 use crate::{Error, user_folder};
 
 /// What a signature of a request of a person is for.
 pub(crate) const REQUEST: &str = "request";
 /// What the signature of the end of a run is for.
 pub(crate) const END: &str = "end of run";
+
+/// What a person asks for in a run, as they sign it. [`crate::Store::draft`] makes one
+/// and [`crate::Store::send`] stores it once it is signed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub run: String,
+    /// One of [`crate::Control`].
+    pub action: String,
+    pub task: Option<String>,
+    /// The id of the output that is approved or rejected.
+    pub output: Option<String>,
+    /// The name of who asks.
+    pub actor: String,
+    /// The reason, named with [`ReasonKey::id_of`] so that a signature can be checked by
+    /// who may not read it.
+    pub reason_id: Option<String>,
+    /// Unix milliseconds.
+    pub requested_at: i64,
+}
+
+impl Request {
+    /// The caller has looked at it and agrees with all of it.
+    pub fn sign(self, identity: &Identity) -> SignedRequest {
+        SignedRequest {
+            signature: identity.sign(REQUEST, &self.to_sign()),
+            signer: identity.public_key(),
+            request: self,
+        }
+    }
+
+    pub(crate) fn to_sign(&self) -> Vec<u8> {
+        let content = json!([
+            self.run,
+            self.action,
+            self.task,
+            self.output,
+            self.actor,
+            self.reason_id,
+            self.requested_at,
+        ]);
+        content.to_string().into_bytes()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedRequest {
+    pub request: Request,
+    pub signer: PublicKey,
+    pub signature: Signature,
+}
+
+/// What names the reason of one request. It comes from the key of the run, and the
+/// person who signs needs it to see that the request has their reason.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct ReasonKey([u8; 32]);
+
+impl ReasonKey {
+    pub(crate) fn new(run_key: &[u8; 32], requested_at: i64) -> Self {
+        let run = blake3::derive_key("vetflow 2026 reason of a request", run_key);
+        Self(blake3::keyed_hash(&run, &requested_at.to_le_bytes()).into())
+    }
+
+    pub fn id_of(&self, reason: &str) -> String {
+        blake3::keyed_hash(&self.0, reason.as_bytes())
+            .to_hex()
+            .to_string()
+    }
+}
 
 /// The keys whose signatures count here, each with the name of its owner. A key
 /// stays when its owner gets another one or may no longer connect, since what they

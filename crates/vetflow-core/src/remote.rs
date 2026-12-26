@@ -27,7 +27,7 @@ use crate::channel::{
 use crate::{Error, Signers, user_folder};
 
 /// The versions of the conversation this build speaks, oldest first.
-const VERSIONS: &[u32] = &[1];
+const VERSIONS: &[u32] = &[2];
 /// Bound to every handshake, so that one of a runner is never taken for this.
 const PROLOGUE: &[u8] = b"vetflow remote";
 
@@ -92,8 +92,23 @@ impl FromStr for PublicKey {
 }
 
 /// What only the owner of an [`Identity`] can make, written as 128 hexadecimal digits.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Signature([u8; 64]);
+
+impl From<Signature> for String {
+    fn from(signature: Signature) -> Self {
+        signature.to_string()
+    }
+}
+
+impl TryFrom<String> for Signature {
+    type Error = ChannelError;
+
+    fn try_from(text: String) -> Result<Self, ChannelError> {
+        text.parse()
+    }
+}
 
 impl fmt::Display for Signature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

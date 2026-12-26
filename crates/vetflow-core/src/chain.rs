@@ -117,6 +117,7 @@ pub(crate) struct RequestRecord<'a> {
     pub actor: &'a str,
     /// The reason as stored, sealed.
     pub reason: Option<&'a [u8]>,
+    pub reason_id: Option<&'a str>,
     pub requested_at: i64,
     pub signer: &'a str,
     pub signature: &'a str,
@@ -130,6 +131,7 @@ impl RequestRecord<'_> {
             self.output,
             self.actor,
             self.reason.map(digest),
+            self.reason_id,
             self.requested_at,
             self.signer,
             self.signature,
