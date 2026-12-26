@@ -161,9 +161,7 @@ async fn program() {
                 Ok(booked) => Message::Output {
                     value: json!([plan, booked]),
                 },
-                Err(err) => Message::Error {
-                    message: err.to_string(),
-                },
+                Err(err) => err.into(),
             };
             channel.send(&end).await.unwrap();
         }
@@ -178,6 +176,14 @@ async fn program() {
                 usage: None,
             };
             channel.send(&called).await.unwrap();
+        }
+        // The first attempt asks for some time and the second one gives up.
+        "gives up" => {
+            let err = match attempt {
+                1 => TaskError::retry_after("too many requests", Duration::from_millis(300)),
+                _ => TaskError::fatal("no such model"),
+            };
+            channel.send(&err.into()).await.unwrap();
         }
         "unnamed" => channel.send(&step("")).await.unwrap(),
         "engine" => channel.send(&Message::Call).await.unwrap(),
@@ -227,6 +233,22 @@ async fn a_program_takes_the_answers_of_the_attempts_before() {
     );
     assert_eq!(steps[0].request, Some(json!("a trip")));
     assert_eq!(steps[0].usage.unwrap().input_tokens, 7);
+}
+
+#[tokio::test]
+async fn a_program_says_when_to_try_again_and_when_not_to() {
+    let store = TempStore::new();
+    let task = own_program("gives up", Path::new("unused"))
+        .retries(5)
+        .retry_delay(Duration::from_secs(3600));
+    let started = std::time::Instant::now();
+    let report = engine(&store)
+        .run(&Flow::new("f").task(task), json!({}))
+        .await
+        .unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    let (reason, attempt) = failure(&store, &report.run_id, "agent");
+    assert_eq!((reason.as_str(), attempt), ("no such model", 2));
 }
 
 #[tokio::test]

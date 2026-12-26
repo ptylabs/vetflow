@@ -540,6 +540,23 @@ def test_a_run_parameter_may_have_any_name_but_the_one_of_the_store(
         vf.Flow("shops", [sales])
 
 
+def test_a_fatal_error_leaves_the_retries_unused(store: Path) -> None:
+    class NoSuchModel(vf.Fatal):
+        pass
+
+    @vf.task(retries=5, retry_delay=3600)
+    def ask() -> str:
+        raise NoSuchModel("gpt-0")
+
+    @vf.task(retries=5, retry_delay=3600)
+    async def ask_async() -> str:
+        raise vf.Fatal("bad key")
+
+    report = vf.run(vf.Flow("ask", [ask, ask_async]), store=store)
+    assert report.tasks == {"ask": "failed", "ask_async": "failed"}
+    assert "NoSuchModel: gpt-0" in failure_reason(store, report.run_id, "ask")
+
+
 def test_a_store_that_cannot_be_used_has_its_own_error(
     store: Path, tmp_path: Path
 ) -> None:

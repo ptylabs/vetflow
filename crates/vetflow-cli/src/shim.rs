@@ -22,6 +22,7 @@ async fn run(_: &[String], _: bool) -> Result {
 
 #[cfg(unix)]
 async fn run(command: &[String], log_stdout: bool) -> Result {
+    use vetflow_core::TaskError;
     use vetflow_core::channel::{self, Message};
 
     let (program, args) = command.split_first().ok_or("no program to run")?;
@@ -50,7 +51,7 @@ async fn run(command: &[String], log_stdout: bool) -> Result {
     let result = run_program(program, args, input, log_stdout).await;
     let message = match result {
         Ok(value) => Message::Output { value },
-        Err(message) => Message::Error { message },
+        Err(message) => TaskError::msg(message).into(),
     };
     channel.send(&message).await?;
     Ok(())

@@ -9,7 +9,14 @@ can be resumed with ``vf.resume`` or by the next ``vf.serve``.
 from vetflow import secret
 from vetflow._budget import Budget, budget
 from vetflow._conditions import Condition, any_of, changed, verified, when
-from vetflow._core import BudgetExceeded, RunBusy, Secret, StoreError, __version__
+from vetflow._core import (
+    BudgetExceeded,
+    Fatal,
+    RunBusy,
+    Secret,
+    StoreError,
+    __version__,
+)
 from vetflow._flow import (
     Context,
     Failures,
@@ -56,6 +63,7 @@ __all__ = [
     "Condition",
     "Context",
     "Failures",
+    "Fatal",
     "Feedback",
     "Flow",
     "Interval",

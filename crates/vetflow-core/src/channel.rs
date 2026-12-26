@@ -25,6 +25,7 @@ use snow::{Builder, HandshakeState, TransportState};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::flow::Retry;
 use crate::journal::StepCtx;
 use crate::{TaskError, Usage};
 
@@ -96,7 +97,29 @@ pub enum Message {
     /// Task to engine: the result, as the last message.
     Output { value: Value },
     /// Task to engine: the attempt failed, as the last message.
-    Error { message: String },
+    #[non_exhaustive]
+    Error {
+        message: String,
+        /// Another attempt would fail too, so there is none.
+        #[serde(default)]
+        fatal: bool,
+        /// How many seconds to wait before the next one.
+        #[serde(default)]
+        retry_after: Option<f64>,
+    },
+}
+
+impl From<TaskError> for Message {
+    fn from(err: TaskError) -> Self {
+        Self::Error {
+            message: err.to_string(),
+            fatal: err.retry == Retry::Never,
+            retry_after: match err.retry {
+                Retry::After(delay) => Some(delay.as_secs_f64()),
+                _ => None,
+            },
+        }
+    }
 }
 
 /// Never prints the content, since a `start` message holds secrets.

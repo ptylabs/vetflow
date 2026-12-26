@@ -33,6 +33,13 @@ create_exception!(
 
 create_exception!(
     vetflow,
+    Fatal,
+    PyException,
+    "Raised by a task to fail at once, without the retries it has left, for an error that another attempt cannot fix."
+);
+
+create_exception!(
+    vetflow,
     StoreError,
     PyRuntimeError,
     "The store cannot be reached, read or written, or its key is not here."
@@ -1261,9 +1268,10 @@ async fn wait_for<T: Send + 'static>(
         .map_err(|_| TaskError::msg("the event loop of async tasks stopped"))?
 }
 
-/// What an exception does to its task. No retry gives back a budget.
+/// What an exception does to its task. No retry gives back a budget or fixes what
+/// the task itself calls fatal.
 fn task_error(py: Python<'_>, err: &PyErr) -> TaskError {
-    if err.is_instance_of::<BudgetExceeded>(py) {
+    if err.is_instance_of::<BudgetExceeded>(py) || err.is_instance_of::<Fatal>(py) {
         return TaskError::fatal(err.to_string());
     }
     match asked_delay(py, err) {
@@ -1350,6 +1358,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(to_mermaid, m)?)?;
     m.add_function(wrap_pyfunction!(read_secret, m)?)?;
     m.add("BudgetExceeded", m.py().get_type::<BudgetExceeded>())?;
+    m.add("Fatal", m.py().get_type::<Fatal>())?;
     m.add("RunBusy", m.py().get_type::<RunBusy>())?;
     m.add("StoreError", m.py().get_type::<StoreError>())?;
     m.add_class::<PySecret>()?;

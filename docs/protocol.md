@@ -88,7 +88,11 @@ It ends with one of these, and then closes the socket and exits.
 | `type` | Fields | Meaning |
 | --- | --- | --- |
 | `output` | `value` | The output of the task, any JSON |
-| `error` | `message` | The attempt failed, and is retried if there are retries left |
+| `error` | `message`, `fatal`, `retry_after` | The attempt failed, and is retried if there are retries left |
+
+`fatal` and `retry_after` are optional. With `fatal` as `true` there is no other attempt,
+and `retry_after` is how many seconds the next one waits, in place of the delay of the
+task.
 
 A program that exits before either one has failed the attempt too. What it writes to
 stdout and stderr goes to the log.

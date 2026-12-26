@@ -17,6 +17,7 @@ class Context(attempt)
   turn(pool)
   turn_async(pool)
 class Failures
+class Fatal
 class Feedback
 class Flow(name, tasks, *, max_parallel=4, max_instances=10000, budget=None, project=None, policies=(), on_success=None, on_failure=None, on_waiting=None)
   as_task(output, *, name=None, params=None, depends_on=())

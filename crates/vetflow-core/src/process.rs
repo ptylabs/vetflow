@@ -394,7 +394,23 @@ async fn talk(
             None => return Ok(None),
             Some(Message::Log { line }) => ctx.log(line),
             Some(Message::Output { value }) => return Ok(Some(value)),
-            Some(Message::Error { message }) => return Err(TaskError::msg(message)),
+            Some(Message::Error {
+                message,
+                fatal: true,
+                ..
+            }) => return Err(TaskError::fatal(message)),
+            Some(Message::Error {
+                message,
+                retry_after,
+                ..
+            }) => {
+                // One that is no time at all is as if it said nothing.
+                let delay = retry_after.and_then(|s| Duration::try_from_secs_f64(s).ok());
+                return Err(match delay {
+                    Some(delay) => TaskError::retry_after(message, delay),
+                    None => TaskError::msg(message),
+                });
+            }
             Some(Message::Step { name, request }) => {
                 if open.is_some() {
                     return Err(TaskError::msg(format!(
