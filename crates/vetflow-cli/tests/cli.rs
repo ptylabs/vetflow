@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use vetflow_core::{
-    Budget, CancellationToken, Daemon, Engine, Flow, Map, OnReject, RunFilter, RunState, Spawned,
-    StepCtx, Store, Task, TaskError, TaskState, Usage, Verdict,
+    Budget, CancellationToken, Daemon, Engine, Flow, Map, OnReject, RunFilter, RunState, Schedule,
+    Spawned, StepCtx, Store, Task, TaskError, TaskState, Usage, Verdict, WaitFor,
 };
 
 struct TempStore(PathBuf);
@@ -617,6 +617,46 @@ async fn show_tells_what_is_left_of_each_budget() {
 }
 
 #[tokio::test]
+async fn stats_sum_up_the_runs_of_a_flow() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-stats-{}.db", ulid::Ulid::generate())),
+    );
+    let engine = Engine::new(&store.0);
+    let flow = Flow::new("report")
+        .in_project("p")
+        .task(Task::new("fetch", |ctx| async move {
+            match ctx.params["bad"] == json!(true) {
+                true => Err(TaskError::msg("no data")),
+                false => Ok(json!(1)),
+            }
+        }))
+        .task(Task::new("write", |_| async { Ok(json!(2)) }).after(["fetch"]));
+    for bad in [false, false, true] {
+        engine.run(&flow, json!({ "bad": bad })).await.unwrap();
+    }
+
+    let (ok, out, err) = vetflow(&store.0, &["stats", "report", "--since", "1h"]);
+    assert!(ok, "{err}");
+    assert!(
+        out.starts_with("p/report  3 runs, 2 succeeded, 1 failed\n"),
+        "{out}"
+    );
+    let lines: Vec<Vec<&str>> = out
+        .lines()
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    let header = ["TASK", "OK", "FAILED", "SKIPPED", "P50", "P95", "CRITICAL"];
+    assert_eq!(lines[3], header, "{out}");
+    assert_eq!(lines[4][..4], ["fetch", "2", "1", "-"], "{out}");
+    assert_eq!(lines[5][..4], ["write", "2", "-", "1"], "{out}");
+
+    let stats = json_of(&store.0, &["stats", "report"]);
+    assert_eq!(stats["tasks"][1]["skipped"], json!(1));
+    let (ok, _, err) = vetflow(&store.0, &["stats", "other"]);
+    assert!(!ok && err.contains("no runs of the flow other"), "{err}");
+}
+
+#[tokio::test]
 async fn a_person_rejects_then_approves_a_waiting_task() {
     let store = TempStore(
         std::env::temp_dir().join(format!("vetflow-cli-approve-{}.db", std::process::id())),
@@ -1105,17 +1145,26 @@ async fn prune_deletes_old_runs_and_dry_run_only_counts() {
     let count = || json_of(&store.0, &["runs"]).as_array().unwrap().len();
 
     let would = json_of(&store.0, &["prune", "--older-than", "0s", "--dry-run"]);
-    assert_eq!(would, json!({ "runs": 2, "outputs": 2, "dry_run": true }));
+    assert_eq!(
+        would,
+        json!({ "runs": 2, "outputs": 2, "events": 0, "dry_run": true })
+    );
     assert_eq!(count(), 2);
 
     let (ok, stdout, stderr) = vetflow(&store.0, &["prune", "--older-than", "1d"]);
     assert!(ok, "{stderr}");
-    assert_eq!(stdout.trim(), "deleted 0 runs and 0 stored outputs");
+    assert_eq!(
+        stdout.trim(),
+        "deleted 0 runs, 0 stored outputs and 0 events"
+    );
     assert_eq!(count(), 2);
 
     let (ok, stdout, stderr) = vetflow(&store.0, &["prune", "--older-than", "0s"]);
     assert!(ok, "{stderr}");
-    assert_eq!(stdout.trim(), "deleted 2 runs and 2 stored outputs");
+    assert_eq!(
+        stdout.trim(),
+        "deleted 2 runs, 2 stored outputs and 0 events"
+    );
     assert_eq!(count(), 0);
 
     let (ok, _, stderr) = vetflow(&store.0, &["prune"]);
@@ -1598,6 +1647,125 @@ async fn backfill_asks_for_the_intervals_that_are_missing() {
 
     let (ok, _, stderr) = backfill(&["2026-10-01"]);
     assert!(!ok && stderr.contains("before 2026-11-01"), "{stderr}");
+    shutdown.cancel();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn schedules_shows_the_ones_that_ended_and_begins_them_again() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-schedules-{}.db", std::process::id())),
+    );
+    drop(Store::open(&store.0).unwrap());
+    let flow = Flow::new("etl")
+        .in_project("shop")
+        .task(Task::new("load", |_| async { Ok(Value::Null) }));
+    let once = Schedule::cron("* * * * * *", "UTC").unwrap().max_runs(1);
+    let shutdown = CancellationToken::new();
+    let daemon = tokio::spawn(
+        Daemon::new(Engine::new(&store.0).poll_interval(Duration::from_millis(10)))
+            .tick(Duration::from_millis(20))
+            .flow(flow, [once])
+            .run(shutdown.clone()),
+    );
+    let runs_and_end = async |runs: usize| {
+        let deadline = Instant::now() + COMMAND_LIMIT;
+        loop {
+            let listed = json_of(&store.0, &["schedules"]);
+            let all_runs = json_of(&store.0, &["runs"]);
+            let ended = listed[0]["ended_why"] == "it has started 1 run";
+            if ended && all_runs.as_array().unwrap().len() == runs {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{listed}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    runs_and_end(1).await;
+    let (ok, stdout, _) = vetflow(&store.0, &["schedules"]);
+    assert!(ok && stdout.contains("cron * * * * * * UTC"), "{stdout}");
+    let (ok, _, stderr) = vetflow(&store.0, &["schedules", "--restart", "other"]);
+    assert!(!ok && stderr.contains("has no schedules"), "{stderr}");
+    let (ok, _, stderr) = vetflow(&store.0, &["schedules", "--restart", "etl"]);
+    assert!(ok, "{stderr}");
+    runs_and_end(2).await;
+    shutdown.cancel();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn event_starts_the_flows_that_wait_for_it() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-event-{}.db", std::process::id())),
+    );
+    drop(Store::open(&store.0).unwrap());
+    let event = |args: &[&str]| vetflow(&store.0, &[&["event", "order"], args].concat());
+    let (ok, _, stderr) = event(&[]);
+    assert!(!ok && stderr.contains("no running process"), "{stderr}");
+    let waits = Flow::new("wait")
+        .in_project("shop")
+        .task(Task::wait_for("paid", WaitFor::event("order").key("id")));
+    let engine = Engine::new(&store.0);
+    let report = engine.run(&waits, json!({ "id": "7" })).await.unwrap();
+    let (_, stdout, _) = vetflow(&store.0, &["show", &report.run_id]);
+    assert!(
+        stdout.contains("paid waits for the event `order`"),
+        "{stdout}"
+    );
+    let target = format!("{}/paid", report.run_id);
+    let (ok, _, stderr) = vetflow(&store.0, &["approve", &target]);
+    assert!(!ok && stderr.contains("not for a person"), "{stderr}");
+    assert!(event(&["--key", "7", "--project", "shop"]).0);
+    let report = engine.resume(&waits, &report.run_id).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+
+    let (ok, _, stderr) = event(&["--project", "shop", "--data", "{oops"]);
+    assert!(!ok && stderr.contains("--data has to be JSON"), "{stderr}");
+
+    let flow = |project: &str| {
+        Flow::new("orders")
+            .in_project(project)
+            .task(Task::new("take", |ctx| async move {
+                Ok(ctx.params["event"].clone())
+            }))
+    };
+    let order = || [Schedule::on_event("order")];
+    let shutdown = CancellationToken::new();
+    let daemon = tokio::spawn(
+        Daemon::new(Engine::new(&store.0).poll_interval(Duration::from_millis(10)))
+            .tick(Duration::from_millis(20))
+            .flow(flow("shop"), order())
+            .flow(flow("lab"), order())
+            .run(shutdown.clone()),
+    );
+    let deadline = Instant::now() + COMMAND_LIMIT;
+    while json_of(&store.0, &["flows"]).as_array().unwrap().len() < 2 {
+        assert!(Instant::now() < deadline, "the daemon serves nothing");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (ok, _, stderr) = event(&[]);
+    assert!(!ok && stderr.contains("--project: lab, shop"), "{stderr}");
+    let (ok, stdout, stderr) = event(&["--project", "shop", "--data", r#"{"id": 7}"#]);
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout.trim(), "sent order to the flows of project shop");
+    let s = Store::open(&store.0).unwrap();
+    let run = loop {
+        let filter = RunFilter {
+            flow: Some("orders"),
+            ..RunFilter::default()
+        };
+        let runs = s.runs(5, filter).unwrap();
+        if let [run] = &runs[..]
+            && run.state == Some(RunState::Succeeded)
+        {
+            break run.clone();
+        }
+        assert!(Instant::now() < deadline, "{runs:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(run.project, "shop");
+    let output = s.output(&run.id, "take").unwrap();
+    assert_eq!(output, Some(json!({ "id": 7 })));
     shutdown.cancel();
     daemon.await.unwrap().unwrap();
 }

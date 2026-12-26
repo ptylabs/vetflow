@@ -7,6 +7,8 @@ against the real services.
 
 import json
 import sys
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -313,3 +315,91 @@ def test_a_missing_provider_package_says_which_extra_to_install(
     model = vf.anthropic("claude") if package == "anthropic" else vf.openai("gpt")
     with pytest.raises(ImportError, match=rf"pip install 'vetflow\[{package}\]'"):
         ask(model, "Is it right?")
+
+
+def test_a_judge_waits_for_its_pool_and_a_stored_answer_does_not(
+    store: Path, serve: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JUDGE_KEY", "sk-test-key")
+    provider = serve("anthropic_pass.json")
+    # A second question would wait for half a minute.
+    api = vf.pool("anthropic", slots=1, starts=1, per=30)
+    checks = 0
+
+    def flaky(output: str) -> bool:
+        nonlocal checks
+        checks += 1
+        if checks == 1:
+            raise RuntimeError("not now")
+        return True
+
+    @vf.task(
+        verify=[vf.judge("Is it short?", CLAUDE, pool=api), vf.check(flaky)],
+        retries=1,
+    )
+    def note() -> str:
+        return "Sales rose 8%."
+
+    started = time.monotonic()
+    report = vf.run(vf.Flow("judged", [note]), store=store)
+    assert report.tasks["note"] == "verified"
+    assert time.monotonic() - started < 20
+    assert (len(provider.requests), checks) == (1, 2)
+
+
+def test_a_judge_leaves_its_slot_when_the_call_fails_and_shares_it_with_tasks(
+    store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JUDGE_KEY", "sk-test-key")
+    api = vf.pool("anthropic", slots=1)
+    lock = threading.Lock()
+    busy, most, asked = 0, 0, 0
+
+    def use_the_service() -> None:
+        nonlocal busy, most
+        with lock:
+            busy += 1
+            most = max(most, busy)
+        time.sleep(0.1)
+        with lock:
+            busy -= 1
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        nonlocal asked
+        use_the_service()
+        with lock:
+            asked += 1
+            first = asked == 1
+        if first:
+            return httpx2.Response(400, json={"error": {"message": "bad"}})
+        passes = json.loads((FIXTURES / "anthropic_pass.json").read_text())
+        return httpx2.Response(200, json=passes)
+
+    monkeypatch.setattr(
+        _judge,
+        "_http_client",
+        lambda: httpx2.Client(transport=httpx2.MockTransport(answer)),
+    )
+
+    def write(name: str) -> vf.Task:
+        @vf.task(
+            name=name,
+            pool=api,
+            retries=1,
+            verify=[vf.judge("Is it short?", CLAUDE, pool=api)],
+        )
+        def body() -> str:
+            use_the_service()
+            return name
+
+        return body
+
+    flow = vf.Flow("judged", [write(name) for name in ("a", "b", "c")])
+    report = vf.run(flow, store=store)
+    assert set(report.tasks.values()) == {"verified"}
+    assert (most, asked) == (1, 4)
+
+
+def test_a_judge_refuses_a_pool_that_is_only_a_name() -> None:
+    with pytest.raises(TypeError, match=r"vf.judge: pool takes vf.pool\(...\)"):
+        vf.judge("Is it short?", CLAUDE, pool="api")  # type: ignore[arg-type]

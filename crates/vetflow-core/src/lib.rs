@@ -7,7 +7,10 @@ pub mod channel;
 mod daemon;
 #[cfg(target_os = "linux")]
 mod divert;
+mod earlier;
 mod engine;
+mod events;
+mod files;
 mod flow;
 mod hooks;
 mod journal;
@@ -15,6 +18,8 @@ mod keys;
 mod labels;
 mod location;
 mod logs;
+mod metrics;
+mod pool;
 mod process;
 #[cfg(target_os = "linux")]
 mod proxy;
@@ -27,6 +32,7 @@ mod secret;
 mod shape;
 mod spawn;
 mod state;
+mod stats;
 mod store;
 mod verify;
 mod wake;
@@ -37,23 +43,27 @@ pub use backfill::{Backfill, Covered, Interval};
 pub use budget::{Budget, BudgetEntry, Spent};
 pub use chain::Break;
 pub use daemon::Daemon;
+pub use earlier::EarlierRuns;
 pub use engine::{Engine, RunReport};
+pub use events::{Event, WaitFor};
 pub use flow::{Flow, Map, RunIf, Spawned, Task, TaskCtx, TaskError};
 pub use journal::{Journal, OpenStep, Step, StepCtx, StepEntry};
 pub use keys::KeyLocation;
 pub use labels::Policy;
 pub use location::{default_store, older_default_stores};
 pub use logs::{LogEntry, Logger};
+pub use pool::{Pool, PoolWait, Turn, Turns};
 pub use process::{Allow, Process};
 pub use replay::{Replay, ReplayInfo};
-pub use schedule::{Overlap, Schedule};
+pub use schedule::{After, Outcome, Overlap, Schedule};
 pub use schema::STORE_FORMAT;
 pub use secret::{Secret, SecretRef};
 pub use spawn::Spawner;
 pub use state::{RunState, TaskState};
+pub use stats::{FlowStats, Percentiles, TaskStats, UsageStats};
 pub use store::{
     Content, Control, HistoryEntry, ProjectProcess, Pruned, RegisteredProject, RunFilter, RunInfo,
-    RunSummary, ServedFlow, Store, TaskSnapshot,
+    RunSummary, ScheduleEntry, ServedFlow, Store, TaskSnapshot,
 };
 pub use tokio_util::sync::CancellationToken;
 pub use verify::{OnReject, Usage, Verdict, VerdictEntry, VerifyCtx};
@@ -69,6 +79,10 @@ pub enum Error {
     InvalidBackfill(String),
     #[error("invalid schedule {0}")]
     InvalidSchedule(String),
+    #[error("invalid event {0}")]
+    InvalidEvent(String),
+    #[error("cannot serve the metrics at {0}")]
+    Metrics(String),
     #[error("no running process serves the flow {flow} of project {project}")]
     NotServed { project: String, flow: String },
     #[error("flow {flow} has a run that has not finished, {run}")]

@@ -17,14 +17,21 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | A flow as a task of another | `Task::flow` | `as_task` on the flow |
 | Tasks that run only [under a condition](conditions.md) | `when`, `after_any`, `after_changed`, `after_verified` | `vf.when`, `vf.any_of`, `vf.changed`, `vf.verified` |
 | Cache, retries with their delay, timeouts | Yes | Yes |
+| [Pools](tasks.md#limits-shared-between-runs) shared between runs | `Task::pool`, `ctx.turn` and `check.turn` | `pool` on a task or a judge, with `vf.pool`, `ctx.turn` and `ctx.turn_async` |
 | Resume after a crash | Yes | Yes |
 | [Calls that a retry does not repeat](steps.md) | `ctx.step` | `ctx.step` and `ctx.step_async` |
 | [Budgets](budgets.md) for tokens, cost, time and steps | `Task::budget` and `Flow::budget` | `budget` on the task and the flow, with `vf.budget` |
 | [Running a run again](replay.md) with its recorded answers | `Engine::replay` | `vf.replay` |
 | Daemon with cron schedules | Yes | Yes, `vf.serve` |
 | Starting a run of a served flow | `Store::start` or `vetflow run` | `vetflow run`, which comes with the package |
+| [Metrics](metrics.md) for Prometheus | `Daemon::metrics` | `metrics` of `vf.serve` |
+| [Schedules without a cron](scheduler.md#schedules-without-a-cron) | `Schedule::at`, `every`, `every_after_end` and `after`, with `ctx.output_of` | `at`, `every` and `after` of `flow.schedule`, with `vf.after` and `ctx.output_of` |
+| Tasks that [wait for an event](tasks.md#waiting-for-an-event) | `Task::wait_for` with `WaitFor` | `vf.wait_for` |
+| Runs that [an event](scheduler.md#runs-that-an-event-starts) starts | `Schedule::on_event` and `Store::send_event` | `event` of `flow.schedule` and `vf.send_event` |
+| Runs that [a file](scheduler.md#runs-that-a-file-starts) starts | `Schedule::on_change` | `files` of `flow.schedule` |
+| [Schedules that end](scheduler.md#schedules-that-end) | `until`, `max_runs`, `until_succeeded` and `ctx.end_schedule` | The same |
 | [Backfills](scheduler.md#backfills) over past dates | `Engine::backfill` | `vf.backfill` |
-| [Hooks](hooks.md) when a run ends | `Flow::on_success` and `Flow::on_failure` | The same options on the flow, and `vf.webhook` |
+| [Hooks](hooks.md) when a run ends or waits for a person | `Flow::on_success`, `Flow::on_failure` and `Flow::on_waiting` | The same options on the flow, and `vf.webhook` |
 | Secrets from the environment, a file or the OS keyring | Yes | Yes |
 | [Labels on data](labels.md) and policies on where it may go | `labels`, `removes`, `sends_to`, `Flow::policy` | The same options on the task, `policies` with `vf.deny` |
 | Task logs | `ctx.log` | `vf.log` |
@@ -38,6 +45,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Cache invalidated when the task code changes | By hand, with `.version()` | Yes, from a hash of the source |
 | Type checks while a flow runs | When an input is read, with `serde` | Inputs and outputs, from the type hints |
 | Type checks before it runs | `Task::returns` and `Task::reads` | From the type hints |
+| [Statistics](cli.md#how-a-flow-does-over-time) over many runs | `Store::stats` | `vetflow stats`, which comes with the package |
 | Checking that a history was not changed | `Store::verify` | `vetflow verify`, which comes with the package |
 | Destroying the content of a run | `Store::shred` | `vetflow shred`, which comes with the package |
 

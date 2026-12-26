@@ -1,11 +1,11 @@
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
-use vetflow_core::{RunFilter, RunState, RunSummary, Store};
+use serde_json::{Value, json};
+use vetflow_core::{Control, Event, RunFilter, RunState, RunSummary, Store};
 
 struct TempFolder(PathBuf);
 
@@ -15,9 +15,18 @@ impl Drop for TempFolder {
     }
 }
 
-/// Serves the folder until a run succeeds, and gives that run.
-fn first_run(manifests: &Path, store: &Path) -> RunSummary {
-    let mut serve = Command::new(env!("CARGO_BIN_EXE_vetflow"))
+/// A `vetflow serve` that never outlives its test.
+struct Serve(Child);
+
+impl Drop for Serve {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn serve(manifests: &Path, store: &Path) -> Serve {
+    let child = Command::new(env!("CARGO_BIN_EXE_vetflow"))
         .arg("--store")
         .arg(store)
         .arg("serve")
@@ -25,6 +34,24 @@ fn first_run(manifests: &Path, store: &Path) -> RunSummary {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    Serve(child)
+}
+
+fn stop(mut serve: Serve) {
+    rustix::process::kill_process(
+        rustix::process::Pid::from_raw(serve.0.id() as i32).unwrap(),
+        rustix::process::Signal::TERM,
+    )
+    .unwrap();
+    assert!(
+        serve.0.wait().unwrap().success(),
+        "SIGTERM stops it cleanly"
+    );
+}
+
+/// Serves the folder until a run succeeds, and gives that run.
+fn first_run(manifests: &Path, store: &Path) -> RunSummary {
+    let serve = serve(manifests, store);
     let deadline = Instant::now() + Duration::from_secs(20);
     let run = loop {
         assert!(Instant::now() < deadline, "no run succeeded in time");
@@ -42,12 +69,7 @@ fn first_run(manifests: &Path, store: &Path) -> RunSummary {
             break run;
         }
     };
-    rustix::process::kill_process(
-        rustix::process::Pid::from_raw(serve.id() as i32).unwrap(),
-        rustix::process::Signal::TERM,
-    )
-    .unwrap();
-    assert!(serve.wait().unwrap().success(), "SIGTERM stops it cleanly");
+    stop(serve);
     run
 }
 
@@ -88,6 +110,76 @@ fn serves_the_example_manifest_on_its_schedule() {
         .map(|entry| entry.line)
         .collect();
     assert_eq!(report, ["\"count\":1"]);
+}
+
+/// The JSON that a hook leaves in `file`, once it is whole.
+fn told(file: &Path) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let written = std::fs::read_to_string(file).unwrap_or_default();
+        if let Ok(news) = serde_json::from_str(&written) {
+            return news;
+        }
+        assert!(Instant::now() < deadline, "no {}", file.display());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_manifest_waits_for_people_and_events_and_tells_of_it() {
+    let folder =
+        TempFolder(std::env::temp_dir().join(format!("vetflow-serve-{}", ulid::Ulid::generate())));
+    std::fs::create_dir_all(&folder.0).unwrap();
+    std::fs::write(
+        folder.0.join("order.toml"),
+        r#"
+project = "shop"
+on_waiting = ["/bin/sh", "-c", "cat > asked.json"]
+on_success = ["/bin/sh", "-c", "cat > done.json"]
+
+[[schedule]]
+cron = "* * * * * *"
+max_runs = 1
+params = { order = 7 }
+
+[[task]]
+name = "quote"
+cmd = ["/bin/echo", "80.5"]
+output = "json"
+approve = "ana"
+
+[[task]]
+name = "paid"
+wait_for = { event = "payment", key = "order", within = "1d" }
+after = ["quote"]
+"#,
+    )
+    .unwrap();
+    let path = folder.0.join("runs.db");
+    let serve = serve(&folder.0, &path);
+    let asked = told(&folder.0.join("asked.json"));
+    let run = asked["run"].as_str().unwrap();
+    let expected = json!({
+        "project": "shop", "flow": "order", "run": run, "state": "waiting",
+        "failed": [], "asked": { "quote": "ana" },
+    });
+    assert_eq!(asked, expected);
+
+    let mut store = Store::open(&path).unwrap();
+    store
+        .request(run, Control::Approve, Some("quote"), "ana", None)
+        .unwrap();
+    let paid = Event::new("payment")
+        .key("7")
+        .data(json!({ "total": 80.5 }));
+    store.send_event("shop", &paid, "bank").unwrap();
+    let done = told(&folder.0.join("done.json"));
+    stop(serve);
+    assert_eq!(
+        (&done["run"], &done["state"]),
+        (&json!(run), &json!("succeeded"))
+    );
+    assert_eq!(done["asked"], json!({}));
 }
 
 #[test]

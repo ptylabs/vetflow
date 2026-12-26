@@ -229,7 +229,14 @@ async fn prune_deletes_old_finished_runs_with_their_outputs_and_cache() {
     // Counted as if every finished run were old: all five of them and the
     // four outputs they made.
     let would = s.prune(i64::MAX, true).unwrap();
-    assert_eq!(would, Pruned { runs: 5, blobs: 4 });
+    assert_eq!(
+        would,
+        Pruned {
+            runs: 5,
+            blobs: 4,
+            events: 0
+        }
+    );
     assert_eq!(
         s.runs(10, RunFilter::default()).unwrap().len(),
         6,
@@ -240,7 +247,14 @@ async fn prune_deletes_old_finished_runs_with_their_outputs_and_cache() {
     // Every finished run before the cutoff goes with its outputs. `new` keeps
     // its own copy of `shared`, and the run still going is never touched.
     let pruned = s.prune(cutoff, false).unwrap();
-    assert_eq!(pruned, Pruned { runs: 4, blobs: 3 });
+    assert_eq!(
+        pruned,
+        Pruned {
+            runs: 4,
+            blobs: 3,
+            events: 0
+        }
+    );
     assert!(matches!(
         s.run_info(&only_old.run_id),
         Err(Error::RunNotFound(_))

@@ -74,6 +74,24 @@ fn attempt_ended(
     })
 }
 
+/// Every line a task wrote so far.
+pub fn text(store: &Store, run_id: &str, task: &str) -> Result<String> {
+    let mut attempt = None;
+    let entries = store.logs(run_id, task, None, 0)?;
+    let lines: Vec<String> = entries.iter().map(|e| line(e, &mut attempt)).collect();
+    Ok(lines.join("\n"))
+}
+
+/// A line with its time, below the number of its attempt when `last`, the attempt
+/// of the line before, was another one.
+fn line(entry: &LogEntry, last: &mut Option<u32>) -> String {
+    let line = format!("{}  {}", output::time(entry.at), entry.line);
+    if last.replace(entry.attempt) == Some(entry.attempt) {
+        return line;
+    }
+    format!("attempt {}\n{line}", entry.attempt)
+}
+
 struct Printer {
     json: bool,
     /// The attempt of the last line printed, to tell when the next begins.
@@ -86,11 +104,7 @@ impl Printer {
             println!("{}", serde_json::to_string(entry)?);
             return Ok(());
         }
-        if self.attempt != Some(entry.attempt) {
-            println!("attempt {}", entry.attempt);
-            self.attempt = Some(entry.attempt);
-        }
-        println!("{}  {}", output::time(entry.at), entry.line);
+        println!("{}", line(entry, &mut self.attempt));
         Ok(())
     }
 }

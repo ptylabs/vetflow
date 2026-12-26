@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -14,8 +15,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::budget::{Account, Accounts, AttemptUse, Declared, INTERRUPTED, Spent};
 use crate::channel::RunKey;
+use crate::events::Heard;
 use crate::flow::{Inner, Planned};
-use crate::flow::{Plan, RunIf, TaskCtx, TaskError, is_instance, panic_message};
+use crate::flow::{Plan, Retry, RunIf, TaskCtx, TaskError, is_instance, panic_message};
 use crate::hooks;
 use crate::journal::{Journal, SaveStep};
 use crate::logs::{LogLine, Logger};
@@ -26,8 +28,8 @@ use crate::store::{Control, ControlRequest, MAX_NESTING, Transition, millis, now
 use crate::verify::NewVerdict;
 use crate::wake::{Doorbell, rung};
 use crate::{
-    Budget, Error, Flow, HistoryEntry, Map, OnReject, Replay, RunState, Secret, SecretRef, Spawner,
-    Store, Task, TaskState, Verdict, VerifyCtx,
+    Budget, EarlierRuns, Error, Flow, HistoryEntry, Map, OnReject, Replay, RunState, Secret,
+    SecretRef, Spawner, Store, Task, TaskState, Turns, Verdict, VerifyCtx, WaitFor,
 };
 
 const SCHEDULER: &str = "scheduler";
@@ -55,6 +57,9 @@ pub struct RunReport {
     pub tasks: BTreeMap<String, TaskState>,
     /// Outputs of the tasks that have one, `waiting` ones included.
     pub outputs: BTreeMap<String, Value>,
+    /// The tasks that wait for a person, with who is expected to decide. That is
+    /// `None` for an output that a verifier escalated and no approver is named for.
+    pub asked: BTreeMap<String, Option<String>>,
 }
 
 impl Engine {
@@ -171,6 +176,7 @@ impl Engine {
         let history = exec.store.history(run_id)?;
         let tries = tries_by_task(&history);
         exec.open_budgets(&history)?;
+        exec.save_dependencies()?;
         if snapshot.is_empty() {
             exec.begin()?;
             return exec.drive_and_tell(shutdown).await;
@@ -203,6 +209,14 @@ impl Engine {
                         }
                     } else {
                         Slot::Finished(snap.state)
+                    };
+                }
+                TaskState::Waiting
+                    if exec.nodes[i].task.wait.is_some() && snap.output.is_none() =>
+                {
+                    exec.slots[i] = Slot::Listening {
+                        attempt: snap.attempt,
+                        tries,
                     };
                 }
                 TaskState::Waiting => {
@@ -314,6 +328,11 @@ enum Slot {
         output: String,
         since: i64,
     },
+    /// Waits for an event to begin this attempt.
+    Listening {
+        attempt: u32,
+        tries: Tries,
+    },
     Running {
         attempt: u32,
         tries: Tries,
@@ -327,6 +346,8 @@ enum Slot {
         secrets: Arc<OnceLock<Vec<Arc<Secret>>>>,
         /// What the body spawns, `None` while verifiers run.
         spawner: Option<Spawner>,
+        /// The turns in pools that the calls of the body take.
+        turns: Option<Turns>,
     },
     /// A mapped or spawned task whose instances have not all ended, or a flow
     /// whose tasks have not.
@@ -438,7 +459,7 @@ enum Outcome {
     /// The attempt failed, and `retry` says whether retries left apply.
     Err {
         message: String,
-        retry: bool,
+        retry: Retry,
     },
     Stopped,
 }
@@ -447,7 +468,7 @@ impl Outcome {
     fn failed(message: impl Into<String>) -> Self {
         Self::Err {
             message: message.into(),
-            retry: true,
+            retry: Retry::WithBackoff,
         }
     }
 }
@@ -481,8 +502,12 @@ struct Exec<'f> {
     slots: Vec<Slot>,
     outputs: Vec<Option<Value>>,
     paused: bool,
+    /// Pools that had no slot for this run the last time it asked.
+    full_pools: HashSet<String>,
     /// Whether the run's last recorded state is `waiting`.
     waiting: bool,
+    /// Whether that state was recorded by this process, and not by one before.
+    stopped_to_wait: bool,
     run_cancelled: bool,
     /// Whether a task ended without running since the last step.
     ended_early: bool,
@@ -565,7 +590,9 @@ impl<'f> Exec<'f> {
             slots: (0..n).map(|_| Slot::fresh()).collect(),
             outputs: vec![None; n],
             paused: false,
+            full_pools: HashSet::new(),
             waiting: false,
+            stopped_to_wait: false,
             run_cancelled: false,
             ended_early: false,
             running: JoinSet::new(),
@@ -599,6 +626,15 @@ impl<'f> Exec<'f> {
         }
         self.lease.renewed_at = now;
         Ok(())
+    }
+
+    /// Leaves in the store which tasks each task comes after, to draw the run.
+    fn save_dependencies(&self) -> Result<(), Error> {
+        let name = |task: usize| self.plan.tasks[task].name.as_str();
+        let deps = self.plan.deps.iter().enumerate();
+        let pairs = deps.flat_map(|(i, deps)| deps.iter().map(move |&dep| (name(i), name(dep))));
+        self.store
+            .set_dependencies(&self.run_id, pairs, &self.lease.owner)
     }
 
     /// Records every task as pending, in topological order, so readers see the
@@ -785,11 +821,16 @@ impl<'f> Exec<'f> {
         self.accounts.insert(Some(i), account);
     }
 
-    /// Drives the run and then calls the hook of how it ended, if it did.
+    /// Drives the run and then calls the hook of how it ended, or the one that says
+    /// that it waits for a person.
     async fn drive_and_tell(&mut self, shutdown: Shutdown) -> Result<RunReport, Error> {
         let report = self.drive(shutdown).await?;
         // A replay is for looking at a run again, which is news to nobody.
+        // A run that waited already has told it.
+        let is_news =
+            report.state != RunState::Waiting || (self.stopped_to_wait && !report.asked.is_empty());
         if self.replay.is_none()
+            && is_news
             && let Some(hook) = self.flow.hook_for(report.state)
         {
             hooks::call(hook, &self.flow.name, report.clone()).await;
@@ -828,6 +869,7 @@ impl<'f> Exec<'f> {
                         Slot::Pending { .. }
                             | Slot::Unchecked { .. }
                             | Slot::Waiting { .. }
+                            | Slot::Listening { .. }
                             | Slot::Mapped { .. }
                     )
                 });
@@ -840,7 +882,7 @@ impl<'f> Exec<'f> {
                     return Ok(self.report(RunState::Paused));
                 }
                 if self.only_waiting() {
-                    return self.wait_for_people();
+                    return self.leave_waiting();
                 }
                 if stopping {
                     return Ok(self.report(RunState::Running));
@@ -959,8 +1001,13 @@ impl<'f> Exec<'f> {
                 self.slots[i] = Slot::Finished(TaskState::Cancelled);
                 self.record_task(i, attempt, TaskState::Cancelled, Some(reason), actor, None)?;
             }
-            Slot::Unchecked { attempt, .. } | Slot::Waiting { attempt, .. } => {
+            Slot::Unchecked { attempt, .. }
+            | Slot::Waiting { attempt, .. }
+            | Slot::Listening { attempt, .. } => {
                 let attempt = *attempt;
+                if self.nodes[i].task.wait.is_some() {
+                    self.store.forget_wait(&self.run_id, &self.nodes[i].name)?;
+                }
                 self.outputs[i] = None;
                 self.slots[i] = Slot::Finished(TaskState::Cancelled);
                 self.record_task(i, attempt, TaskState::Cancelled, Some(reason), actor, None)?;
@@ -1046,6 +1093,10 @@ impl<'f> Exec<'f> {
                 self.slots[task] = Slot::Mapped { attempt };
                 self.record_task(task, attempt, TaskState::Running, Some(reason), actor, None)?;
                 continue;
+            }
+            if self.nodes[task].task.wait.is_some() {
+                self.store
+                    .forget_wait(&self.run_id, &self.nodes[task].name)?;
             }
             self.slots[task] = Slot::Pending {
                 next_attempt: attempt + 1,
@@ -1285,6 +1336,7 @@ impl<'f> Exec<'f> {
     }
 
     fn launch_ready(&mut self) -> Result<(), Error> {
+        self.full_pools.clear();
         let mut pos = 0;
         while pos < self.plan.order.len() && self.running.len() < self.flow.max_parallel {
             let i = self.plan.order[pos];
@@ -1331,6 +1383,16 @@ impl<'f> Exec<'f> {
                     not_before,
                 } if self.within_inner_limits(i) => {
                     self.launch_body(i, next_attempt, tries, not_before)?;
+                }
+                Slot::Listening { attempt, tries }
+                    if self.store.has_heard(&self.run_id, &self.nodes[i].name)? =>
+                {
+                    self.slots[i] = Slot::Pending {
+                        next_attempt: attempt,
+                        tries,
+                        not_before: None,
+                    };
+                    self.launch_body(i, attempt, tries, None)?;
                 }
                 Slot::Unchecked { attempt, tries, .. } if self.within_inner_limits(i) => {
                     self.launch_verifiers(i, attempt, tries)?;
@@ -1722,7 +1784,7 @@ impl<'f> Exec<'f> {
     fn withdraw_spawned(&mut self) -> Result<(), Error> {
         for i in 0..self.nodes.len() {
             let may_succeed = match self.slots[i] {
-                Slot::Unchecked { .. } | Slot::Waiting { .. } => true,
+                Slot::Unchecked { .. } | Slot::Waiting { .. } | Slot::Listening { .. } => true,
                 Slot::Running { ref checking, .. } => checking.is_some(),
                 Slot::Finished(state) => state.succeeded(),
                 Slot::Pending { .. } | Slot::Mapped { .. } => false,
@@ -2108,6 +2170,10 @@ impl<'f> Exec<'f> {
         if !self.admit(i, next_attempt)? {
             return Ok(());
         }
+        let pool = task.pool.as_ref();
+        if pool.is_some_and(|pool| self.full_pools.contains(&pool.name)) {
+            return Ok(());
+        }
         if !task.after_any.is_empty() && self.nodes[i].instance_of.is_none() {
             self.nodes[i].had = self.succeeded_of(i);
         }
@@ -2142,6 +2208,41 @@ impl<'f> Exec<'f> {
             )?;
             return Ok(());
         }
+        if let Some(pool) = pool
+            && !self
+                .store
+                .enter_pool(pool, &self.run_id, &self.nodes[i].name, 0)?
+        {
+            self.full_pools.insert(pool.name.clone());
+            return Ok(());
+        }
+        // What it waited for, which is its output in place of a body.
+        let heard = match &task.wait {
+            Some(wait) => match self.hear(i, &inputs, wait)? {
+                Err(err) => Some(Err(err)),
+                Ok(Heard::Waiting(until)) => {
+                    self.slots[i] = Slot::Listening {
+                        attempt: next_attempt,
+                        tries,
+                    };
+                    let reason = waiting_note(&wait.event, until);
+                    return self.record_task(
+                        i,
+                        next_attempt,
+                        TaskState::Waiting,
+                        Some(&reason),
+                        SCHEDULER,
+                        None,
+                    );
+                }
+                Ok(Heard::Event(data)) => Some(Ok(data)),
+                Ok(Heard::Nothing) => Some(Err(TaskError::fatal(format!(
+                    "the event `{}` did not come in time",
+                    wait.event
+                )))),
+            },
+            None => None,
+        };
         let feedback = match task.on_reject {
             OnReject::Repair(_) if tries.rejections > 0 => self.feedback_of(i)?,
             _ => Vec::new(),
@@ -2152,6 +2253,13 @@ impl<'f> Exec<'f> {
         let spawner = self.spawner_for(i);
         let journal = self.journal_for(i, next_attempt)?;
         let replays_only = journal.replay.is_some();
+        let path = self.store.path();
+        let turns = Turns::new(
+            path.map(Into::into),
+            &self.run_id,
+            &self.nodes[i].name,
+            pool,
+        );
         let mut ctx = TaskCtx {
             run_id: self.run_id.clone(),
             task: self.nodes[i].name.clone(),
@@ -2170,6 +2278,11 @@ impl<'f> Exec<'f> {
             },
             spawner: spawner.clone(),
             journal,
+            turns: turns.clone(),
+            earlier: EarlierRuns {
+                store: path.map(Into::into),
+                labels: Arc::new(self.labels_of(i, TaskState::Running).to_vec()),
+            },
             run_key: Arc::clone(&self.run_key),
         };
         let secrets = Arc::new(OnceLock::new());
@@ -2186,23 +2299,32 @@ impl<'f> Exec<'f> {
             ctx.logger.secrets = ctx.secrets.values().cloned().collect();
             ctx.journal.secrets = ctx.logger.secrets.clone();
             let _ = to_redact.set(ctx.logger.secrets.clone());
-            body(ctx).await
+            match heard {
+                Some(event) => event,
+                None => body(ctx).await,
+            }
         };
         let timeout = task.timeout;
         let token = cancel.clone();
         // Before the body starts, so that whatever it does has an attempt in
         // the history, and a process that lost the run never starts it.
         self.record_task(i, next_attempt, TaskState::Running, None, SCHEDULER, None)?;
+        let of_attempt = turns.clone();
         let handle = self.running.spawn(async move {
             let _clock = accounts.start_clock();
-            let timed_out =
-                timeout.map(|limit| (limit, TaskError::msg(format!("timed out after {limit:?}"))));
-            let first_limit = timed_out
-                .into_iter()
-                .chain(accounts.time_left())
-                .min_by_key(|(left, _)| *left);
+            let _over = of_attempt.until_over();
             let work = async {
-                let result = match first_limit {
+                let Some(limit) = timeout else {
+                    return work.await;
+                };
+                let timed_out = || Err(TaskError::msg(format!("timed out after {limit:?}")));
+                of_attempt
+                    .within(limit, work)
+                    .await
+                    .unwrap_or_else(timed_out)
+            };
+            let work = async {
+                let result = match accounts.time_left() {
                     // A timeout would still run the body up to its first wait.
                     Some((Duration::ZERO, err)) => Err(err),
                     Some((left, err)) => tokio::time::timeout(left, work).await.unwrap_or(Err(err)),
@@ -2228,8 +2350,37 @@ impl<'f> Exec<'f> {
             stop: None,
             secrets,
             spawner: Some(spawner),
+            turns: Some(turns),
         };
         Ok(())
+    }
+
+    /// What task `i` has got of the event it waits for. It is an error of the task when
+    /// nothing gives it the key, since no event would ever have it.
+    fn hear(
+        &mut self,
+        i: usize,
+        inputs: &BTreeMap<String, Value>,
+        wait: &WaitFor,
+    ) -> Result<Result<Heard, TaskError>, Error> {
+        let params = self.params_of(i);
+        let key = match &wait.key {
+            None => None,
+            Some(input) => match inputs.get(input).or_else(|| params.get(input)) {
+                Some(Value::String(text)) => Some(text.clone()),
+                Some(Value::Null) | None => {
+                    return Ok(Err(TaskError::fatal(format!(
+                        "`{input}` gives the key of the event `{}`, and it has no value",
+                        wait.event
+                    ))));
+                }
+                Some(value) => Some(value.to_string()),
+            },
+        };
+        let of_task = [&self.run_id, &self.nodes[i].name, &self.lease.owner];
+        self.store
+            .hear(of_task.map(String::as_str), wait, key.as_deref())
+            .map(Ok)
     }
 
     /// What the next attempt of task `i` spawns its tasks with.
@@ -2244,6 +2395,7 @@ impl<'f> Exec<'f> {
             room,
             limit,
             asked: Arc::new(Mutex::new(Some(Vec::new()))),
+            ends_schedule: Arc::default(),
         }
     }
 
@@ -2268,12 +2420,17 @@ impl<'f> Exec<'f> {
             self.nodes[i].name.clone(),
             self.params_of(i),
         );
+        // The task has left its own pool by now, so a verifier may take a turn of it.
+        let turns = Turns::new(self.store.path().map(Into::into), &run_id, &name, None);
+        let of_verifiers = turns.clone();
         let cancel = CancellationToken::new();
         let token = cancel.clone();
         let handle = self.running.spawn(async move {
+            let _over = of_verifiers.until_over();
             let mut verdicts = Vec::new();
             for verifier in verifiers {
                 let started = Instant::now();
+                let waited_before = of_verifiers.waited();
                 let check = (verifier.check)(VerifyCtx {
                     run_id: run_id.clone(),
                     task: name.clone(),
@@ -2285,6 +2442,7 @@ impl<'f> Exec<'f> {
                         verifier: Some(verifier.name.clone()),
                         ..journal.clone()
                     },
+                    turns: of_verifiers.clone(),
                 });
                 let result = tokio::select! {
                     biased;
@@ -2300,11 +2458,12 @@ impl<'f> Exec<'f> {
                         };
                     }
                 };
+                let waited = of_verifiers.waited() - waited_before;
                 let rejected = verdict != Verdict::Pass;
                 verdicts.push(NewVerdict {
                     verifier: verifier.name,
                     verdict,
-                    took_ms: millis(started.elapsed()),
+                    took_ms: millis(started.elapsed().saturating_sub(waited)),
                 });
                 if rejected {
                     break;
@@ -2321,6 +2480,7 @@ impl<'f> Exec<'f> {
             stop: None,
             secrets: Arc::default(),
             spawner: None,
+            turns: Some(turns),
         };
         Ok(())
     }
@@ -2349,11 +2509,16 @@ impl<'f> Exec<'f> {
             stop,
             secrets,
             spawner,
+            turns,
             ..
         } = std::mem::replace(&mut self.slots[i], Slot::Finished(TaskState::Failed))
         else {
             return Err(Error::Corrupt("finished task was not running".into()));
         };
+        let has_slot = checking.is_none() && self.nodes[i].task.pool.is_some();
+        if has_slot || turns.is_some_and(|turns| turns.used()) {
+            self.store.leave_pool(&self.run_id, &self.nodes[i].name)?;
+        }
         // The attempt's lines go in before how it ended, so that whoever
         // follows the log and sees the end has every line already.
         self.save_logs()?;
@@ -2363,6 +2528,9 @@ impl<'f> Exec<'f> {
             .flatten()
             .map(Arc::as_ref)
             .collect();
+        let ends_schedule = spawner
+            .as_ref()
+            .is_some_and(|spawner| spawner.ends_schedule.load(Ordering::Relaxed));
         let spawned: Vec<Request> = spawner
             .map(|spawner| spawner.take())
             .unwrap_or_default()
@@ -2382,7 +2550,7 @@ impl<'f> Exec<'f> {
         let outcome = match outcome {
             Outcome::Ok(value) if too_deep(&value) => Outcome::Err {
                 message: too_deep_note(),
-                retry: false,
+                retry: Retry::Never,
             },
             other => other,
         };
@@ -2393,7 +2561,7 @@ impl<'f> Exec<'f> {
                 if spawned.len() > room {
                     Outcome::Err {
                         message: too_many(limit).to_string(),
-                        retry: false,
+                        retry: Retry::Never,
                     }
                 } else {
                     outcome
@@ -2410,12 +2578,18 @@ impl<'f> Exec<'f> {
         let outcome = match diverged {
             Some(message) => Outcome::Err {
                 message,
-                retry: false,
+                retry: Retry::Never,
             },
             None => outcome,
         };
         match outcome {
-            Outcome::Ok(value) => self.store_output(i, attempt, tries, value, spawned)?,
+            Outcome::Ok(value) => {
+                self.store_output(i, attempt, tries, value, spawned)?;
+                if ends_schedule {
+                    let task = &self.nodes[i].name;
+                    self.store.end_schedule_of(&self.run_id, task)?;
+                }
+            }
             Outcome::Checked(verdicts) => {
                 let hash = checking
                     .ok_or_else(|| Error::Corrupt("verdicts for an unchecked output".into()))?;
@@ -2423,8 +2597,12 @@ impl<'f> Exec<'f> {
             }
             Outcome::Err { message, retry } => {
                 let task = &self.nodes[i].name;
-                if retry && tries.failures < self.nodes[i].task.retries {
-                    let delay = backoff(self.nodes[i].task.retry_delay, tries.failures);
+                let may_retry = retry != Retry::Never;
+                if may_retry && tries.failures < self.nodes[i].task.retries {
+                    let delay = match retry {
+                        Retry::After(delay) => delay,
+                        _ => backoff(self.nodes[i].task.retry_delay, tries.failures),
+                    };
                     tracing::warn!(
                         run = %self.run_id,
                         task = %task,
@@ -2695,6 +2873,9 @@ impl<'f> Exec<'f> {
             OnReject::Abort | OnReject::Escalate => 0,
         };
         if tries.rejections < allowed {
+            if task.wait.is_some() {
+                self.store.forget_wait(&self.run_id, &self.nodes[i].name)?;
+            }
             self.slots[i] = Slot::Pending {
                 next_attempt: attempt + 1,
                 tries: Tries {
@@ -2745,8 +2926,8 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// Whether the run can only go on after a person decides: some task
-    /// waits, and every other unfinished one waits for it.
+    /// Whether the run can only go on after a person decides or an event comes: some
+    /// task waits, and every other unfinished one waits for it.
     fn only_waiting(&self) -> bool {
         let mut stuck = vec![false; self.slots.len()];
         // Topological order, so one pass is enough unless there are inner
@@ -2763,7 +2944,10 @@ impl<'f> Exec<'f> {
                 break;
             }
         }
-        let any_waiting = self.slots.iter().any(|s| matches!(s, Slot::Waiting { .. }));
+        let any_waiting = self
+            .slots
+            .iter()
+            .any(|s| matches!(s, Slot::Waiting { .. } | Slot::Listening { .. }));
         let rest_idle = self
             .slots
             .iter()
@@ -2772,10 +2956,10 @@ impl<'f> Exec<'f> {
         any_waiting && rest_idle
     }
 
-    /// Whether task `i` waits for a person, or for one of the `stuck` tasks.
+    /// Whether task `i` waits for a person or an event, or for one of the `stuck` tasks.
     fn is_stuck(&self, i: usize, stuck: &[bool]) -> bool {
         match self.slots[i] {
-            Slot::Waiting { .. } => true,
+            Slot::Waiting { .. } | Slot::Listening { .. } => true,
             Slot::Mapped { .. } if self.nodes[i].task.inner.is_some() => {
                 self.children_of(i).iter().any(|&task| stuck[task])
             }
@@ -2796,11 +2980,12 @@ impl<'f> Exec<'f> {
         }
     }
 
-    /// Leaves the run to whoever has to decide, free for the process that
-    /// applies the decision.
-    fn wait_for_people(&mut self) -> Result<RunReport, Error> {
+    /// Leaves the run to whoever has to decide or to send an event, free for the
+    /// process that takes it on from there.
+    fn leave_waiting(&mut self) -> Result<RunReport, Error> {
         if !self.waiting {
             self.waiting = true;
+            self.stopped_to_wait = true;
             self.record_run(RunState::Waiting, None, SCHEDULER)?;
         }
         Ok(self.report(RunState::Waiting))
@@ -2854,7 +3039,7 @@ impl<'f> Exec<'f> {
             .iter()
             .map(|s| match s {
                 Slot::Finished(state) => *state,
-                Slot::Waiting { .. } => TaskState::Waiting,
+                Slot::Waiting { .. } | Slot::Listening { .. } => TaskState::Waiting,
                 Slot::Unchecked { .. }
                 | Slot::Running {
                     checking: Some(_), ..
@@ -2896,9 +3081,15 @@ impl<'f> Exec<'f> {
 
     fn report(&mut self, state: RunState) -> RunReport {
         let names = self.nodes.iter().map(|node| node.name.clone());
+        let nodes = self.nodes.iter().zip(&self.slots);
+        let waiting = nodes.filter(|(_, slot)| matches!(slot, Slot::Waiting { .. }));
+        let asked = waiting
+            .map(|(node, _)| (node.name.clone(), node.task.approval.clone()))
+            .collect();
         RunReport {
             run_id: self.run_id.clone(),
             state,
+            asked,
             tasks: names.clone().zip(self.task_states()).collect(),
             outputs: names
                 .zip(self.outputs.iter_mut().map(Option::take))
@@ -3041,6 +3232,15 @@ fn tries_by_task(history: &[HistoryEntry]) -> HashMap<String, Tries> {
         }
     }
     tries
+}
+
+/// Why a task waits, with the time in UTC that it does until.
+fn waiting_note(event: &str, until: Option<i64>) -> String {
+    let until = until.and_then(|until| jiff::Timestamp::from_second(until / 1000).ok());
+    match until {
+        Some(until) => format!("waiting for the event `{event}` until {until}"),
+        None => format!("waiting for the event `{event}`"),
+    }
 }
 
 fn too_deep_note() -> String {

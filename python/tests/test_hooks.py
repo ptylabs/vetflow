@@ -46,6 +46,21 @@ def test_a_hook_gets_the_report_of_the_run_that_ended(store: Path) -> None:
     assert len(ended) == 2
 
 
+def test_a_run_that_waits_for_a_person_tells_who_has_to_decide(store: Path) -> None:
+    @vf.task(verify=[vf.approve("the editor")])
+    def draft() -> str:
+        return "good news"
+
+    told: list[vf.Report] = []
+    flow = vf.Flow("news", [draft], on_waiting=told.append)
+    run = vf.run(flow, store=store)
+    assert run.state == "waiting"
+    assert told == [run]
+    assert run.asked == {"draft": "the editor"}
+    vf.resume(flow, run.run_id, store=store)
+    assert len(told) == 1
+
+
 def test_a_hook_that_raises_is_printed_and_the_run_stays_as_it_was(
     store: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -160,6 +175,13 @@ def test_a_webhook_without_a_server_or_with_another_scheme_fails(
     with pytest.raises(ValueError, match="not an http or https") as refused:
         ALERT(report)
     assert "token-abc" not in str(refused.value)
+
+
+def test_the_webhook_says_who_has_to_decide(service: Service) -> None:
+    service.answers = [200]
+    ALERT(vf.Report("01", "waiting", {"draft": "waiting"}, {}, {"draft": "ana"}))
+    sent = {"run": "01", "state": "waiting", "failed": [], "asked": {"draft": "ana"}}
+    assert json.loads(service.got[0][1]) == sent
 
 
 def test_a_body_of_text_is_sent_as_it_is(service: Service) -> None:

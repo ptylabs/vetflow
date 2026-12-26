@@ -1,0 +1,297 @@
+{
+  "title": "vetflow",
+  "uid": "vetflow",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "tags": [
+    "vetflow"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "type": "datasource",
+        "query": "prometheus"
+      },
+      {
+        "name": "project",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(vetflow_runs_started_total, project)",
+          "refId": "project"
+        },
+        "includeAll": true,
+        "multi": true,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "refresh": 2
+      },
+      {
+        "name": "flow",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(vetflow_runs_started_total, flow)",
+          "refId": "flow"
+        },
+        "includeAll": true,
+        "multi": true,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "refresh": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Runs that failed in the last day",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(vetflow_runs_ended_total{project=~\"$project\",flow=~\"$flow\",state=\"failed\"}[1d])) or vector(0)",
+          "legendFormat": "failed",
+          "instant": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Runs that succeeded in the last day",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(vetflow_runs_ended_total{project=~\"$project\",flow=~\"$flow\",state=\"succeeded\"}[1d])) or vector(0)",
+          "legendFormat": "succeeded",
+          "instant": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Tasks running",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "vetflow_tasks_running{project=~\"$project\",flow=~\"$flow\"}",
+          "legendFormat": "{{project}}/{{flow}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Runs that ended per hour",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (project, flow, state) (increase(vetflow_runs_ended_total{project=~\"$project\",flow=~\"$flow\"}[1h]))",
+          "legendFormat": "{{project}}/{{flow}} {{state}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Attempts that failed or were tried again per hour",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (project, flow, task) (increase(vetflow_task_attempts_total{project=~\"$project\",flow=~\"$flow\",result=~\"failed|retried\"}[1h]))",
+          "legendFormat": "{{project}}/{{flow}}/{{task}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Time that 95% of the attempts stay under",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (project, flow, task, le) (rate(vetflow_task_duration_seconds_bucket{project=~\"$project\",flow=~\"$flow\"}[1h])))",
+          "legendFormat": "{{project}}/{{flow}}/{{task}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Time until the next run",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "vetflow_next_run_timestamp_seconds{project=~\"$project\",flow=~\"$flow\"} - time()",
+          "legendFormat": "{{project}}/{{flow}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Runs waiting for a pool",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "vetflow_pool_waiting_runs",
+          "legendFormat": "{{pool}}"
+        }
+      ]
+    }
+  ]
+}

@@ -17,23 +17,32 @@ use crate::hooks::Hook;
 use crate::labels::{self, Labels};
 use crate::verify::Verifier;
 use crate::{
-    Budget, Error, Journal, Logger, OnReject, Policy, RunReport, RunState, Secret, SecretRef,
-    Spawner, Verdict, VerifyCtx, shape,
+    Budget, EarlierRuns, Error, Journal, Logger, OnReject, Policy, Pool, RunReport, RunState,
+    Secret, SecretRef, Spawner, Turn, Turns, Verdict, VerifyCtx, WaitFor, shape,
 };
 
 /// Error returned by a task body. Any `std::error::Error` converts into it.
 #[derive(Debug, Clone)]
 pub struct TaskError {
     message: String,
-    pub(crate) retry: bool,
+    pub(crate) retry: Retry,
     over_budget: bool,
+}
+
+/// Whether an error leaves room for the retries of its task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Retry {
+    Never,
+    /// After the delay of the task, which grows with each failure.
+    WithBackoff,
+    After(Duration),
 }
 
 impl TaskError {
     pub fn msg(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            retry: true,
+            retry: Retry::WithBackoff,
             over_budget: false,
         }
     }
@@ -43,8 +52,18 @@ impl TaskError {
     pub fn fatal(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            retry: false,
+            retry: Retry::Never,
             over_budget: false,
+        }
+    }
+
+    /// Makes the next attempt, if the task has retries left, wait for `delay` in
+    /// place of its own retry delay, such as what a service asks for in
+    /// `Retry-After`.
+    pub fn retry_after(message: impl Into<String>, delay: Duration) -> Self {
+        Self {
+            retry: Retry::After(delay),
+            ..Self::msg(message)
         }
     }
 
@@ -94,6 +113,8 @@ pub struct TaskCtx {
     pub(crate) logger: Logger,
     pub(crate) spawner: Spawner,
     pub(crate) journal: Journal,
+    pub(crate) earlier: EarlierRuns,
+    pub(crate) turns: Turns,
     /// The run's key pair, for the channel of `process` tasks.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) run_key: Arc<RunKey>,
@@ -145,6 +166,64 @@ impl TaskCtx {
     /// Limit: a `process` task cannot spawn.
     pub fn spawn(&self, task: &str, input: impl Serialize) -> Result<(), TaskError> {
         self.spawner.spawn(task, input)
+    }
+
+    /// What `task` returned in another run, such as one of `after_runs`, which
+    /// [`Schedule::after`](crate::Schedule::after) gives. Fails when that task did
+    /// not succeed, and when its output has a label that this task neither
+    /// declares nor reads from its own dependencies.
+    pub async fn output_of<T: serde::de::DeserializeOwned>(
+        &self,
+        run_id: &str,
+        task: &str,
+    ) -> Result<T, TaskError> {
+        let (earlier, run_id, task) = (self.earlier.clone(), run_id.to_owned(), task.to_owned());
+        let output = tokio::task::spawn_blocking(move || earlier.output_of(&run_id, &task));
+        Ok(T::deserialize(output.await??)?)
+    }
+
+    /// A copy of what reads other runs, for code that runs apart from the body.
+    pub fn earlier_runs(&self) -> EarlierRuns {
+        self.earlier.clone()
+    }
+
+    /// Waits until `pool` has room for one more call and takes its slot, which is
+    /// free again when the result is dropped. The wait does not count against the
+    /// timeout of the task, though it does against a budget of time. Inside the
+    /// call of a step, an answer that is already stored takes no turn.
+    ///
+    /// ```no_run
+    /// # use std::time::Duration;
+    /// # use vetflow_core::{Pool, Task, TaskError};
+    /// # async fn ask(prompt: &str) -> Result<String, TaskError> { Ok(prompt.into()) }
+    /// let plan = Task::new("plan", |ctx| async move {
+    ///     let model = Pool::rate("openai", 50, Duration::from_secs(60));
+    ///     let prompt = "Plan the trip";
+    ///     let call = async |_| {
+    ///         let _turn = ctx.turn(&model).await?;
+    ///         ask(prompt).await
+    ///     };
+    ///     Ok(ctx.step("ask", prompt, call).await?.into())
+    /// });
+    /// ```
+    ///
+    /// Limit: a call that waits for a turn while it holds the last slot of the
+    /// same pool waits for ever, so take one at a time.
+    pub async fn turn(&self, pool: &Pool) -> Result<Turn, TaskError> {
+        self.turns.take(pool).await
+    }
+
+    /// A copy of what takes turns, for code that runs apart from the body.
+    pub fn turns(&self) -> Turns {
+        self.turns.clone()
+    }
+
+    /// Ends the schedule that started this run, for a flow whose work is done,
+    /// such as a study that has all its data. It takes effect once this attempt
+    /// succeeds, and the run goes on as usual. A run that no schedule started
+    /// has nothing to end.
+    pub fn end_schedule(&self) {
+        self.spawner.end_schedule();
     }
 
     /// A copy of the spawner, for code that runs apart from the body.
@@ -342,6 +421,7 @@ pub struct Task {
     pub(crate) retries: u32,
     pub(crate) retry_delay: Duration,
     pub(crate) timeout: Option<Duration>,
+    pub(crate) pool: Option<Pool>,
     pub(crate) budget: Option<Budget>,
     pub(crate) cache: bool,
     pub(crate) version: String,
@@ -356,6 +436,8 @@ pub struct Task {
     /// The flow it runs in place of a body.
     pub(crate) inner: Option<Inner>,
     inner_params: Option<ParamsFn>,
+    /// The event it waits for in place of a body.
+    pub(crate) wait: Option<WaitFor>,
     pub(crate) labels: Vec<String>,
     /// Labels of what it reads that its output no longer has.
     pub(crate) removes: Vec<String>,
@@ -383,6 +465,7 @@ impl Task {
             retries: 0,
             retry_delay: Duration::from_millis(200),
             timeout: None,
+            pool: None,
             budget: None,
             cache: false,
             version: "1".into(),
@@ -395,6 +478,7 @@ impl Task {
             spawned: None,
             inner: None,
             inner_params: None,
+            wait: None,
             labels: Vec::new(),
             removes: Vec::new(),
             sends_to: None,
@@ -421,6 +505,21 @@ impl Task {
             flow,
             result: result.into(),
         });
+        task
+    }
+
+    /// Waits for an event, whose data is the output of the task. While nothing else
+    /// can go on the run is `waiting` and no process has it, and a daemon takes it
+    /// again when the event is sent with [`Store::send_event`](crate::Store::send_event)
+    /// or when the time to wait has passed.
+    ///
+    /// It takes dependencies, conditions and verifiers. One that rejects the event
+    /// with [`OnReject::Retry`] makes the task wait for the next one.
+    pub fn wait_for(name: impl Into<String>, event: WaitFor) -> Self {
+        let mut task = Self::new(name, |_| async {
+            Err(TaskError::fatal("an event has no body of its own"))
+        });
+        task.wait = Some(event);
         task
     }
 
@@ -539,6 +638,14 @@ impl Task {
 
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    /// Makes each attempt take a slot of the pool while it runs. It waits as
+    /// `pending` when none is free, which does not count against its timeout.
+    /// Verifiers and answers from the cache take no slot.
+    pub fn pool(mut self, pool: Pool) -> Self {
+        self.pool = Some(pool);
         self
     }
 
@@ -764,6 +871,7 @@ impl Task {
                 self.budget.is_some(),
                 "a budget, which goes on the flow itself",
             ),
+            (self.pool.is_some(), "a pool"),
             (self.cache, "a cache entry"),
             (!self.secrets.is_empty(), "secrets"),
             (!self.verifiers.is_empty(), "verifiers"),
@@ -777,6 +885,27 @@ impl Task {
         ];
         let (_, what) = options.into_iter().find(|(is_set, _)| *is_set)?;
         Some(format!("task `{name}` is a flow, so it cannot have {what}"))
+    }
+
+    /// Why it cannot wait for an event, if it does.
+    fn unfit_for_wait(&self) -> Option<String> {
+        let name = &self.name;
+        let wait = self.wait.as_ref()?;
+        if wait.event.is_empty() {
+            return Some(format!("task `{name}` waits for an event without a name"));
+        }
+        let options = [
+            (self.retries > 0, "retries"),
+            (self.timeout.is_some(), "a timeout, use `WaitFor::within`"),
+            (self.pool.is_some(), "a pool"),
+            (self.cache, "a cache entry"),
+            (!self.secrets.is_empty(), "secrets"),
+            (self.item().is_some(), "instances"),
+        ];
+        let (_, what) = options.into_iter().find(|(is_set, _)| *is_set)?;
+        Some(format!(
+            "task `{name}` waits for an event, so it cannot have {what}"
+        ))
     }
 
     /// Why what it declares about labels makes no sense, if it does not.
@@ -851,6 +980,7 @@ pub struct Flow {
     pub(crate) tasks: Vec<Task>,
     on_success: Option<Hook>,
     on_failure: Option<Hook>,
+    on_waiting: Option<Hook>,
 }
 
 impl Flow {
@@ -866,6 +996,7 @@ impl Flow {
             tasks: Vec::new(),
             on_success: None,
             on_failure: None,
+            on_waiting: None,
         }
     }
 
@@ -947,11 +1078,25 @@ impl Flow {
         self
     }
 
+    /// Calls `hook` when all that a run has left waits for a person, so that they
+    /// hear about it. [`RunReport::asked`] says which tasks wait and for whom.
+    /// It works like [`Flow::on_failure`], and is called again each time the run
+    /// goes on and stops once more.
+    pub fn on_waiting<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(RunReport) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), TaskError>> + Send + 'static,
+    {
+        self.on_waiting = Some(Arc::new(move |report| Box::pin(hook(report))));
+        self
+    }
+
     /// What to call for a run that is now in `state`.
     pub(crate) fn hook_for(&self, state: RunState) -> Option<&Hook> {
         match state {
             RunState::Succeeded => self.on_success.as_ref(),
             RunState::Failed => self.on_failure.as_ref(),
+            RunState::Waiting => self.on_waiting.as_ref(),
             _ => None,
         }
     }
@@ -1083,6 +1228,9 @@ impl Flow {
             if let Some(why) = task.budget.as_ref().and_then(Budget::unfit) {
                 return invalid(format!("task `{name}` has {why}"));
             }
+            if let Some(why) = task.pool.as_ref().and_then(Pool::unfit) {
+                return invalid(format!("task `{name}` has {why}"));
+            }
             if task.after_any.iter().any(Vec::is_empty) {
                 return invalid(format!("task `{name}` runs after any of no tasks"));
             }
@@ -1105,7 +1253,11 @@ impl Flow {
             }
         }
         for task in &self.tasks {
-            if let Some(why) = task.unfit_for_flow().or_else(|| task.unfit_labels()) {
+            let why = task
+                .unfit_for_flow()
+                .or_else(|| task.unfit_for_wait())
+                .or_else(|| task.unfit_labels());
+            if let Some(why) = why {
                 return invalid(why);
             }
             let inside = |other: &&Task| {

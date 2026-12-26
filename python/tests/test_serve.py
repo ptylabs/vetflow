@@ -3,13 +3,17 @@ be stopped with a signal like a real service."""
 
 import json
 import signal
+import socket
 import subprocess
 import sys
 import textwrap
 import time
+import urllib.request
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+from history import task, vetflow_json
 
 import vetflow as vf
 
@@ -229,3 +233,220 @@ def test_a_served_flow_is_run_from_the_terminal(tmp_path: Path) -> None:
     assert finished.returncode == 0, finished.stderr
     assert "greet  done" in finished.stdout
     assert [r["state"] for r in runs(store)] == ["succeeded"]
+
+
+def test_a_task_ends_its_schedule_from_python(tmp_path: Path) -> None:
+    script = tmp_path / "flows.py"
+    script.write_text(
+        textwrap.dedent(
+            """
+            import sys
+            import vetflow as vf
+
+            @vf.task
+            def collect(ctx: vf.Context) -> str:
+                ctx.end_schedule()
+                return "that was all"
+
+            study = vf.Flow("study", [collect], project="serve-test")
+            study.schedule("* * * * * *", until="2999-12-31", max_runs=9)
+            vf.serve([study], store=sys.argv[1])
+            """
+        )
+    )
+    store = tmp_path / "runs.db"
+    child = start(script, store, "quick")
+
+    def ended() -> bool:
+        if not runs(store):
+            return False
+        [schedule] = vetflow_json(store, "schedules")
+        return "ended by `collect`" in (schedule["ended_why"] or "")
+
+    wait_for(ended, timeout=20)
+    child.send_signal(signal.SIGTERM)
+    _, stderr = child.communicate(timeout=20)
+    assert child.returncode == 0, stderr
+
+
+def test_an_end_that_makes_no_sense_is_refused() -> None:
+    @vf.task
+    def collect() -> None: ...
+
+    flow = vf.Flow("study", [collect], project="serve-test")
+    with pytest.raises(ValueError, match="max_runs must be at least 1"):
+        flow.schedule("0 3 * * *", max_runs=0)
+    flow.schedule("0 3 * * *", until="next spring")
+    with pytest.raises(ValueError, match="`next spring` is not a day or a time"):
+        vf.serve([flow])
+
+
+def test_a_flow_runs_after_runs_of_another_and_reads_what_they_returned(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "after.py"
+    script.write_text(
+        textwrap.dedent(
+            """
+            import sys
+            import vetflow as vf
+
+            @vf.task
+            def read() -> int:
+                return 7
+
+            @vf.task
+            def total(ctx: vf.Context, after_runs: list[str]) -> list[int]:
+                return [ctx.output_of(run, read, returns=int) for run in after_runs]
+
+            readings = vf.Flow("readings", [read], project="serve-test")
+            readings.schedule(every=0.3, max_runs=4)
+            report = vf.Flow("report", [total], project="serve-test")
+            report.schedule(after=vf.after(readings, count=2))
+            vf.serve([readings, report], store=sys.argv[1])
+            """
+        )
+    )
+    store = tmp_path / "runs.db"
+    child = start(script, store, "quick")
+
+    def reports() -> list[dict[str, str]]:
+        return [r for r in runs(store) if r["flow"] == "report" and r["state"]]
+
+    wait_for(lambda: [r["state"] for r in reports()] == ["succeeded"] * 2, timeout=30)
+    child.send_signal(signal.SIGTERM)
+    _, stderr = child.communicate(timeout=20)
+    assert child.returncode == 0, stderr
+    for run in reports():
+        assert task(store, run["id"], "total")["output"] == [7, 7]
+
+
+def test_an_event_starts_a_run_with_its_data(tmp_path: Path) -> None:
+    script = tmp_path / "orders.py"
+    script.write_text(
+        textwrap.dedent(
+            """
+            import sys
+            import pydantic
+            import vetflow as vf
+
+            class Order(pydantic.BaseModel):
+                id: int
+
+            @vf.task
+            def take(event: Order) -> int:
+                return event.id
+
+            orders = vf.Flow("orders", [take], project="serve-test")
+            orders.schedule(event="order.created")
+            vf.serve([orders], store=sys.argv[1])
+            """
+        )
+    )
+    store = tmp_path / "runs.db"
+    child = start(script, store, "quick")
+    wait_for(lambda: store.exists() and vetflow_json(store, "schedules"), timeout=30)
+    vf.send_event("order.created", {"id": 7}, project="serve-test", store=store)
+    # Without a project it is the one of this file, which has no such flow.
+    vf.send_event("order.created", {"id": 8}, store=store)
+    wait_for(lambda: [r["state"] for r in runs(store)] == ["succeeded"], timeout=30)
+    child.send_signal(signal.SIGTERM)
+    _, stderr = child.communicate(timeout=20)
+    assert child.returncode == 0, stderr
+    assert task(store, runs(store)[0]["id"], "take")["output"] == 7
+    with pytest.raises(ValueError, match="without a name"):
+        vf.send_event("", store=store)
+
+
+def test_a_file_starts_a_run_with_its_path(tmp_path: Path) -> None:
+    script = tmp_path / "inbox.py"
+    script.write_text(
+        textwrap.dedent(
+            """
+            import sys
+            from pathlib import Path
+            import vetflow as vf
+
+            @vf.task
+            def read(files: list[Path]) -> list[str]:
+                return [file.read_text() for file in files]
+
+            inbox = vf.Flow("inbox", [read], project="serve-test")
+            inbox.schedule(files=Path(__file__).parent / "*.txt", settle=0.2)
+            vf.serve([inbox], store=sys.argv[1])
+            """
+        )
+    )
+    store = tmp_path / "runs.db"
+    child = start(script, store, "quick")
+    wait_for(
+        lambda: store.exists() and vetflow_json(store, "schedules"),
+        timeout=30,
+    )
+    (tmp_path / "order.txt").write_text("two bags")
+    wait_for(lambda: [r["state"] for r in runs(store)] == ["succeeded"], timeout=30)
+    child.send_signal(signal.SIGTERM)
+    _, stderr = child.communicate(timeout=20)
+    assert child.returncode == 0, stderr
+    assert task(store, runs(store)[0]["id"], "read")["output"] == ["two bags"]
+
+
+def test_a_schedule_says_when_in_one_way() -> None:
+    @vf.task
+    def collect() -> None: ...
+
+    flow = vf.Flow("study", [collect], project="serve-test")
+    with pytest.raises(
+        TypeError, match="one of cron, at, every, after, event and files"
+    ):
+        flow.schedule()
+    with pytest.raises(
+        TypeError, match="one of cron, at, every, after, event and files"
+    ):
+        flow.schedule("0 3 * * *", every=60)
+    with pytest.raises(TypeError, match="since only goes with every"):
+        flow.schedule("0 3 * * *", since="end")
+    with pytest.raises(ValueError, match="every must be 0 or more"):
+        flow.schedule(every=timedelta(hours=-1))
+    with pytest.raises(TypeError, match=r"after takes vf\.after"):
+        flow.schedule(after="other")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="count must be at least 1"):
+        vf.after("other", count=0)
+    with pytest.raises(TypeError, match="event is given by vetflow"):
+        flow.schedule(event="order", params={"event": 1})
+    with pytest.raises(TypeError, match="after_runs is given by vetflow"):
+        flow.schedule(after=vf.after("other"), params={"after_runs": []})
+    # It is fine that no task reads the runs, so these only fail for being its own.
+    flow.schedule(at=datetime(2999, 12, 24, 9), tz="Europe/Madrid")
+    flow.schedule(after=vf.after(flow))
+    with pytest.raises(ValueError, match="which is the flow itself"):
+        vf.serve([flow])
+
+
+def test_serve_gives_metrics_to_prometheus(tmp_path: Path) -> None:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    script = tmp_path / "flows.py"
+    script.write_text(
+        FLOWS + f"vf.serve([every_second], store=sys.argv[1], metrics={port})\n"
+    )
+    child = start(script, tmp_path / "runs.db", "quick")
+    line = (
+        'vetflow_runs_ended_total{project="serve-test",flow="greet",state="succeeded"}'
+    )
+
+    def counted() -> bool:
+        try:
+            url = f"http://127.0.0.1:{port}/metrics"
+            with urllib.request.urlopen(url, timeout=5) as answer:
+                return line in answer.read().decode()
+        except OSError:
+            return False
+
+    wait_for(counted, timeout=20)
+    child.send_signal(signal.SIGTERM)
+    _, stderr = child.communicate(timeout=20)
+    assert child.returncode == 0, stderr
+    with pytest.raises(ValueError, match="metrics must be a port or an address"):
+        vf.serve([], metrics="localhost")

@@ -1,11 +1,12 @@
 //! Python bindings. Values cross as JSON text, except secrets, which reach a
 //! task body as `Secret` objects and never become JSON.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use pyo3::create_exception;
@@ -15,9 +16,10 @@ use pyo3::types::{PyCFunction, PyDict, PyString, PyTuple};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
-    Backfill, Budget, CancellationToken, Daemon, Engine, Error, Flow, Journal, Logger, Map,
-    OnReject, OpenStep, Overlap, Policy, Replay, RunIf, RunReport, Schedule, SecretRef, Spawned,
-    Spawner, Step, Task, TaskCtx, TaskError, Usage, Verdict, VerifyCtx,
+    After, Backfill, Budget, CancellationToken, Daemon, EarlierRuns, Engine, Error, Event, Flow,
+    Journal, Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Replay, RunIf,
+    RunReport, Schedule, SecretRef, Spawned, Spawner, Step, Task, TaskCtx, TaskError, Turn, Turns,
+    Usage, Verdict, VerifyCtx, WaitFor,
 };
 
 create_exception!(
@@ -45,6 +47,8 @@ struct FlowSpec {
     on_success: Option<Py<PyAny>>,
     #[pyo3(attribute("_on_failure"))]
     on_failure: Option<Py<PyAny>>,
+    #[pyo3(attribute("_on_waiting"))]
+    on_waiting: Option<Py<PyAny>>,
 }
 
 /// A task as declared in Python. `call` takes inputs and parameters as JSON
@@ -67,6 +71,7 @@ struct TaskSpec {
     retries: u32,
     retry_delay: Option<f64>,
     timeout: Option<f64>,
+    pool: Option<PoolSpec>,
     budget: Option<BudgetSpec>,
     cache: bool,
     version: String,
@@ -82,9 +87,27 @@ struct TaskSpec {
     map: Option<MapSpec>,
     spawned: Option<SpawnedSpec>,
     inner: Option<InnerSpec>,
+    wait: Option<WaitSpec>,
     instance_key: Py<PyAny>,
     call: Py<PyAny>,
     verify: Py<PyAny>,
+}
+
+/// The event that a task made with `vf.wait_for` waits for.
+#[derive(FromPyObject)]
+struct WaitSpec {
+    event: String,
+    key: Option<String>,
+    timeout: Option<f64>,
+}
+
+/// What `vf.pool` gives.
+#[derive(FromPyObject)]
+struct PoolSpec {
+    name: String,
+    slots: Option<u32>,
+    starts: Option<u32>,
+    per: f64,
 }
 
 /// The limits of `vf.budget`.
@@ -141,14 +164,35 @@ struct PolicySpec {
     to: Option<Vec<String>>,
 }
 
-/// A cron schedule added with `Flow.schedule`, its parameters in JSON text.
+/// A schedule added with `Flow.schedule`, its parameters in JSON text. One of
+/// `cron`, `at`, `every`, `after`, `event` and `files` is set.
 #[derive(FromPyObject)]
 struct ScheduleSpec {
-    cron: String,
+    cron: Option<String>,
+    at: Option<String>,
+    every: Option<f64>,
+    since: String,
+    after: Option<AfterSpec>,
+    event: Option<String>,
+    files: Option<String>,
+    settle: f64,
     tz: String,
     params: String,
-    overlap: String,
+    overlap: Option<String>,
     interval: bool,
+    until: Option<String>,
+    max_runs: Option<u32>,
+    until_succeeded: Option<u32>,
+}
+
+/// `vf.after`.
+#[derive(FromPyObject)]
+struct AfterSpec {
+    flow: String,
+    project: Option<String>,
+    outcome: String,
+    count: u32,
+    delay: f64,
 }
 
 /// A secret value for a task body. Its `repr` and `str` are redacted and it
@@ -190,16 +234,42 @@ impl TaskLog {
 #[pyclass(frozen, module = "vetflow")]
 struct Attempt {
     spawner: Spawner,
+    earlier: EarlierRuns,
     calls: Calls,
 }
 
-/// What stores the steps of a body or of a verifier.
+/// What stores the steps of a body or of a verifier, and takes their turns in pools.
 #[pyclass(frozen, module = "vetflow")]
 #[derive(Clone)]
 struct Calls {
     journal: Journal,
+    turns: Turns,
     /// The engine's runtime, to wait on it from a thread of Python.
     runtime: tokio::runtime::Handle,
+}
+
+/// The turn of a call in a pool.
+#[pyclass(frozen, module = "vetflow", name = "Turn")]
+struct PyTurn {
+    turn: Mutex<Option<Turn>>,
+}
+
+impl From<Turn> for PyTurn {
+    fn from(turn: Turn) -> Self {
+        Self {
+            turn: Mutex::new(Some(turn)),
+        }
+    }
+}
+
+#[pymethods]
+impl PyTurn {
+    fn leave(&self, py: Python<'_>) {
+        let mut turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = turn.take();
+        // It writes to the store.
+        py.detach(|| drop(turn));
+    }
 }
 
 #[pymethods]
@@ -212,6 +282,41 @@ impl Attempt {
             .map_err(|err| PyRuntimeError::new_err(err.to_string()))
     }
 
+    fn end_schedule(&self) {
+        self.spawner.end_schedule();
+    }
+
+    fn output_of(&self, py: Python<'_>, run_id: &str, task: &str) -> PyResult<String> {
+        py.detach(|| self.earlier.output_of(run_id, task))
+            .map(|output| output.to_string())
+            .map_err(|err| PyRuntimeError::new_err(err.to_string()))
+    }
+
+    fn take_turn(&self, py: Python<'_>, pool: PoolSpec) -> PyResult<PyTurn> {
+        self.calls.take_turn(py, pool)
+    }
+
+    /// Gives the turn to `done`, a future of `concurrent.futures`, once it comes.
+    fn take_turn_later(&self, pool: PoolSpec, done: Py<PyAny>) -> PyResult<()> {
+        let pool = self::pool(pool)?;
+        let turns = self.calls.turns.clone();
+        self.calls.runtime.spawn(async move {
+            let turn = turns.take(&pool).await;
+            Python::attach(|py| {
+                let told = match turn {
+                    Ok(turn) => done.call_method1(py, "set_result", (PyTurn::from(turn),)),
+                    Err(err) => {
+                        let err = PyRuntimeError::new_err(err.to_string());
+                        done.call_method1(py, "set_exception", (err,))
+                    }
+                };
+                // Nobody waits for a future that was cancelled, and the turn ends.
+                drop(told);
+            });
+        });
+        Ok(())
+    }
+
     fn begin(&self, py: Python<'_>, name: &str, request: &str) -> PyResult<Py<PyAny>> {
         self.calls.begin(py, name, request)
     }
@@ -219,6 +324,14 @@ impl Attempt {
 
 #[pymethods]
 impl Calls {
+    /// Waits for a turn on the thread that asks.
+    fn take_turn(&self, py: Python<'_>, pool: PoolSpec) -> PyResult<PyTurn> {
+        let pool = self::pool(pool)?;
+        py.detach(|| self.runtime.block_on(self.turns.take(&pool)))
+            .map(PyTurn::from)
+            .map_err(|err| PyRuntimeError::new_err(err.to_string()))
+    }
+
     /// The answer an earlier attempt stored for this call, or the step to
     /// store it with once the call is made.
     fn begin(&self, py: Python<'_>, name: &str, request: &str) -> PyResult<Py<PyAny>> {
@@ -302,7 +415,13 @@ fn step_is_over() -> PyErr {
 
 /// What a run returns to Python: run id, run state, the state of every task
 /// and the outputs of the finished tasks as one JSON object in text.
-type Report = (String, String, Vec<(String, String)>, String);
+type Report = (
+    String,
+    String,
+    Vec<(String, String)>,
+    String,
+    BTreeMap<String, Option<String>>,
+);
 
 /// Starts a run, or continues `run_id`, and blocks until it ends. Ctrl-C stops
 /// waiting and leaves the run to be resumed.
@@ -343,6 +462,30 @@ fn replay(
         how = how.live();
     }
     execute(py, engine.replay(&flow, &run_id, how))
+}
+
+/// Sends an event with its data in JSON text.
+#[pyfunction]
+fn send_event(
+    py: Python<'_>,
+    project: &str,
+    name: &str,
+    key: Option<String>,
+    data: &str,
+    actor: &str,
+    store: Option<PathBuf>,
+) -> PyResult<()> {
+    let store = store_or_default(store)?;
+    let data: Value = serde_json::from_str(data)
+        .map_err(|err| PyValueError::new_err(format!("data is not JSON: {err}")))?;
+    let mut event = Event::new(name).data(data);
+    if let Some(key) = key {
+        event = event.key(key);
+    }
+    // The store may be busy for a moment.
+    py.detach(|| vetflow_core::Store::open(store)?.send_event(project, &event, actor))
+        .map_err(to_py_err)?;
+    Ok(())
 }
 
 /// What `vf.backfill` asks for, with the params of every run in JSON text.
@@ -420,23 +563,33 @@ fn ended(report: RunReport) -> PyResult<Report> {
         .iter()
         .map(|(name, state)| (name.clone(), state.to_string()))
         .collect();
-    Ok((report.run_id, report.state.to_string(), tasks, outputs))
+    let state = report.state.to_string();
+    Ok((report.run_id, state, tasks, outputs, report.asked))
 }
 
 /// Runs the flows until a Python signal handler raises, usually
 /// `KeyboardInterrupt`, then stops the daemon and raises that exception.
 #[pyfunction]
-#[pyo3(signature = (flows, store, max_runs))]
+#[pyo3(signature = (flows, store, max_runs, metrics))]
 fn serve(
     py: Python<'_>,
     flows: Vec<FlowSpec>,
     store: Option<PathBuf>,
     max_runs: Option<usize>,
+    metrics: Option<String>,
 ) -> PyResult<()> {
     log_to_stderr();
     let mut daemon = Daemon::new(Engine::new(store_or_default(store)?));
     if let Some(max_runs) = max_runs {
         daemon = daemon.max_runs(max_runs);
+    }
+    if let Some(address) = metrics {
+        let address = address.parse().map_err(|_| {
+            PyValueError::new_err(format!(
+                "metrics must be a port or an address such as '127.0.0.1:9464', not {address:?}"
+            ))
+        })?;
+        daemon = daemon.metrics(address);
     }
     for spec in flows {
         let schedules = spec
@@ -550,6 +703,9 @@ fn build_flow(spec: FlowSpec) -> PyResult<Flow> {
     if let Some(hook) = spec.on_failure {
         flow = flow.on_failure(call_hook(hook));
     }
+    if let Some(hook) = spec.on_waiting {
+        flow = flow.on_waiting(call_hook(hook));
+    }
     Ok(flow)
 }
 
@@ -564,6 +720,17 @@ fn call_hook(
             move |py| hook.call1(py, ended(report)?),
             |_| Ok(()),
         ))
+    }
+}
+
+fn pool(spec: PoolSpec) -> PyResult<Pool> {
+    let every = Duration::try_from_secs_f64(spec.per)
+        .map_err(|err| PyValueError::new_err(format!("invalid per: {err}")))?;
+    match (spec.slots, spec.starts) {
+        (Some(slots), None) => Ok(Pool::new(spec.name, slots)),
+        (Some(slots), Some(starts)) => Ok(Pool::new(spec.name, slots).and_rate(starts, every)),
+        (None, Some(starts)) => Ok(Pool::rate(spec.name, starts, every)),
+        (None, None) => Err(PyValueError::new_err("a pool needs slots or starts")),
     }
 }
 
@@ -586,35 +753,79 @@ fn budget(spec: BudgetSpec) -> PyResult<Budget> {
     Ok(budget)
 }
 
+fn duration(option: &str, seconds: f64) -> PyResult<Duration> {
+    Duration::try_from_secs_f64(seconds)
+        .map_err(|err| PyValueError::new_err(format!("{option} of {seconds} seconds, {err}")))
+}
+
 fn schedule(spec: &ScheduleSpec) -> PyResult<Schedule> {
     let params: Value = serde_json::from_str(&spec.params)
         .map_err(|err| PyValueError::new_err(format!("params are not JSON: {err}")))?;
-    let overlap = match spec.overlap.as_str() {
-        "skip" => Overlap::Skip,
-        "wait" => Overlap::Wait,
-        "allow" => Overlap::Allow,
-        other => {
-            return Err(PyValueError::new_err(format!(
-                "unknown on_overlap {other:?}"
-            )));
+    let unknown = |option, value| Err(PyValueError::new_err(format!("unknown {option} {value:?}")));
+    let schedule = if let Some(cron) = &spec.cron {
+        Schedule::cron(cron, &spec.tz)
+    } else if let Some(time) = &spec.at {
+        Schedule::at(time, &spec.tz)
+    } else if let Some(seconds) = spec.every {
+        let every = duration("every", seconds)?;
+        match spec.since.as_str() {
+            "start" => Schedule::every(every).in_tz(&spec.tz),
+            "end" => Schedule::every_after_end(every).in_tz(&spec.tz),
+            other => return unknown("since", other),
         }
-    };
-    let schedule = Schedule::cron(&spec.cron, &spec.tz).map_err(to_py_err)?;
-    let schedule = schedule.params(params).on_overlap(overlap);
-    Ok(if spec.interval {
-        schedule.interval()
+    } else if let Some(spec_after) = &spec.after {
+        let outcome = match spec_after.outcome.as_str() {
+            "succeeded" => Outcome::Succeeded,
+            "failed" => Outcome::Failed,
+            "ended" => Outcome::Ended,
+            other => return unknown("outcome", other),
+        };
+        let mut after = After::new(&spec_after.flow, outcome)
+            .count(spec_after.count)
+            .delay(duration("delay", spec_after.delay)?);
+        if let Some(project) = &spec_after.project {
+            after = after.in_project(project);
+        }
+        Schedule::after(after).in_tz(&spec.tz)
+    } else if let Some(event) = &spec.event {
+        Schedule::on_event(event).in_tz(&spec.tz)
+    } else if let Some(files) = &spec.files {
+        let settle = duration("settle", spec.settle)?;
+        Schedule::on_change(files).and_then(|changes| changes.settle(settle).in_tz(&spec.tz))
     } else {
-        schedule
-    })
+        return Err(PyValueError::new_err("the schedule does not say when"));
+    };
+    let mut schedule = schedule.map_err(to_py_err)?.params(params);
+    schedule = match spec.overlap.as_deref() {
+        None => schedule,
+        Some("skip") => schedule.on_overlap(Overlap::Skip),
+        Some("wait") => schedule.on_overlap(Overlap::Wait),
+        Some("allow") => schedule.on_overlap(Overlap::Allow),
+        Some(other) => return unknown("on_overlap", other),
+    };
+    if spec.interval {
+        schedule = schedule.interval();
+    }
+    if let Some(last) = &spec.until {
+        schedule = schedule.until(last).map_err(to_py_err)?;
+    }
+    if let Some(runs) = spec.max_runs {
+        schedule = schedule.max_runs(runs);
+    }
+    if let Some(times) = spec.until_succeeded {
+        schedule = schedule.until_succeeded(times);
+    }
+    Ok(schedule)
 }
 
 fn task(spec: TaskSpec) -> PyResult<Task> {
     let call = Arc::new(spec.call);
     let secret_names: Vec<String> = spec.secrets.iter().map(|(name, _)| name.clone()).collect();
     let secret_names = Arc::new(secret_names);
-    let new_task = match spec.inner {
-        Some(inner) => flow_task(spec.name, inner)?,
-        None => Task::new(spec.name, move |ctx| {
+    let new_task = match (spec.inner, spec.wait) {
+        (Some(inner), _) => flow_task(spec.name, inner)?,
+        (None, Some(wait)) => Task::wait_for(spec.name, event_to_wait_for(wait)?),
+        (None, None) => Task::new(spec.name, move |ctx| {
             call_python(Arc::clone(&call), Arc::clone(&secret_names), ctx)
         }),
     };
@@ -666,6 +877,9 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
             .map_err(|err| PyValueError::new_err(format!("invalid timeout: {err}")))?;
         task = task.timeout(timeout);
     }
+    if let Some(pool) = spec.pool {
+        task = task.pool(self::pool(pool)?);
+    }
     if let Some(limits) = spec.budget {
         task = task.budget(budget(limits)?);
     }
@@ -714,6 +928,17 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
         task = task.spawned(Spawned::by(spawned.by, spawned.item).tolerate(spawned.tolerate));
     }
     Ok(task.on_reject(on_reject))
+}
+
+fn event_to_wait_for(spec: WaitSpec) -> PyResult<WaitFor> {
+    let mut wait = WaitFor::event(spec.event);
+    if let Some(input) = spec.key {
+        wait = wait.key(input);
+    }
+    if let Some(seconds) = spec.timeout {
+        wait = wait.within(duration("timeout", seconds)?);
+    }
+    Ok(wait)
 }
 
 fn flow_task(name: String, inner: InnerSpec) -> PyResult<Task> {
@@ -777,8 +1002,10 @@ async fn call_python(
     };
     let attempt = Attempt {
         spawner: ctx.spawner(),
+        earlier: ctx.earlier_runs(),
         calls: Calls {
             journal: ctx.journal(),
+            turns: ctx.turns(),
             runtime: tokio::runtime::Handle::current(),
         },
     };
@@ -805,6 +1032,7 @@ async fn verify_python(
     let inputs = serde_json::to_string(&*check.inputs)?;
     let calls = Calls {
         journal: check.journal(),
+        turns: check.turns(),
         runtime: tokio::runtime::Handle::current(),
     };
     let start = |py: Python<'_>| verify.call1(py, (index, output, inputs, calls));
@@ -868,10 +1096,23 @@ async fn wait_for<T: Send + 'static>(
 /// What an exception does to its task. No retry gives back a budget.
 fn task_error(py: Python<'_>, err: &PyErr) -> TaskError {
     if err.is_instance_of::<BudgetExceeded>(py) {
-        TaskError::fatal(err.to_string())
-    } else {
-        TaskError::msg(err.to_string())
+        return TaskError::fatal(err.to_string());
     }
+    match asked_delay(py, err) {
+        Some(delay) => TaskError::retry_after(err.to_string(), delay),
+        None => TaskError::msg(err.to_string()),
+    }
+}
+
+/// How long a `vf.RetryAfter` asks to wait.
+fn asked_delay(py: Python<'_>, err: &PyErr) -> Option<Duration> {
+    let class = py.import("vetflow").ok()?.getattr("RetryAfter").ok()?;
+    let err = err.value(py);
+    if !err.is_instance(&class).ok()? {
+        return None;
+    }
+    let seconds = err.getattr("seconds").ok()?.extract().ok()?;
+    Duration::try_from_secs_f64(seconds).ok()
 }
 
 /// Cancels a `concurrent.futures.Future` when dropped. Once the future has
@@ -911,6 +1152,7 @@ fn to_py_err(err: Error) -> PyErr {
     match err {
         Error::InvalidFlow(_)
         | Error::InvalidSchedule(_)
+        | Error::InvalidEvent(_)
         | Error::InvalidBackfill(_)
         | Error::TooDeep(_) => PyValueError::new_err(err.to_string()),
         Error::RunNotFound(_) | Error::AmbiguousRun(_) => PyLookupError::new_err(err.to_string()),
@@ -924,6 +1166,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(replay, m)?)?;
     m.add_function(wrap_pyfunction!(backfill, m)?)?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
+    m.add_function(wrap_pyfunction!(send_event, m)?)?;
     m.add_function(wrap_pyfunction!(cli, m)?)?;
     m.add_function(wrap_pyfunction!(to_mermaid, m)?)?;
     m.add_function(wrap_pyfunction!(read_secret, m)?)?;

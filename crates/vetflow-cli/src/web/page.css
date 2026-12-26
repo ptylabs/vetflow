@@ -1,0 +1,65 @@
+:root {
+  color-scheme: light dark;
+  --text: light-dark(#1b1f24, #e4e7eb);
+  --quiet: light-dark(#59636e, #9aa4b0);
+  --line: light-dark(#d9dee3, #30363d);
+  --page: light-dark(#ffffff, #14171b);
+  --raised: light-dark(#f5f7f9, #1c2127);
+  --link: light-dark(#0b5cad, #7cb7f5);
+  --good: light-dark(#1a7033, #5fc97e);
+  --bad: light-dark(#b3261e, #f28b82);
+  --busy: light-dark(#0b6b8a, #61c6e6);
+  --held: light-dark(#8a5a00, #e6b455);
+}
+
+body {
+  margin: 0 auto;
+  max-width: 80rem;
+  padding: 1.5rem;
+  background: var(--page);
+  color: var(--text);
+  font: 0.9375rem/1.5 system-ui, sans-serif;
+}
+
+a { color: var(--link); }
+h1 { font-size: 1.375rem; margin: 1rem 0 0.25rem; overflow-wrap: anywhere; }
+h2 { font-size: 1rem; margin: 2rem 0 0.5rem; }
+p { margin: 0.25rem 0; }
+.quiet { color: var(--quiet); }
+
+.wide { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { padding: 0.4rem 1rem 0.4rem 0; text-align: left; vertical-align: top; white-space: nowrap; }
+th { color: var(--quiet); font-weight: 500; }
+tr { border-bottom: 1px solid var(--line); }
+td:last-child { min-width: 12rem; white-space: normal; overflow-wrap: anywhere; }
+
+pre {
+  margin: 0;
+  max-height: 32rem;
+  overflow: auto;
+  padding: 0.75rem 1rem;
+  background: var(--raised);
+  border-radius: 6px;
+  font: 0.8125rem/1.5 ui-monospace, monospace;
+}
+
+.succeeded, .done, .verified { color: var(--good); }
+.failed { color: var(--bad); }
+.running { color: var(--busy); }
+.waiting, .paused { color: var(--held); }
+.pending, .skipped, .cancelled { color: var(--quiet); }
+
+td svg { display: block; width: 100%; min-width: 12rem; height: 1.25rem; }
+td rect { fill: var(--good); }
+td rect.running { fill: var(--busy); }
+td rect.failed { fill: var(--bad); }
+
+.graph { display: block; margin-top: 1.5rem; }
+.graph path { fill: none; stroke: var(--quiet); }
+.graph rect { fill: var(--raised); stroke: currentColor; }
+.graph text { fill: currentColor; font-size: 0.875rem; text-anchor: middle; dominant-baseline: central; }
+
+form { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; margin: 1rem 0; }
+label { color: var(--quiet); font-size: 0.8125rem; }
+input, select, button { display: block; box-sizing: border-box; height: 2.25rem; font: inherit; font-size: 0.9375rem; padding: 0.3rem 0.5rem; }

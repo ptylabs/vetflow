@@ -2,7 +2,7 @@
 //! process serves.
 
 use serde_json::{Map, Value};
-use vetflow_core::{Error, Store};
+use vetflow_core::{Error, ScheduleEntry, Store};
 
 use crate::{Result, control, output, watch};
 
@@ -117,5 +117,72 @@ pub fn flows(store: &Store, json: bool) -> Result {
         })
         .collect();
     print!("{}", output::table(&["PROJECT", "FLOW", "NEXT RUN"], &rows));
+    Ok(())
+}
+
+/// Lists the schedules, after beginning again those of `restart` that ended.
+pub fn schedules(
+    store: &Store,
+    restart: Option<&str>,
+    project: Option<&str>,
+    json: bool,
+) -> Result {
+    let listed = |entry: &ScheduleEntry| {
+        project.is_none_or(|project| entry.project == project)
+            && restart.is_none_or(|flow| entry.flow == flow)
+    };
+    if let Some(flow) = restart {
+        let entries = store.schedules()?.into_iter().filter(listed);
+        let mut projects: Vec<String> = entries.map(|entry| entry.project).collect();
+        projects.dedup();
+        match &projects[..] {
+            [project] => {
+                let count = store.restart_schedules(project, flow)?;
+                if count == 0 {
+                    return Err(format!("no schedule of the flow {flow} has ended").into());
+                }
+            }
+            [] => return Err(format!("the flow {flow} has no schedules").into()),
+            _ => {
+                let projects = projects.join(", ");
+                return Err(format!(
+                    "several projects have a flow {flow}, choose one with --project: {projects}"
+                )
+                .into());
+            }
+        }
+    }
+    let entries: Vec<ScheduleEntry> = store.schedules()?.into_iter().filter(listed).collect();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&entries)?);
+        return Ok(());
+    }
+    let rows: Vec<Vec<String>> = entries
+        .into_iter()
+        .map(|entry| {
+            // One that was just begun again gets its time from the daemon.
+            let next = entry.next_run.map(output::time);
+            let ended = entry.ended_at.zip(entry.ended_why);
+            vec![
+                entry.project,
+                entry.flow,
+                entry.schedule,
+                entry.started.to_string(),
+                entry.succeeded.to_string(),
+                output::or_dash(next),
+                output::or_dash(ended.map(|(at, why)| format!("{}, {why}", output::time(at)))),
+            ]
+        })
+        .collect();
+    let headers = [
+        "PROJECT",
+        "FLOW",
+        "SCHEDULE",
+        "RUNS",
+        "SUCCEEDED",
+        "NEXT RUN",
+        "ENDED",
+    ];
+    print!("{}", output::table(&headers, &rows));
     Ok(())
 }

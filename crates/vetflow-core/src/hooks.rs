@@ -1,4 +1,4 @@
-//! What a flow calls when a run of it ends.
+//! What a flow calls when a run of it ends or waits for a person.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -12,8 +12,8 @@ const LIMIT: Duration = Duration::from_secs(60);
 type HookFuture = Pin<Box<dyn Future<Output = Result<(), TaskError>> + Send>>;
 pub(crate) type Hook = Arc<dyn Fn(RunReport) -> HookFuture + Send + Sync>;
 
-/// Calls a hook of `flow`. The run has ended already, so whatever goes wrong is
-/// only logged.
+/// Calls a hook of `flow`. The run has stopped already, so whatever goes wrong
+/// is only logged.
 pub(crate) async fn call(hook: &Hook, flow: &str, report: RunReport) {
     let run = report.run_id.clone();
     let mut calling = tokio::spawn(hook(report));

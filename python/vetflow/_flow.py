@@ -17,9 +17,16 @@ import threading
 import tomllib
 import traceback
 import typing
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass
-from datetime import date
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+)
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypeVar, overload
 
@@ -30,6 +37,8 @@ from vetflow import _core, _shape
 from vetflow._budget import Budget
 from vetflow._conditions import Condition
 from vetflow._labels import Policy, names
+from vetflow._pool import Pool
+from vetflow._schedule import After, ScheduleSpec, moment, seconds
 from vetflow._verify import Feedback, OnReject, Verifier, _Check, _code_hash
 from vetflow.secret import SecretRef
 
@@ -94,6 +103,31 @@ class Context:
         """
         name = task.name if isinstance(task, Task) else task
         self._attempt.spawn(name, _json_text(input, f"the input for {name}"))
+
+    def end_schedule(self) -> None:
+        """Ends the schedule that started this run, for a flow whose work is done.
+
+        It takes effect once this attempt succeeds, and the run goes on as usual.
+        ``vetflow schedules --restart`` begins it again. A run that no schedule
+        started has nothing to end.
+        """
+        self._attempt.end_schedule()
+
+    @overload
+    def output_of(self, run_id: str, task: Task | str) -> Any: ...
+
+    @overload
+    def output_of(self, run_id: str, task: Task | str, *, returns: type[T]) -> T: ...
+
+    def output_of(self, run_id: str, task: Task | str, *, returns: Any = None) -> Any:
+        """What ``task`` returned in another run, such as one of ``after_runs``.
+
+        With ``returns`` the output is read into that type. It fails when the task
+        did not succeed there, and when its output has a data label that this task
+        neither declares nor reads.
+        """
+        name = task.name if isinstance(task, Task) else task
+        return _answer(self._attempt.output_of(run_id, name), _adapter(returns))
 
     @overload
     def step(
@@ -184,6 +218,33 @@ class Context:
                 raise
         return _answer(await asyncio.to_thread(step.succeed, answer), hint)
 
+    @contextlib.contextmanager
+    def turn(self, pool: Pool) -> Iterator[None]:
+        """Waits until ``pool`` has room for one more call, and keeps its slot for
+        the ``with`` block. The wait does not count against the ``timeout`` of the
+        task, though it does against a budget of time.
+
+        Used inside the ``call`` of a step, an answer that is already stored takes
+        no turn. Take one at a time, since a call that waits while it holds the last
+        slot of the same pool waits for ever.
+        """
+        turn = self._attempt.take_turn(pool)
+        try:
+            yield
+        finally:
+            turn.leave()
+
+    @contextlib.asynccontextmanager
+    async def turn_async(self, pool: Pool) -> AsyncIterator[None]:
+        """``turn`` for ``async def`` tasks, with ``async with``."""
+        done: concurrent.futures.Future[_core.Turn] = concurrent.futures.Future()
+        self._attempt.take_turn_later(pool, done)
+        turn = await asyncio.wrap_future(done)
+        try:
+            yield
+        finally:
+            turn.leave()
+
     def record_usage(
         self, input_tokens: int, output_tokens: int, cost: float | None = None
     ) -> None:
@@ -250,6 +311,7 @@ class Task:
         retries: int = 0,
         retry_delay: float | None = None,
         timeout: float | None = None,
+        pool: Pool | None = None,
         budget: Budget | None = None,
         version: str | None = None,
         depends_on: Dependency | Iterable[Dependency] = (),
@@ -271,6 +333,9 @@ class Task:
         self.retries = retries
         self.retry_delay = retry_delay
         self.timeout = timeout
+        if pool is not None and not isinstance(pool, Pool):
+            raise TypeError(f"{self.name}: pool takes vf.pool(...), not {pool!r}")
+        self.pool = pool
         self.budget = _checked_budget(self.name, budget)
         verify = list(verify)
         for verifier in verify:
@@ -389,6 +454,7 @@ def task(
     retries: int = 0,
     retry_delay: float | None = None,
     timeout: float | None = None,
+    pool: Pool | None = None,
     budget: Budget | None = None,
     version: str | None = None,
     depends_on: Dependency | Iterable[Dependency] = (),
@@ -409,9 +475,10 @@ def task(
     parameters are the same. ``retries`` gives extra attempts after an
     error or a timeout, with ``timeout`` in seconds. ``retry_delay`` is the
     wait in seconds before the first retry, 0.2 unless set, and it doubles
-    after each failure. ``budget``, made with ``vf.budget``, limits what all the
-    attempts of the task may use together, and using it up is not retried.
-    ``version`` replaces the hash of the function's
+    after each failure. ``pool``, made with ``vf.pool``, makes each attempt wait
+    for a slot that it shares with other runs. ``budget``, made with
+    ``vf.budget``, limits what all the attempts of the task may use together, and
+    using it up is not retried. ``version`` replaces the hash of the function's
     source in the cache key. ``depends_on`` adds tasks that must finish
     first without passing their output, and conditions such as ``vf.when``,
     ``vf.changed`` or ``vf.any_of`` that skip the task unless they hold.
@@ -458,6 +525,7 @@ def task(
             retries=retries,
             retry_delay=retry_delay,
             timeout=timeout,
+            pool=pool,
             budget=budget,
             version=version,
             depends_on=depends_on,
@@ -481,12 +549,15 @@ def task(
 @dataclass(frozen=True)
 class Report:
     """How a run ended. ``outputs`` holds the JSON output of each finished task.
-    The instances of a mapped or spawned task are in it too, as ``fetch[0]``."""
+    The instances of a mapped or spawned task are in it too, as ``fetch[0]``.
+    ``asked`` has the tasks that wait for a person, with who is expected to
+    decide, or None when a verifier escalated the output to nobody by name."""
 
     run_id: str
     state: str
     tasks: dict[str, str]
     outputs: dict[str, Any]
+    asked: dict[str, str | None] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -612,6 +683,8 @@ class Flow:
     ``vf.serve``. ``vf.webhook`` makes one that posts to a service. The run has
     ended by then, so one that raises, or takes more than a minute, changes
     nothing. A run that was cancelled calls none, and neither does a replay.
+    ``on_waiting`` is called like them when all that a run has left waits for a
+    person, and ``report.asked`` says which tasks and for whom.
     """
 
     def __init__(
@@ -626,6 +699,7 @@ class Flow:
         policies: Iterable[Policy] = (),
         on_success: Hook | None = None,
         on_failure: Hook | None = None,
+        on_waiting: Hook | None = None,
     ) -> None:
         if not isinstance(max_parallel, int) or max_parallel < 1:
             raise ValueError(f"max_parallel must be at least 1, not {max_parallel!r}")
@@ -648,45 +722,124 @@ class Flow:
                 raise TypeError(f"{t!r} is not a task, decorate it with @vf.task")
         names = {t.name for t in self.tasks}
         self._specs = [_Spec(t, names) for t in self.tasks]
-        self._schedules: list[_Schedule] = []
+        self._schedules: list[ScheduleSpec] = []
         self._on_success = _hook_caller(on_success)
         self._on_failure = _hook_caller(on_failure)
+        self._on_waiting = _hook_caller(on_waiting)
 
     def schedule(
         self,
-        cron: str,
+        cron: str | None = None,
         *,
+        at: datetime | str | None = None,
+        every: float | timedelta | None = None,
+        since: Literal["start", "end"] = "start",
+        after: After | None = None,
+        event: str | None = None,
+        files: str | os.PathLike[str] | None = None,
+        settle: float | timedelta = 2,
         tz: str = "UTC",
         params: dict[str, Any] | None = None,
-        on_overlap: Literal["skip", "wait", "allow"] = "skip",
+        on_overlap: Literal["skip", "wait", "allow"] | None = None,
         interval: bool = False,
+        until: date | str | None = None,
+        max_runs: int | None = None,
+        until_succeeded: int | None = None,
     ) -> Flow:
-        """Starts a run whenever ``cron`` comes due in the time zone ``tz``,
-        while ``vf.serve`` runs the flow. ``params`` are the run parameters.
+        """Starts runs while ``vf.serve`` runs the flow, when one of these says.
+
+        ``cron`` is an expression of five fields, or six when the first one is
+        seconds. ``at`` is a single time, such as ``"2026-12-24T09:00"``.
+        ``every`` starts a run now and then again so many seconds, or a
+        ``timedelta``, after the last one started, or after the last run of the
+        flow ended with ``since="end"``. ``after``, made with ``vf.after``, starts
+        one when runs of another flow end. The run can read their ids in the param
+        ``after_runs``, a list, and what they returned with
+        ``vf.Context.output_of``. ``event`` starts one each time that
+        ``vf.send_event`` or ``vetflow event`` sends an event of that name to the
+        project of the flow, with its data in the param ``event``.
+
+        ``files`` starts one when a file that matches a path such as
+        ``"inbox/*.csv"`` appears or changes, and gives it the absolute paths in the
+        param ``files``, a list. Those that change together go in one run, once
+        they have stayed the same for ``settle`` seconds. ``**`` matches any
+        folders, and a path begins in the folder of the process.
+
+        ``tz`` is the time zone of all the times, and ``params`` are the run
+        parameters.
 
         ``on_overlap`` says what happens when the schedule comes due while
         the flow still has an unfinished run. ``"skip"`` lets that occurrence
         go, ``"wait"`` starts one run as soon as the flow is free, and
-        ``"allow"`` starts a run anyway.
+        ``"allow"`` starts a run anyway. A ``cron`` and an ``every`` from the start
+        skip unless told otherwise, and the others wait.
 
-        With ``interval`` each run also gets the params ``interval_start`` and
-        ``interval_end``, the time the schedule came due before and this time,
-        in the form that ``vf.backfill`` gives them.
+        With ``interval`` each run of a ``cron`` also gets the params
+        ``interval_start`` and ``interval_end``, the time the schedule came due
+        before and this time, in the form that ``vf.backfill`` gives them.
 
-        The cron expression has five fields, or six when the first one is
-        seconds. Returns the flow, so calls can be chained.
+        A schedule goes on for ever unless something ends it, whichever comes
+        first. ``until`` is its last day, or a time with a ``datetime``.
+        ``max_runs`` ends it once it has started that many runs, and
+        ``until_succeeded`` once that many of them succeeded. A task can end it too
+        with ``vf.Context.end_schedule``.
+
+        Returns the flow, so calls can be chained.
         """
-        if on_overlap not in ("skip", "wait", "allow"):
+        if (
+            sum(when is not None for when in (cron, at, every, after, event, files))
+            != 1
+        ):
+            raise TypeError(
+                "schedule takes one of cron, at, every, after, event and files"
+            )
+        if since not in ("start", "end"):
+            raise ValueError(f"since must be 'start' or 'end', not {since!r}")
+        if since == "end" and every is None:
+            raise TypeError("since only goes with every")
+        if after is not None and not isinstance(after, After):
+            raise TypeError(f"after takes vf.after(...), not {after!r}")
+        if on_overlap not in (None, "skip", "wait", "allow"):
             raise ValueError(
                 f"on_overlap must be 'skip', 'wait' or 'allow', not {on_overlap!r}"
             )
         params = params or {}
         if interval:
             self._check_interval_params(params)
+        elif after is not None:
+            self._check_params_with("after_runs", params)
+        elif event is not None:
+            self._check_params_with("event", params)
+        elif files is not None:
+            self._check_params_with("files", params)
         else:
             self._check_params(params)
         text = _json_text(params, "run parameters")
-        self._schedules.append(_Schedule(cron, tz, text, on_overlap, interval))
+        for option, limit in (
+            ("max_runs", max_runs),
+            ("until_succeeded", until_succeeded),
+        ):
+            if limit is not None and limit < 1:
+                raise ValueError(f"{option} must be at least 1, not {limit}")
+        self._schedules.append(
+            ScheduleSpec(
+                cron=cron,
+                at=moment(at),
+                every=None if every is None else seconds("every", every),
+                since=since,
+                after=after,
+                event=event,
+                files=None if files is None else os.fspath(files),
+                settle=seconds("settle", settle),
+                tz=tz,
+                params=text,
+                overlap=on_overlap,
+                interval=interval,
+                until=until.isoformat() if isinstance(until, date) else until,
+                max_runs=max_runs,
+                until_succeeded=until_succeeded,
+            )
+        )
         return self
 
     def as_task(
@@ -730,6 +883,15 @@ class Flow:
                 " so every run would do the same"
             )
         self._check_params(params | dict.fromkeys(ends))
+
+    def _check_params_with(self, given: str, params: dict[str, Any]) -> None:
+        """Like ``_check_params`` for a run that also gets the param ``given``, about
+        what started it, which no task has to read.
+        """
+        if given in params:
+            raise TypeError(f"{given} is given by vetflow, leave it out")
+        read = any(given in spec.from_params for spec in self._specs)
+        self._check_params(params | {given: None} if read else params)
 
     def _check_params(self, params: dict[str, Any]) -> None:
         """Raises ``TypeError`` unless ``params`` gives every run parameter a
@@ -814,6 +976,74 @@ class _FlowTask(Task):
 
     def map(self, *args: Any, **kwargs: Any) -> Task:
         raise TypeError(f"{self.name} is a flow, which cannot be mapped")
+
+
+@dataclass(frozen=True)
+class _WaitSpec:
+    """The event that a task waits for."""
+
+    event: str
+    key: str | None
+    timeout: float | None
+
+
+class _WaitTask(Task):
+    """A task that waits for an event, made with ``wait_for``. Its only parameter, if
+    any, is what gives the key of the event."""
+
+    def __init__(self, name: str, wait: _WaitSpec, **options: Any) -> None:
+        def body() -> Any:
+            raise TypeError(f"{name} waits for an event, so it cannot be called")
+
+        super().__init__(body, name=name, version="event", **options)
+        self.wait = wait
+        if wait.key is not None:
+            self.parameters[wait.key] = True
+
+    def map(self, *args: Any, **kwargs: Any) -> Task:
+        raise TypeError(f"{self.name} waits for an event, which cannot be mapped")
+
+
+def wait_for(
+    event: str,
+    *,
+    key: Task | str | None = None,
+    timeout: float | timedelta | None = None,
+    name: str | None = None,
+    depends_on: Dependency | Iterable[Dependency] = (),
+    verify: Iterable[Verifier] = (),
+    on_reject: OnReject | None = None,
+    labels: str | Iterable[str] = (),
+) -> Task:
+    """A task that waits for an event that ``vf.send_event`` or ``vetflow event``
+    sends to the project of the flow, and whose output is the data of the event.
+
+    The run is ``waiting`` while nothing else can go on, and no process has to be
+    running then. ``vf.serve`` goes on with it once the event is there.
+
+    With ``key``, a task or the name of a run parameter, it only takes an event sent
+    with that value as its ``key``, such as the one about the same order. Without it
+    any event of that name will do. Events count since the run was created, or since
+    the event that started it, so one that comes early is not lost.
+
+    ``timeout``, in seconds or a ``timedelta``, fails the task when no event comes in
+    that time. The task is called like the event unless ``name`` says otherwise.
+    With ``on_reject=vf.retry(n)`` an event that a verifier rejects is left aside, and
+    the task waits for the next one.
+    """
+    wait = _WaitSpec(
+        event=event,
+        key=key.name if isinstance(key, Task) else key,
+        timeout=None if timeout is None else seconds("timeout", timeout),
+    )
+    return _WaitTask(
+        name or event,
+        wait,
+        depends_on=depends_on,
+        verify=verify,
+        on_reject=on_reject,
+        labels=labels,
+    )
 
 
 def run(
@@ -917,9 +1147,36 @@ def _run(flow: Flow, store: Any, params: str, run_id: str | None) -> Report:
     return _report(_core.run(flow, params, store, run_id))
 
 
-def _report(ended: tuple[str, str, list[tuple[str, str]], str]) -> Report:
-    run_id, state, tasks, outputs = ended
-    return Report(run_id, state, dict(tasks), json.loads(outputs))
+def _report(
+    ended: tuple[str, str, list[tuple[str, str]], str, dict[str, str | None]],
+) -> Report:
+    run_id, state, tasks, outputs, asked = ended
+    return Report(run_id, state, dict(tasks), json.loads(outputs), asked)
+
+
+def send_event(
+    name: str,
+    data: Any = None,
+    *,
+    key: str | int | None = None,
+    project: str | None = None,
+    store: str | os.PathLike[str] | None = None,
+) -> None:
+    """Tells the flows of a project that something happened.
+
+    Those with ``flow.schedule(event=name)`` start a run each, with ``data``, which
+    has to fit in JSON, in the param ``event``, and the runs that wait for it with
+    ``vf.wait_for`` go on. ``key`` is what it is about, such as the number of an
+    order, for those that only wait for one about the same. The event stays in the
+    store for the flows that no process is serving. ``project`` is the one of this
+    file unless given, like that of a flow.
+    """
+    project = project or _default_project(_caller_folder())
+    text = _json_text(data, "the data of an event")
+    actor = os.environ.get("USER") or os.environ.get("USERNAME") or "python"
+    _core.send_event(
+        project, name, None if key is None else str(key), text, actor, store
+    )
 
 
 def serve(
@@ -927,19 +1184,25 @@ def serve(
     *,
     store: str | os.PathLike[str] | None = None,
     max_runs: int | None = None,
+    metrics: int | str | None = None,
 ) -> None:
     """Keeps the flows going until Ctrl-C or SIGTERM.
 
     It starts runs as schedules come due and continues unfinished runs nobody
     executes. On a stop, running tasks get up to 10 seconds. ``max_runs``
     limits how many runs execute at once, unlimited by default.
+
+    ``metrics`` is a port of this machine where Prometheus can read how the flows
+    do, at ``/metrics``, or an address such as ``"0.0.0.0:9464"`` for others to
+    reach it. They have the names of flows and tasks and no content.
     """
     if max_runs is not None and max_runs < 1:
         raise ValueError(f"max_runs must be at least 1, not {max_runs}")
     flows = list(flows)
+    address = f"127.0.0.1:{metrics}" if isinstance(metrics, int) else metrics
     previous = _raise_on_sigterm()
     try:
-        _core.serve(flows, store, max_runs)
+        _core.serve(flows, store, max_runs, address)
     except (KeyboardInterrupt, _Terminated):
         pass
     finally:
@@ -982,17 +1245,6 @@ def _default_project(start: Path) -> str:
                 name = tomllib.load(f).get("project", {}).get("name")
             return name or folder.name
     return start.name or "default"
-
-
-@dataclass(frozen=True)
-class _Schedule:
-    """What the Rust side reads from a schedule, with parameters in JSON."""
-
-    cron: str
-    tz: str
-    params: str
-    overlap: str
-    interval: bool
 
 
 @dataclass(frozen=True)
@@ -1046,6 +1298,7 @@ class _Spec:
         self.retries = task.retries
         self.retry_delay = task.retry_delay
         self.timeout = task.timeout
+        self.pool = task.pool
         self.budget = task.budget
         self.cache = task.cache
         self.version = task.version
@@ -1088,6 +1341,7 @@ class _Spec:
             if p not in self.from_tasks and p not in task.secrets and p not in special
         ]
         self.inner = self._inner(task, flow_tasks)
+        self.wait = task.wait if isinstance(task, _WaitTask) else None
         self.map = self._mapping(task.mapping) if task.mapping else None
         self.spawned = self._spawning(task) if task.spawned_by else None
         self.after_any = self._tasks_of("any_of")

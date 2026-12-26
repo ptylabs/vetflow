@@ -190,6 +190,12 @@ This checks what tasks declare, so it finds mistakes and not a task that lies.
 Stopping one that opens a connection it did not declare takes a runner that
 controls the network, such as a [`process` task with a list of hosts](design/runners.md#limiting-the-hosts).
 
+The web page of [`vetflow ui`](cli.md#on-a-web-page) shows decrypted content, so it
+only listens on the machine itself and only answers a browser that has its key. The
+key is new each time, travels once in the address and then in a cookie that scripts
+cannot read. What a task wrote is escaped, and the page may load nothing from
+elsewhere.
+
 ### 7. Telemetry
 
 OpenTelemetry export carries metadata only: names, ids, states, timings,

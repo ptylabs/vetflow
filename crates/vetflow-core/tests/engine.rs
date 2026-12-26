@@ -715,6 +715,27 @@ async fn retry_runs_the_tasks_with_a_rule_again() {
 }
 
 #[tokio::test]
+async fn a_retry_waits_what_the_error_asks_for_in_place_of_its_own_delay() {
+    let store = TempStore::new();
+    let asked = Duration::from_millis(300);
+    let flow = Flow::new("polite").task(
+        Task::new("ask", move |ctx| async move {
+            match ctx.attempt {
+                1 => Err(TaskError::retry_after("too many requests", asked)),
+                _ => Ok(json!("answer")),
+            }
+        })
+        .retries(1)
+        .retry_delay(Duration::from_secs(60)),
+    );
+    let started = std::time::Instant::now();
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    let took = started.elapsed();
+    assert!(took >= asked && took < Duration::from_secs(10), "{took:?}");
+}
+
+#[tokio::test]
 async fn a_fatal_error_skips_the_retries_left() {
     let store = TempStore::new();
     let calls = Arc::new(AtomicUsize::new(0));

@@ -167,6 +167,110 @@ The reason of a retry carries the error of the attempt that failed, as in
 failure carries the last error. States are described in
 [Tasks and flows](tasks.md#task-states).
 
+## The whole terminal
+
+`vetflow top` keeps all of this on the screen and up to date, so that you can go
+from the list of runs to a run, one of its tasks and what it logged.
+
+```text
+01MAQZ7T4N2C  shop  prices  waiting  4.6s
+
+  TASK      STATE    PREV     ATTEMPT  STARTED              DURATION
+  extract   done     running  1        2026-12-26 09:12:03  208ms
+  clean     done     running  1        2026-12-26 09:12:03  12ms
+  enrich    failed   running  3        2026-12-26 09:12:03  1.1s
+> publish   waiting  running  1        2026-12-26 09:12:03  402ms
+
+waiting for approval by the shop team
+enter open  l log  t timeline  c cancel  C with what follows  R retry  a approve  x reject  p pause  r resume
+/ filter  esc back
+```
+
+The arrows move, `enter` opens the selected row and `esc` goes back. The last
+lines say which keys work on each screen, and `/` leaves only the rows with some
+text, such as `failed`. The keys that steer a run write the same requests as the
+commands below. Cancelling asks first, and rejecting asks for the reason, which
+is the feedback of the task.
+
+The list has the newest 500 runs. For older ones use `vetflow runs` with its
+filters.
+
+## On a web page
+
+`vetflow ui` shows the same on a web page, with the list of runs, the graph
+of each with its tasks and the time they ran, and the history, steps, verdicts,
+output and log of a task. It prints the address to open.
+
+```text
+$ vetflow ui
+http://127.0.0.1:8400/?key=5b0c1f8e2a9d47c36e10b7f4d8a2c915
+only this machine can open it, and only with that key. ctrl-c stops it
+```
+
+![A run with a retried task and another that waits for approval](images/ui-run.png)
+
+The graph has the tasks that the flow declares. The instances of a mapped task and
+the tasks of a flow inside it are in the table.
+
+The page only reads, and stays up to date while it is open. It shows what tasks
+returned, which the store keeps encrypted, so it never listens on the network and
+asks for the key, which is another one each time and keeps out other users of the
+same machine. To see it from another computer, forward the port with
+`ssh -L 8400:127.0.0.1:8400 <machine>` and open the same address there.
+
+`--port` changes the port, and `--port 0` takes any that is free.
+
+## Where the time went
+
+`vetflow timeline` draws the tasks of a run as bars, to see what ran together
+and what the rest waited for.
+
+```text
+$ vetflow timeline 01MAQXBF
+01MAQXBFDNX1F9BHWB87R6CG6B  demo  weather  succeeded  duration 1.2s
+
+stations  ██████████                                                    208ms
+prices    ░░░░░░░░░░░░░░░          ███████████████                      608ms
+fetch               █████████████████████████                           510ms
+report                                            ███████████████████   402ms
+          0s                                                      1.2s
+```
+
+A light bar is an attempt that failed or had its output rejected, so here
+`prices` was tried twice, with the wait before the retry in between. The time on
+the right adds up the attempts. The scale stops while the run is paused
+or waiting. As in `vetflow show`, `--all` draws every instance
+of a large mapped task.
+
+## How a flow does over time
+
+One run says little about whether a verifier or a prompt is any good. `vetflow
+stats` puts the runs of a flow together, all of them or those of the last days.
+
+```text
+$ vetflow stats summaries --since 30d
+news/summaries  212 runs, 205 succeeded, 7 failed
+half of them took up to 41.2s, and 95% up to 1m58s
+the calls to models used 918204 tokens and cost 3.1210
+
+TASK       OK   FAILED  SKIPPED  CACHED  RETRIES  REJECTED  RECOVERED  P50    P95    CRITICAL  TOKENS  COST
+fetch      212  -       -        64      9        -         -          1.1s   4.0s   4%        -       -
+summarize  205  7       -        -       58       49        42         18.3s  52.7s  91%       918204  3.1210
+publish    205  -       7        -       -        -         -          240ms  410ms  1%        -       -
+```
+
+`REJECTED` counts the tasks whose output a verifier turned down at least once,
+and `RECOVERED` those of them that succeeded in the end, after a retry or a
+repair. `P50` and `P95` are the times that half and 95% of the attempts stayed
+under, without their verifiers. `CRITICAL` is the part of the time that the runs
+spent waiting for that task, so making a task with a small one faster changes
+little. It follows each run back from the last task to end, each time to the
+last one that had ended before.
+
+The instances of a mapped task count one by one. Runs that have not ended and
+replays are left out. It needs no key, since it only reads metadata, and a column
+that no task has anything for is not shown. `--json` has every figure.
+
 ## What a task wrote
 
 A task writes to its log with `vf.log` in Python or `ctx.log` in Rust, one
@@ -284,7 +388,8 @@ whose process died is continued by a daemon or by `vf.resume`, as
 
 The store keeps every run until it is told otherwise. `prune` deletes the
 finished runs created before an age, with their history, their control
-requests, their stored outputs and the cache entries that point at them.
+requests, their stored outputs and the cache entries that point at them. It also
+deletes the [events](scheduler.md#runs-that-an-event-starts) sent before then.
 
 ```sh
 vetflow prune --older-than 30d --dry-run
@@ -292,7 +397,7 @@ vetflow prune --older-than 30d
 ```
 
 ```text
-deleted 412 runs and 980 stored outputs
+deleted 412 runs, 980 stored outputs and 35 events
 ```
 
 Running, paused and waiting runs are never deleted, however old they are. A
@@ -392,9 +497,15 @@ to the profile that `$PROFILE` names.
 ```sh
 vetflow run <flow> [--param name=text] [--params JSON] [--alongside] [--wait]  # start a run now
 vetflow backfill <flow> --from DAY --to DAY [--every 1d] [--parallel N] [--force]  # one run per interval
+vetflow event <name> [--data JSON] [--key K] [--project P]  # start or go on with what waits for it
 vetflow flows                               # flows that running processes serve
+vetflow schedules [--restart <flow>]        # every schedule, with why those that ended did
 vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # list runs, newest first
+vetflow timeline <run> [--all]              # its tasks as bars over time
+vetflow stats <flow> [--since 30d] [--project P]  # how its tasks do over many runs
 vetflow show <run>                          # tasks of a run with states and times
+vetflow ui [--port N]                       # the same on a web page of this machine
+vetflow top                                 # runs and tasks on the whole terminal
 vetflow watch [<run>]                       # follow a run live until it ends
 vetflow task <run>/<task>                   # one task: history, steps, verdicts, output
 vetflow logs <run>/<task> [--attempt N] [--follow]  # what the task wrote to its log
@@ -414,7 +525,7 @@ vetflow key [backup <file> | restore <file> | rotate]  # the master key of the s
 
 vetflow register [--name N] -- <command>    # let the supervisor start this project
 vetflow unregister <project>
-vetflow serve <folder> [--max-runs N]       # run a folder of TOML manifests on their schedules
+vetflow serve <folder> [--max-runs N] [--metrics PORT]  # run a folder of TOML manifests on their schedules
 vetflow ps                                  # registered projects, their process and next run
 vetflow supervise                           # start every registered project and keep it running
 vetflow service install | uninstall         # run the supervisor as a service of this user
@@ -424,6 +535,5 @@ vetflow shim -- <program> [args]            # run a program as a process task, s
 ```
 
 The supervisor commands are explained in [The supervisor](supervisor.md), and
-`serve` in [Flows of commands](manifests.md). A timeline,
-statistics over many runs, approvals and a terminal UI are designed in
+`serve` in [Flows of commands](manifests.md). What is still to come is in
 [Operations](design/operations.md).

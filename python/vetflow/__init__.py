@@ -23,12 +23,16 @@ from vetflow._flow import (
     replay,
     resume,
     run,
+    send_event,
     serve,
     task,
+    wait_for,
 )
 from vetflow._hooks import webhook
 from vetflow._judge import JudgeModel, anthropic, judge, openai
 from vetflow._labels import Policy, deny
+from vetflow._pool import Pool, RetryAfter, pool
+from vetflow._schedule import After, after
 from vetflow._verify import (
     Feedback,
     OnReject,
@@ -43,6 +47,7 @@ from vetflow._verify import (
 )
 
 __all__ = [
+    "After",
     "Budget",
     "BudgetExceeded",
     "Condition",
@@ -54,13 +59,16 @@ __all__ = [
     "JudgeModel",
     "OnReject",
     "Policy",
+    "Pool",
     "Report",
+    "RetryAfter",
     "RunFailed",
     "Secret",
     "Task",
     "Verifier",
     "__version__",
     "abort",
+    "after",
     "anthropic",
     "any_of",
     "approve",
@@ -73,6 +81,7 @@ __all__ = [
     "judge",
     "log",
     "openai",
+    "pool",
     "repair",
     "replay",
     "resume",
@@ -80,9 +89,11 @@ __all__ = [
     "run",
     "schema",
     "secret",
+    "send_event",
     "serve",
     "task",
     "verified",
+    "wait_for",
     "webhook",
     "when",
 ]

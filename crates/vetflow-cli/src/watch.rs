@@ -65,7 +65,7 @@ fn live(store: &Store, run_id: &str, info: &RunInfo) -> Result<RunState> {
         let run = view::run(&history, now);
         header.set_message(format!(
             "{}  {}  {}  {}  {}",
-            style(short(run_id)).dim(),
+            style(output::short(run_id)).dim(),
             info.project,
             style(&info.flow).bold(),
             view::run_state(run.state, run.tolerated_failures),
@@ -193,9 +193,4 @@ fn stream(store: &Store, run_id: &str, json: bool) -> Result<RunState> {
         }
         sleep(POLL);
     }
-}
-
-/// The first 12 characters of a run id, enough to tell runs apart.
-fn short(run_id: &str) -> &str {
-    run_id.get(..12).unwrap_or(run_id)
 }

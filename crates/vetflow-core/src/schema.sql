@@ -108,6 +108,15 @@ CREATE TABLE budgets (
 );
 CREATE INDEX budgets_by_run ON budgets(run_id);
 
+-- Which tasks each task comes after, as the flow declared it the last time a
+-- process took the run. Instances of mapped and spawned tasks are not here.
+CREATE TABLE dependencies (
+    run_id   TEXT NOT NULL REFERENCES runs(id),
+    task     TEXT NOT NULL,
+    after    TEXT NOT NULL,
+    PRIMARY KEY (run_id, task, after)
+) WITHOUT ROWID;
+
 -- What task bodies wrote with their log call, line by line, for each
 -- attempt. Rows are only ever added.
 CREATE TABLE logs (
@@ -165,18 +174,108 @@ CREATE INDEX controls_pending ON controls(run_id) WHERE applied_at IS NULL;
 CREATE TABLE active_runs (
     run_id       TEXT PRIMARY KEY REFERENCES runs(id),
     owner        TEXT,                      -- NULL while nobody executes it
-    lease_until  INTEGER NOT NULL DEFAULT 0 -- unix ms, free once it has passed
+    lease_until  INTEGER NOT NULL DEFAULT 0, -- unix ms, free once it has passed
+    trigger      TEXT                       -- the name of the trigger that started it
+);
+
+-- The slots of each pool that running tasks, and the calls inside them, have. One
+-- counts while the lease of its run lasts, so those of a process that died are
+-- free again.
+CREATE TABLE pool_slots (
+    pool    TEXT NOT NULL,
+    run_id  TEXT NOT NULL REFERENCES active_runs(run_id) ON DELETE CASCADE,
+    task    TEXT NOT NULL,
+    turn    INTEGER NOT NULL,               -- 0 for the task, and from 1 for its calls
+    PRIMARY KEY (run_id, task, turn)
+);
+CREATE INDEX pool_slots_by_pool ON pool_slots(pool);
+
+-- When tasks started in each pool that limits how often they do, for as long as
+-- that counts.
+CREATE TABLE pool_starts (
+    pool  TEXT NOT NULL,
+    at    INTEGER NOT NULL                  -- unix ms
+);
+CREATE INDEX pool_starts_by_pool ON pool_starts(pool, at);
+
+-- The runs with a task that waits for a slot, in the order they get one. A run
+-- keeps saying that it waits, and loses its turn when it no longer does.
+CREATE TABLE pool_waits (
+    pool     TEXT NOT NULL,
+    run_id   TEXT NOT NULL REFERENCES active_runs(run_id) ON DELETE CASCADE,
+    task     TEXT NOT NULL,                 -- the first of its tasks that waits
+    since    INTEGER NOT NULL,              -- unix ms
+    seen_at  INTEGER NOT NULL,              -- unix ms
+    PRIMARY KEY (pool, run_id)
 );
 
 -- When each schedule of a flow fires next. Starting a run and moving due_at
 -- forward happen in one transaction, so an occurrence starts one run at most.
+-- A schedule that ended keeps its row, so that a restart does not begin it again.
 CREATE TABLE triggers (
-    project  TEXT NOT NULL,
-    flow     TEXT NOT NULL,
-    name     TEXT NOT NULL,                 -- the schedule and its parameters
-    due_at   INTEGER NOT NULL,              -- unix ms
+    project    TEXT NOT NULL,
+    flow       TEXT NOT NULL,
+    name       TEXT NOT NULL,               -- the schedule, and a keyed hash of its params
+    title      TEXT NOT NULL,               -- the schedule as people read it
+    due_at     INTEGER,                     -- unix ms, NULL once it ended or while it waits for runs
+    started    INTEGER NOT NULL DEFAULT 0,  -- runs it has started
+    succeeded  INTEGER NOT NULL DEFAULT 0,  -- how many of them succeeded
+    wanted     INTEGER,                     -- it ends once so many succeeded
+    ended_at   INTEGER,                     -- unix ms, NULL while it goes on
+    ended_why  TEXT,
+    -- For one that waits for runs of a flow to end, the last transition it has
+    -- looked at, and the ids of those that count so far, as a JSON array.
+    seen       INTEGER NOT NULL DEFAULT 0,
+    seen_event INTEGER NOT NULL DEFAULT 0,  -- for one that events start, the last it received
+    after_runs TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (project, flow, name)
 );
+
+-- What was sent with `vetflow event`, kept until it is pruned so that every flow
+-- receives it, also one whose daemon was not running.
+CREATE TABLE events (
+    seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+    project  TEXT NOT NULL,
+    name     TEXT NOT NULL,
+    key      TEXT,                          -- a keyed hash of what it is about, if it says
+    data     BLOB NOT NULL,                 -- JSON, sealed with a key made from id_key
+    actor    TEXT NOT NULL,
+    at       INTEGER NOT NULL               -- unix ms
+);
+CREATE INDEX events_by_name ON events(project, name, seq);
+
+-- The runs that each event started or that received it while they waited.
+CREATE TABLE event_runs (
+    event   INTEGER NOT NULL REFERENCES events(seq) ON DELETE CASCADE,
+    run_id  TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    PRIMARY KEY (event, run_id)
+);
+CREATE INDEX event_runs_by_run ON event_runs(run_id);
+
+-- The tasks that wait for an event. A row stays while its task needs what came of
+-- it, so that a process that takes over the run goes on from there.
+CREATE TABLE event_waits (
+    run_id  TEXT NOT NULL REFERENCES active_runs(run_id) ON DELETE CASCADE,
+    task    TEXT NOT NULL,
+    name    TEXT NOT NULL,                  -- of the event
+    key     TEXT,                           -- NULL for any
+    since   INTEGER NOT NULL,               -- unix ms, those sent earlier do not count
+    until   INTEGER,                        -- unix ms, NULL to wait for ever
+    event   INTEGER REFERENCES events(seq) ON DELETE SET NULL,
+    over    INTEGER NOT NULL DEFAULT 0,     -- 1 once it came, or the time passed
+    PRIMARY KEY (run_id, task)
+);
+
+-- The files that a trigger is done with, for one that starts runs when files
+-- change. Another mark for the same file means that it changed.
+CREATE TABLE seen_files (
+    project  TEXT NOT NULL,
+    flow     TEXT NOT NULL,
+    trigger  TEXT NOT NULL,
+    mark     TEXT NOT NULL,                 -- a keyed hash of its path, size and time of change
+    PRIMARY KEY (project, flow, trigger, mark),
+    FOREIGN KEY (project, flow, trigger) REFERENCES triggers(project, flow, name) ON DELETE CASCADE
+) WITHOUT ROWID;
 
 -- The flows that each running daemon has, so that a run asked for by hand is
 -- refused when nobody would execute it. A daemon renews its rows and deletes

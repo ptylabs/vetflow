@@ -286,6 +286,54 @@ let do_step = Task::new("do_step", |ctx| async move {
 .spawned(Spawned::by(["plan"], "step").tolerate(2));
 ```
 
+## Waiting for an event
+
+Some work goes on somewhere else for hours or days, such as a payment that has to be
+confirmed or a job in another system. `vf.wait_for` is a task that waits for the
+other side to say so with an event, and its output is the data of that event.
+
+```python
+@vf.task
+def charge(order_id: int) -> str: ...
+
+
+@vf.task
+def ship(paid: Payment) -> None: ...
+
+
+paid = vf.wait_for("payment", key=charge, timeout=timedelta(days=2), name="paid")
+flow = vf.Flow("order", [charge, paid, ship])
+```
+
+```rust,ignore
+let payment = WaitFor::event("payment").key("charge").within(two_days);
+flow.task(Task::wait_for("paid", payment).after(["charge"]))
+```
+
+The event is sent with `vetflow event`, `vf.send_event` or `Store::send_event`, to the
+project of the flow, like those that [start a flow](scheduler.md#runs-that-an-event-starts).
+
+```sh
+vetflow event payment --key ch_1204 --data '{"total": 80.5}'
+```
+
+`key` tells apart the runs. It names a task or a run parameter, here the task that
+returned the number of the charge, and only an event sent with that same key counts.
+Without it the task takes any event of that name. Two runs that wait for the same one
+both receive it, and within a run each event is for one task.
+
+While nothing else can go on, the run is `waiting` and no process holds it. `vf.run`
+returns it like that, a daemon goes on with it once the event arrives, and
+`vetflow show` says what it waits for and until when. An event that arrives before the
+task gets to wait is received too, as long as it was sent after the run was created,
+or after the event that started the run.
+
+With `timeout` the task fails when no event was sent in that time, even if no process
+was running when it passed. `vetflow retry` begins the wait again. Verifiers work as
+in any task, and with `on_reject=vf.retry(3)` an event that they reject is left aside
+and the task waits for the next one, up to three times. A task that waits cannot have
+retries of its own, a pool or a cache entry, and it cannot be mapped.
+
 ## Flows
 
 ```python
@@ -470,6 +518,85 @@ parameters it started with, and Ctrl-C while `vf.run` waits leaves the run
 ready to be resumed. [Crashes and resume](durability.md) covers this in
 detail.
 
+## Limits shared between runs
+
+`max_parallel` limits the tasks of one run. Some limits belong to something
+that many runs use, such as an API that allows two calls at a time or a
+database that should not see more than four heavy queries. A pool holds that
+limit, and every task that names it takes one of its slots while it runs.
+
+```python
+aemet = vf.pool("aemet-api", slots=2)
+
+
+@vf.task(pool=aemet, retries=3)
+def fetch(station: str) -> dict: ...
+```
+
+```rust
+Task::new("fetch", fetch).retries(3).pool(Pool::new("aemet-api", 2))
+```
+
+The slots are shared by every run, flow and process that uses the same store,
+and what identifies a pool is its name. A task goes by the number of slots its
+own code gives, so keep the pool in one place and import it.
+
+A service that limits how often it is called needs `starts` in place of `slots`,
+or both. No more than that many attempts start in any minute, or in any `per`
+seconds.
+
+```python
+openai = vf.pool("openai", slots=4, starts=50)
+```
+
+```rust
+Pool::new("openai", 4).and_rate(50, Duration::from_secs(60))
+```
+
+When a service answers that it was called too often and says how long to wait,
+pass that on. The next attempt waits that long in place of the `retry_delay` of
+the task, which needs `retries` left.
+
+```python
+if answer.status_code == 429:
+    raise vf.RetryAfter(float(answer.headers["Retry-After"]))
+```
+
+In Rust it is `TaskError::retry_after(message, delay)`.
+
+A task that finds no free slot stays `pending`, and `vetflow show` says which
+pool it waits for. That wait does not count against its `timeout`. Runs take
+turns, so one with a thousand tasks in a pool does not hold back another one
+until it ends. A slot is free again when the attempt ends, however it does.
+When its process dies, the slot is freed once nobody has renewed the run for 30
+seconds. Answers from the cache take no slot, and a task has left its own by the
+time its verifiers run.
+
+A task that makes many calls should not hold a slot from beginning to end. It
+can take a turn for each call instead, inside [its step](steps.md), so an
+answer that is already stored takes none.
+
+```python
+@vf.task
+def translate(ctx: vf.Context, pages: list[str]) -> list[str]:
+    def ask(page: str) -> str:
+        with ctx.turn(openai):
+            return call_model(page)
+
+    return [ctx.step("ask", partial(ask, page), request=page) for page in pages]
+```
+
+`async def` tasks use `async with ctx.turn_async(openai)`, and in Rust
+`ctx.turn(&openai).await?` holds the slot until its result is dropped. Waiting
+for a turn does not count against the `timeout` either, though it does against a
+[budget](budgets.md) of time. Take one turn at a time, since a call that waits
+while it holds the last slot of the same pool never gets another.
+
+[Judges](verification.md#judges) often ask the same service as the tasks they
+check. `vf.judge(..., pool=openai)` makes each question wait for its turn like
+any other call, and a verifier in Rust does it with `check.turn(&openai).await?`
+inside its step.
+
 ## Task states
 
 | State | Meaning |
@@ -478,14 +605,14 @@ detail.
 | `running` | An attempt is executing |
 | `done` | Finished, and its output is stored. A task with verifiers is `done` while they check it |
 | `verified` | Done, and every verifier passed |
-| `waiting` | Done, and waiting for a person to approve or reject the output |
+| `waiting` | Done, and waiting for a person to approve or reject the output, or not done and [waiting for an event](#waiting-for-an-event) |
 | `failed` | Its last attempt failed or was rejected, and it has no attempts left |
 | `skipped` | A task it needs did not finish, or it runs [only sometimes](conditions.md) and this was not one of them |
 | `cancelled` | Stopped by a user |
 
 A run is `running`, `paused`, `waiting`, `succeeded`, `failed` or
 `cancelled`. A `paused` run goes on once someone resumes it, and a `waiting`
-run once a person decides on a waiting task. No process holds either of them
+run once a person decides on a waiting task or its event arrives. No process holds either of them
 in the meantime. Every
 change of state is stored with its time, its reason and who caused it, so the
 previous state and the full history of any task are always available.
@@ -569,6 +696,7 @@ closure can take a clone of `ctx.cancel` and stop early when
 | `name` | The task's name, the function's name unless set. |
 | `cache` | Reuse a stored result when the cache key matches. |
 | `retries`, `retry_delay`, `timeout` | Retry on error, waiting `retry_delay` seconds before the first retry (0.2 unless set) and twice as long after each further failure, and fail after a time limit. |
+| `pool` | A slot that the task takes while it runs, or a limit on how often it starts, see [Limits shared between runs](#limits-shared-between-runs). |
 | `budget` | What all its attempts may use together, see [Limiting what a run spends](budgets.md). |
 | `version` | Replaces the hash of the code in the cache key. |
 | `secrets` | Keys and passwords the task receives, see [Secrets](secrets.md). |
@@ -579,7 +707,7 @@ closure can take a clone of `ctx.cancel` and stop early when
 In Rust each option is a method of `Task`, as in `.cache(true)`,
 `.retries(3)`, `.retry_delay(Duration::from_secs(5))`,
 `.timeout(Duration::from_secs(60))`, `.budget(Budget::new().steps(20))`,
-`.version("2")`,
-`.secret(name, source)`, `.run_if(RunIf::AllDone)`, `.verify(name, check)`
+`.pool(Pool::new("api", 2))`, `.version("2")`, `.secret(name, source)`,
+`.run_if(RunIf::AllDone)`, `.verify(name, check)`
 and `.on_reject(OnReject::Repair(2))`. `Task::process` runs another program
 as a task, see [Runners](design/runners.md).

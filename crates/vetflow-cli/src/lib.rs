@@ -2,6 +2,8 @@
 
 mod backfill;
 mod control;
+mod event;
+mod graph;
 mod key;
 mod logs;
 mod manifest;
@@ -11,21 +13,24 @@ mod run;
 mod serve;
 mod service;
 mod shim;
+mod stats;
 mod supervise;
+mod task;
+mod timeline;
+mod top;
 mod verify;
 mod view;
 mod watch;
+mod web;
 
 use std::error::Error;
 use std::ffi::OsString;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{CommandFactory, Parser, Subcommand};
-use vetflow_core::{
-    Backfill, Content, Control, HistoryEntry, Replay, ReplayInfo, RunFilter, RunState, StepEntry,
-    Store,
-};
+use vetflow_core::{Backfill, Content, Control, Replay, ReplayInfo, RunFilter, RunState, Store};
 
 #[derive(Parser)]
 #[command(name = "vetflow", version, about = "Inspect and control vetflow runs")]
@@ -99,8 +104,35 @@ enum Command {
         #[arg(long, value_name = "JSON")]
         params: Option<String>,
     },
+    /// Tell the flows of a project that something happened. Those with a schedule
+    /// on that event start a run each, and the runs that wait for it go on, now or
+    /// when a process serves them.
+    Event {
+        /// Name of the event, such as `invoice.created`.
+        name: String,
+        /// Data for the runs, any JSON. They get it in the parameter `event`.
+        #[arg(long, value_name = "JSON")]
+        data: Option<String>,
+        /// What it is about, such as the number of an order, for the runs that only
+        /// wait for one about the same.
+        #[arg(long)]
+        key: Option<String>,
+        /// Project of the flows, when running processes serve several or none.
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// The flows that running processes serve, and when each one runs next.
     Flows,
+    /// The schedules of every flow, with the runs each one started and why
+    /// those that ended did.
+    Schedules {
+        /// Begin the schedules of this flow that ended again.
+        #[arg(long, value_name = "FLOW")]
+        restart: Option<String>,
+        /// Only those of this project.
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// List runs, newest first.
     Runs {
         /// Only runs of this project.
@@ -127,6 +159,37 @@ enum Command {
         /// than 20 leaves out those that succeeded or have not started.
         #[arg(long)]
         all: bool,
+    },
+    /// The tasks of a run as bars over time, to see what ran together and what
+    /// the rest waited for.
+    Timeline {
+        /// Run id or a unique prefix of it.
+        run: String,
+        /// Draw every instance of a mapped task, as in `show`.
+        #[arg(long)]
+        all: bool,
+    },
+    /// How a flow behaves over many runs, task by task: how often each one
+    /// fails or has its output rejected, how long it takes and what it costs.
+    /// Runs that have not ended and replays are left out.
+    Stats {
+        flow: String,
+        /// Only runs created in this time, such as `6h`, `30d` or `4w`.
+        #[arg(long, value_parser = parse_age)]
+        since: Option<Duration>,
+        /// Project of the flow, when several have one with that name.
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Go through the runs and their tasks on the whole terminal, and pause,
+    /// cancel, retry, approve or reject them with a key.
+    Top,
+    /// Show the runs, their tasks and what happened in them on a web page that
+    /// only this machine can open. It only reads.
+    Ui {
+        /// Port to listen on, or 0 for any that is free.
+        #[arg(long, default_value_t = 8400)]
+        port: u16,
     },
     /// Follow a run live until it ends. Without a run, the newest one. It
     /// exits with an error when the run fails or is cancelled.
@@ -267,6 +330,10 @@ enum Command {
         /// How many runs execute at the same time, all flows together.
         #[arg(long)]
         max_runs: Option<usize>,
+        /// Serve metrics for Prometheus at this port of this machine, or at an
+        /// address such as `0.0.0.0:9464` for others to reach them.
+        #[arg(long, value_name = "[ADDRESS:]PORT", value_parser = parse_address)]
+        metrics: Option<SocketAddr>,
     },
     /// Run the supervisor as a service of this user, at login and always.
     Service {
@@ -380,7 +447,11 @@ fn run(cli: &Cli) -> Result {
             );
         }
         Command::Supervise => return supervise::supervise(&path),
-        Command::Serve { folder, max_runs } => return serve::serve(&path, folder, *max_runs),
+        Command::Serve {
+            folder,
+            max_runs,
+            metrics,
+        } => return serve::serve(&path, folder, *max_runs, *metrics),
         Command::Service { action } => {
             return match action {
                 ServiceAction::Install { dry_run } => service::install(&path, *dry_run),
@@ -448,7 +519,32 @@ fn run(cli: &Cli) -> Result {
             let project = run::project_of(&store, flow, project.as_deref())?;
             backfill::backfill(&mut store, &project, flow, &backfill, *parallel, cli.json)
         }
+        Command::Event {
+            name,
+            data,
+            key,
+            project,
+        } => event::send(
+            &mut store,
+            name,
+            project.as_deref(),
+            key.as_deref(),
+            data.as_deref(),
+            cli.json,
+        ),
         Command::Flows => run::flows(&store, cli.json),
+        Command::Schedules { restart, project } => {
+            run::schedules(&store, restart.as_deref(), project.as_deref(), cli.json)
+        }
+        Command::Timeline { run, all } => timeline::timeline(&store, run, *all, cli.json),
+        Command::Stats {
+            flow,
+            since,
+            project,
+        } => {
+            let since = since.map(ago);
+            stats::stats(&store, flow, project.as_deref(), since, cli.json)
+        }
         Command::Show { run, all } => show(&store, run, *all, cli.json),
         // Clap takes either a run or --all, so no run means every run.
         Command::Key { action } => match action {
@@ -463,8 +559,10 @@ fn run(cli: &Cli) -> Result {
             dry_run,
         } => prune(&mut store, *older_than, *dry_run, cli.json),
         Command::Shred { run } => shred(&mut store, run, cli.json),
+        Command::Top => top::top(store),
+        Command::Ui { port } => web::serve(store, *port),
         Command::Watch { run } => watch::watch(&store, run.as_deref(), cli.json),
-        Command::Task { target } => task(&store, target, cli.json),
+        Command::Task { target } => task::task(&store, target, cli.json),
         Command::Logs {
             target,
             attempt,
@@ -580,6 +678,7 @@ fn prune(store: &mut Store, older_than: Duration, dry_run: bool, json: bool) -> 
         let report = serde_json::json!({
             "runs": pruned.runs,
             "outputs": pruned.blobs,
+            "events": pruned.events,
             "dry_run": dry_run,
         });
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -587,7 +686,8 @@ fn prune(store: &mut Store, older_than: Duration, dry_run: bool, json: bool) -> 
         let verb = if dry_run { "would delete" } else { "deleted" };
         let runs = plural(pruned.runs, "run", "runs");
         let outputs = plural(pruned.blobs, "stored output", "stored outputs");
-        println!("{verb} {runs} and {outputs}");
+        let events = plural(pruned.events, "event", "events");
+        println!("{verb} {runs}, {outputs} and {events}");
     }
     Ok(())
 }
@@ -700,11 +800,14 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let verdicts = store.verdicts(&run_id)?;
     let step_usage = store.step_usage(&run_id)?;
     let mut budgets = store.budgets(&run_id)?;
+    let pool_waits = store.pool_waits(&run_id)?;
     if json {
+        let dependencies = store.dependencies(&run_id)?;
         let out = serde_json::json!({
             "id": run_id, "project": info.project, "flow": info.flow, "params": params,
             "content": content, "replay": info.replay, "run": run_row, "tasks": tasks, "verdicts": verdicts,
-            "step_usage": step_usage, "budgets": budgets,
+            "dependencies": dependencies,
+            "step_usage": step_usage, "budgets": budgets, "pool_waits": pool_waits,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
@@ -726,12 +829,18 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let reasons: Vec<String> = tasks
         .iter()
         .filter(|t| match t.state.as_str() {
-            "failed" | "cancelled" => true,
+            "failed" | "cancelled" | "waiting" => true,
             // The instances of a skipped task all have the reason it has.
             "skipped" => t.instance_of.is_none(),
             _ => false,
         })
-        .filter_map(|t| Some(format!("{} {}: {}", t.task, t.state, t.reason.as_deref()?)))
+        .filter_map(|t| {
+            let reason = t.reason.as_deref()?;
+            Some(match reason.strip_prefix("waiting for ") {
+                Some(what) => format!("{} waits for {what}", t.task),
+                None => format!("{} {}: {reason}", t.task, t.state),
+            })
+        })
         .collect();
     let rejections: Vec<String> = verdicts
         .iter()
@@ -765,44 +874,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
         let listed = |task: &String| tasks.iter().any(|t| t.task == *task);
         budget.task.as_ref().is_none_or(listed)
     });
-    let any_cached = tasks.iter().any(|t| t.cached);
-    let mut headers = vec!["TASK", "STATE", "PREV", "ATTEMPT", "STARTED", "DURATION"];
-    if any_cached {
-        headers.push("CACHE");
-    }
-    let any_labels = tasks.iter().any(|t| !t.labels.is_empty());
-    if any_labels {
-        headers.push("LABELS");
-    }
-    if !step_usage.is_empty() {
-        headers.extend(["TOKENS", "COST"]);
-    }
-    let rows: Vec<Vec<String>> = tasks
-        .into_iter()
-        .map(|t| {
-            let used = step_usage.get(t.task.as_str());
-            let mut row = vec![
-                t.task,
-                t.state,
-                output::or_dash(t.previous),
-                t.attempt.to_string(),
-                output::or_dash(t.started_at.map(output::time)),
-                output::or_dash(t.attempt_ms.map(output::duration)),
-            ];
-            if any_cached {
-                row.push(output::or_dash(t.cached.then(|| "hit".to_owned())));
-            }
-            if any_labels {
-                let labels = t.labels.join(", ");
-                row.push(output::or_dash((!labels.is_empty()).then_some(labels)));
-            }
-            if !step_usage.is_empty() {
-                row.push(output::or_dash(used.map(|u| view::tokens(u).to_string())));
-                row.push(output::or_dash(used.and_then(|u| u.cost).map(output::cost)));
-            }
-            row
-        })
-        .collect();
+    let (headers, rows) = view::task_table(tasks, &step_usage);
     print!("{}", output::table(&headers, &rows));
     if !counts.is_empty() {
         println!("\n{}", counts.join("\n"));
@@ -810,6 +882,13 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     if hidden > 0 {
         println!(
             "{hidden} that succeeded or have not started are not listed, `vetflow show {run_id} --all` lists them"
+        );
+    }
+    for wait in &pool_waits {
+        let waited = output::duration(now.saturating_sub(wait.since));
+        println!(
+            "\n{} has waited {waited} for its turn in the pool {}",
+            wait.task, wait.pool
         );
     }
     if !step_usage.is_empty() {
@@ -832,154 +911,6 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
         }
     }
     Ok(())
-}
-
-fn task(store: &Store, target: &str, json: bool) -> Result {
-    let (run, name) = target
-        .split_once('/')
-        .ok_or("expected <run>/<task>, for example 01JF3K8Q/summarize")?;
-    let run_id = store.resolve_run(run)?;
-    let history: Vec<_> = store
-        .history(&run_id)?
-        .into_iter()
-        .filter(|e| e.task.as_deref() == Some(name))
-        .collect();
-    let row = view::tasks(&history, now_ms())
-        .pop()
-        .ok_or_else(|| format!("run {run_id} has no task `{name}`"))?;
-    let content = store.content(&run_id)?;
-    // Only what a task spawned is pending with content, the input it was given.
-    let input = match history.iter().find(|e| e.state == "pending") {
-        Some(HistoryEntry {
-            output: Some(hash), ..
-        }) if content == Content::Readable => Some(store.get_blob(&run_id, hash)?),
-        _ => None,
-    };
-    let output = match history.iter().rev().find_map(|e| e.output.as_deref()) {
-        Some(hash)
-            if content == Content::Readable && (row.state == "done" || row.state == "verified") =>
-        {
-            Some(store.get_blob(&run_id, hash)?)
-        }
-        _ => None,
-    };
-    let verdicts: Vec<_> = store
-        .verdicts(&run_id)?
-        .into_iter()
-        .filter(|v| v.task == name)
-        .collect();
-    let steps = store.steps(&run_id, name)?;
-    if json {
-        let out = serde_json::json!({
-            "run": run_id,
-            "task": row,
-            "history": history,
-            "steps": steps,
-            "verdicts": verdicts,
-            "input": input,
-            "output": output,
-            "content": content,
-        });
-        println!("{}", serde_json::to_string_pretty(&out)?);
-        return Ok(());
-    }
-    println!(
-        "{run_id}/{name}  {}  attempt {}  took {}  total {}\n",
-        row.state,
-        row.attempt,
-        output::or_dash(row.attempt_ms.map(output::duration)),
-        output::or_dash(row.duration_ms.map(output::duration)),
-    );
-    if !row.labels.is_empty() {
-        println!("labelled {}\n", row.labels.join(", "));
-    }
-    if let Some(why) = unreadable(&content) {
-        println!("{why}\n");
-    }
-    let rows: Vec<Vec<String>> = history
-        .into_iter()
-        .map(|e| {
-            vec![
-                output::time(e.at),
-                e.attempt.to_string(),
-                e.state,
-                e.actor,
-                e.reason.unwrap_or_default(),
-            ]
-        })
-        .collect();
-    print!(
-        "{}",
-        output::table(&["AT", "ATTEMPT", "STATE", "ACTOR", "REASON"], &rows)
-    );
-    if !steps.is_empty() {
-        println!("\nsteps\n{}", steps_table(steps).trim_end());
-    }
-    if !verdicts.is_empty() {
-        let rows: Vec<Vec<String>> = verdicts
-            .into_iter()
-            .map(|v| {
-                vec![
-                    output::time(v.at),
-                    v.attempt.to_string(),
-                    v.verifier,
-                    if v.passed { "passed" } else { "rejected" }.to_string(),
-                    v.feedback.unwrap_or_default(),
-                ]
-            })
-            .collect();
-        println!(
-            "
-verdicts"
-        );
-        print!(
-            "{}",
-            output::table(&["AT", "ATTEMPT", "VERIFIER", "VERDICT", "FEEDBACK"], &rows)
-        );
-    }
-    if let Some(value) = input {
-        println!("\nspawned with\n{}", serde_json::to_string_pretty(&value)?);
-    }
-    if let Some(value) = output {
-        println!("\noutput\n{}", serde_json::to_string_pretty(&value)?);
-    }
-    Ok(())
-}
-
-/// The calls a task made, with what they used when any step recorded it.
-fn steps_table(steps: Vec<StepEntry>) -> String {
-    let any_usage = steps.iter().any(|s| s.usage.is_some());
-    let mut headers = vec!["AT", "ATTEMPT", "STEP", "TOOK"];
-    if any_usage {
-        headers.extend(["TOKENS", "COST"]);
-    }
-    headers.push("RESULT");
-    let rows: Vec<Vec<String>> = steps
-        .into_iter()
-        .map(|s| {
-            let mut row = vec![
-                output::time(s.started_at),
-                s.attempt.to_string(),
-                s.step,
-                output::duration(s.took_ms),
-            ];
-            if any_usage {
-                row.push(output::or_dash(
-                    s.usage.map(|u| view::tokens(&u).to_string()),
-                ));
-                row.push(output::or_dash(
-                    s.usage.and_then(|u| u.cost).map(output::cost),
-                ));
-            }
-            row.push(match (s.failed, s.error) {
-                (false, _) => "stored".to_owned(),
-                (true, Some(error)) => format!("failed, {error}"),
-                (true, None) => "failed".to_owned(),
-            });
-            row
-        })
-        .collect();
-    output::table(&headers, &rows)
 }
 
 /// The command that starts this same `vetflow`, which is `python -m vetflow`
@@ -1006,6 +937,15 @@ fn parse_state(text: &str) -> std::result::Result<RunState, String> {
     text.parse().map_err(|_| {
         format!("unknown state `{text}`, expected running, paused, waiting, succeeded, failed or cancelled")
     })
+}
+
+/// Reads an address with its port, on this machine when it is only a port.
+fn parse_address(text: &str) -> std::result::Result<SocketAddr, String> {
+    if let Ok(port) = text.parse::<u16>() {
+        return Ok(SocketAddr::from(([127, 0, 0, 1], port)));
+    }
+    text.parse()
+        .map_err(|_| format!("`{text}` is not a port or an address such as 127.0.0.1:9464"))
 }
 
 /// Reads an age such as `45s`, `30m`, `6h`, `2d` or `1w`.
@@ -1067,5 +1007,13 @@ mod tests {
             err.contains("`broken`") && err.contains("succeeded"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_port_alone_is_only_for_this_machine() {
+        assert_eq!(parse_address("9464").unwrap().to_string(), "127.0.0.1:9464");
+        let open = "0.0.0.0:9464";
+        assert_eq!(parse_address(open).unwrap().to_string(), open);
+        assert!(parse_address("localhost").is_err());
     }
 }

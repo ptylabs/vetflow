@@ -1,6 +1,7 @@
 //! A long-lived process that starts flows on schedule and continues unfinished runs.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,11 +10,17 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::Shutdown;
-use crate::store::{Fired, Occurrence, now_ms};
+use crate::files::Watch;
+use crate::metrics::{self, Metrics};
+use crate::store::{Arrived, Fired, Occurrence, Trigger, now_ms};
 use crate::{Engine, Error, Flow, RunReport, Schedule, Store};
 
 /// How long the store says that a daemon has its flows after it last said so.
 const SERVING: Duration = Duration::from_secs(60);
+
+/// How many runs a schedule starts at each look at the store at most, so that a
+/// burst of events does not keep the daemon from anything else.
+const AT_ONCE: usize = 100;
 
 /// Runs registered flows on their schedules, and those asked for by hand with
 /// [`Store::start`].
@@ -36,6 +43,7 @@ pub struct Daemon {
     tick: Duration,
     grace: Duration,
     max_runs: Option<usize>,
+    metrics: Option<SocketAddr>,
 }
 
 impl Daemon {
@@ -46,6 +54,7 @@ impl Daemon {
             tick: Duration::from_secs(1),
             grace: Duration::from_secs(10),
             max_runs: None,
+            metrics: None,
         }
     }
 
@@ -75,6 +84,14 @@ impl Daemon {
         self
     }
 
+    /// Serves metrics of its flows for Prometheus at `http://<address>/metrics`,
+    /// with the names of flows and tasks and no content. Anyone who reaches the
+    /// address can read them, so keep it in `127.0.0.1` unless the network is yours.
+    pub fn metrics(mut self, address: SocketAddr) -> Self {
+        self.metrics = Some(address);
+        self
+    }
+
     /// Works until `shutdown` fires. A schedule missed while no daemon ran starts
     /// one run at startup, unless its [`Overlap`](crate::Overlap) says otherwise.
     pub async fn run(self, shutdown: CancellationToken) -> Result<(), Error> {
@@ -92,17 +109,29 @@ impl Daemon {
             let now = Timestamp::now();
             let mut due = Vec::new();
             for schedule in schedules {
-                let name = trigger_name(schedule);
-                if due.iter().any(|(n, _)| *n == name) {
+                if let Some(why) = schedule.unfit(&flow.project, &flow.name) {
+                    return Err(Error::InvalidSchedule(why));
+                }
+                let name = store.trigger_name(schedule)?;
+                if due.iter().any(|trigger: &Trigger<'_>| trigger.name == name) {
                     return Err(Error::InvalidSchedule(format!(
                         "{} is given twice to {}",
                         schedule.name(),
                         flow.name
                     )));
                 }
-                if let Some(next) = schedule.next_after(now) {
-                    due.push((name, next.as_millisecond()));
-                }
+                let files = match schedule.watched() {
+                    Some(watched) => store.files(&watched.pattern)?,
+                    None => Vec::new(),
+                };
+                due.push(Trigger {
+                    name,
+                    title: schedule.name(),
+                    next: schedule.first(now),
+                    waits: schedule.anchor(&flow.project, &flow.name).is_some(),
+                    ends: &schedule.ends,
+                    files: files.into_iter().map(|file| file.mark).collect(),
+                });
             }
             store.sync_triggers(&flow.project, &flow.name, &due)?;
         }
@@ -112,6 +141,13 @@ impl Daemon {
             .map(|(project, flow)| format!("{project}/{flow}"))
             .collect();
         tracing::info!(flows = ?names, "daemon started");
+        if let Some(address) = self.metrics {
+            let listener = metrics::listen(address).await?;
+            let watched = Store::open(&self.engine.store_path)?;
+            let metrics = Metrics::new(watched, flows.keys().cloned().collect())?;
+            tracing::info!("metrics at http://{address}/metrics");
+            tokio::spawn(metrics.serve(listener, shutdown.clone()));
+        }
 
         let stop = Shutdown {
             token: shutdown.clone(),
@@ -120,6 +156,7 @@ impl Daemon {
         let mut running: JoinSet<(String, Result<RunReport, Error>)> = JoinSet::new();
         // Runs executing here, and runs this daemon could not continue, which wait
         // until it restarts.
+        let mut watches = Watches::new();
         let mut mine = HashSet::new();
         let mut broken = HashSet::new();
         let owner = ulid::Ulid::generate().to_string();
@@ -132,7 +169,7 @@ impl Daemon {
                 store.serve_flows(&owner, served, serving)?;
                 announced = Some(Instant::now());
             }
-            self.fire_due(&mut store)?;
+            self.fire_due(&mut store, &mut watches)?;
             for (project, run_id, flow) in free_runs(&store, &projects)? {
                 if self.max_runs.is_some_and(|max| mine.len() >= max) {
                     break;
@@ -152,7 +189,7 @@ impl Daemon {
                     (run_id, result)
                 });
             }
-            let wait = self.wait(&store)?;
+            let wait = self.wait(&mut store)?;
             tokio::select! {
                 () = shutdown.cancelled() => {}
                 Some(done) = running.join_next() => {
@@ -169,42 +206,15 @@ impl Daemon {
         Ok(())
     }
 
-    fn fire_due(&self, store: &mut Store) -> Result<(), Error> {
+    fn fire_due(&self, store: &mut Store, watches: &mut Watches) -> Result<(), Error> {
         let now = Timestamp::now();
         for (flow, schedules) in &self.flows {
             for schedule in schedules {
-                let name = trigger_name(schedule);
-                let Some(due) = store.trigger_due(&flow.project, &flow.name, &name)? else {
-                    continue;
-                };
-                if due > now.as_millisecond() {
-                    continue;
-                }
-                let params = match Timestamp::from_millisecond(due) {
-                    Ok(at) => schedule.run_params_at(at),
-                    Err(_) => schedule.run_params().clone(),
-                };
-                let next = schedule.next_after(now).map(|t| t.as_millisecond());
-                let fired = store.fire_trigger(&Occurrence {
-                    project: &flow.project,
-                    flow: &flow.name,
-                    name: &name,
-                    due,
-                    next,
-                    params: &params,
-                    overlap: schedule.overlap(),
-                })?;
-                match fired {
-                    Fired::Started(run_id) => {
-                        tracing::info!(run = %run_id, flow = %flow.name, schedule = schedule.name(), "schedule fired");
+                // Several events may have arrived since the last look.
+                for _ in 0..AT_ONCE {
+                    if !fire(store, watches, flow, schedule, now)? {
+                        break;
                     }
-                    Fired::Skipped => {
-                        tracing::info!(flow = %flow.name, schedule = schedule.name(), "schedule skipped, the flow has an unfinished run");
-                    }
-                    Fired::Waiting => {
-                        tracing::debug!(flow = %flow.name, schedule = schedule.name(), "schedule waits for the unfinished run");
-                    }
-                    Fired::Taken => {}
                 }
             }
         }
@@ -213,13 +223,12 @@ impl Daemon {
 
     /// Time until the next due schedule, at most one tick. One still due is
     /// waiting for an unfinished run, so it is checked again on the next tick.
-    fn wait(&self, store: &Store) -> Result<Duration, Error> {
+    fn wait(&self, store: &mut Store) -> Result<Duration, Error> {
         let mut wait = self.tick;
         for (flow, schedules) in &self.flows {
-            for schedule in schedules {
-                if let Some(due) =
-                    store.trigger_due(&flow.project, &flow.name, &trigger_name(schedule))?
-                {
+            for schedule in schedules.iter().filter(|s| s.has_times()) {
+                let name = store.trigger_name(schedule)?;
+                if let Some(due) = due(store, flow, schedule, &name, Timestamp::now())? {
                     let ms = due.saturating_sub(now_ms());
                     if ms > 0 {
                         wait = wait.min(Duration::from_millis(ms.unsigned_abs()));
@@ -229,6 +238,89 @@ impl Daemon {
         }
         Ok(wait)
     }
+}
+
+/// What the daemon remembers of the files that schedules watch, by project, flow and
+/// trigger.
+type Watches = HashMap<[String; 3], Watch>;
+
+/// Fires a schedule if there is something to start a run for, and says whether
+/// there may be more.
+fn fire(
+    store: &mut Store,
+    watches: &mut Watches,
+    flow: &Flow,
+    schedule: &Schedule,
+    now: Timestamp,
+) -> Result<bool, Error> {
+    let name = store.trigger_name(schedule)?;
+    let trigger = [flow.project.as_str(), flow.name.as_str(), &name];
+    let (settled, present): (Vec<String>, Vec<String>);
+    let (arrived, params) = if let Some(event) = schedule.event() {
+        let Some(event) = store.next_event(trigger, event)? else {
+            return Ok(false);
+        };
+        let (seq, at) = (event.seq, event.at);
+        let params = schedule.run_params_with("event", event.data);
+        (Arrived::Event { seq, at }, params)
+    } else if let Some(watched) = schedule.watched() {
+        let watch = watches.entry(trigger.map(String::from)).or_default();
+        let found = store.files(&watched.pattern)?;
+        if watch.is_quiet(&found) {
+            return Ok(false);
+        }
+        present = found.iter().map(|file| file.mark.clone()).collect();
+        let got = store.seen_files(trigger)?;
+        let Some(ready) = watch.look(found, &got, watched.settle, Instant::now()) else {
+            return Ok(false);
+        };
+        settled = ready.marks;
+        let params = schedule.run_params_with("files", ready.paths.into());
+        let arrived = Arrived::Files {
+            settled: &settled,
+            present: &present,
+            at: now.as_millisecond(),
+        };
+        (arrived, params)
+    } else {
+        let due = due(store, flow, schedule, &name, now)?;
+        let Some(due) = due.filter(|due| *due <= now.as_millisecond()) else {
+            return Ok(false);
+        };
+        let after = store.after_runs(&flow.project, &flow.name, &name)?;
+        let params = match Timestamp::from_millisecond(due) {
+            Ok(at) => schedule.run_params_at(at, &after),
+            Err(_) => schedule.run_params().clone(),
+        };
+        (Arrived::Due(due), params)
+    };
+    let anchor = schedule.anchor(&flow.project, &flow.name);
+    let cause = format!("{} {}", schedule.name(), schedule.run_params());
+    let fired = store.fire_trigger(&Occurrence {
+        project: &flow.project,
+        flow: &flow.name,
+        name: &name,
+        cause: &cause,
+        arrived,
+        next: schedule.following(now),
+        params: &params,
+        overlap: schedule.overlap(),
+        ends: &schedule.ends,
+        forgets_runs: anchor.is_some_and(|anchor| !anchor.queues),
+    })?;
+    match &fired {
+        Fired::Started(run_id) => {
+            tracing::info!(run = %run_id, flow = %flow.name, schedule = schedule.name(), "schedule fired");
+        }
+        Fired::Skipped => {
+            tracing::info!(flow = %flow.name, schedule = schedule.name(), "schedule skipped, the flow has an unfinished run");
+        }
+        Fired::Waiting => {
+            tracing::debug!(flow = %flow.name, schedule = schedule.name(), "schedule waits for the unfinished run");
+        }
+        Fired::Taken => {}
+    }
+    Ok(matches!(fired, Fired::Started(_) | Fired::Skipped))
 }
 
 /// As project, run id and flow.
@@ -245,10 +337,23 @@ fn free_runs(
     Ok(runs)
 }
 
-/// The parameters are part of the key, so a flow can have one cron twice with
-/// different parameters.
-fn trigger_name(schedule: &Schedule) -> String {
-    format!("{} {}", schedule.name(), schedule.run_params())
+/// When the trigger of a schedule fires, `None` once it ended or while it waits
+/// for runs of another flow.
+fn due(
+    store: &mut Store,
+    flow: &Flow,
+    schedule: &Schedule,
+    name: &str,
+    now: Timestamp,
+) -> Result<Option<i64>, Error> {
+    let trigger = [flow.project.as_str(), flow.name.as_str(), name];
+    let anchor = schedule.anchor(&flow.project, &flow.name);
+    store.trigger_due(
+        trigger,
+        schedule.first(now),
+        anchor.as_ref(),
+        &schedule.ends,
+    )
 }
 
 fn finished(

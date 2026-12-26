@@ -7,8 +7,8 @@ mod common;
 
 use common::TempStore;
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Error, Flow, Overlap, Replay, RunFilter, RunState, Schedule,
-    Store, Task, TaskState,
+    After, CancellationToken, Daemon, Engine, Error, Flow, Outcome, Overlap, Replay, RunFilter,
+    RunState, Schedule, Store, Task, TaskError, TaskState,
 };
 
 fn engine(store: &TempStore) -> Engine {
@@ -96,6 +96,239 @@ async fn a_schedule_can_give_each_run_the_interval_it_covers() {
     let at = |name: &str| -> jiff::Timestamp { params[name].as_str().unwrap().parse().unwrap() };
     let length = at("interval_end").as_second() - at("interval_start").as_second();
     assert_eq!(length, 1);
+}
+
+/// A flow that returns its param `value`, or fails when it is null.
+fn readings() -> Flow {
+    Flow::new("readings").task(Task::new("read", |ctx| async move {
+        match &ctx.params["value"] {
+            Value::Null => Err(TaskError::msg("no reading")),
+            value => Ok(value.clone()),
+        }
+    }))
+}
+
+/// Adds up what two of those runs returned.
+fn total() -> Flow {
+    Flow::new("total").task(Task::new("add", |ctx| async move {
+        let runs = ctx.params["after_runs"].as_array().unwrap().clone();
+        let mut sum = 0;
+        for run in &runs {
+            let value: i64 = ctx.output_of(run.as_str().unwrap(), "read").await?;
+            sum += value;
+        }
+        Ok(json!(sum))
+    }))
+}
+
+#[tokio::test]
+async fn a_flow_starts_after_every_few_runs_of_another_also_while_no_daemon_ran() {
+    let store = TempStore::new();
+    let serve = || {
+        let shutdown = CancellationToken::new();
+        let after = After::new("readings", Outcome::Succeeded).count(2);
+        let task = tokio::spawn(
+            daemon(&store)
+                .flow(total(), [Schedule::after(after)])
+                .run(shutdown.clone()),
+        );
+        (shutdown, task)
+    };
+    let read = async |value: Value| {
+        let params = json!({ "value": value });
+        engine(&store).run(&readings(), params).await.unwrap();
+    };
+    let totals = |s: &Store| -> Vec<Value> {
+        let filter = RunFilter {
+            flow: Some("total"),
+            state: Some(RunState::Succeeded),
+            ..RunFilter::default()
+        };
+        let mut runs = s.runs(100, filter).unwrap();
+        runs.reverse();
+        let output = |run: &str| s.output(run, "add").unwrap().unwrap();
+        runs.iter().map(|run| output(&run.id)).collect()
+    };
+
+    // It ended before anyone waited for it, so it does not count.
+    read(json!(1_000)).await;
+    let (shutdown, task) = serve();
+    wait_for(&store, "the schedule", |s| {
+        !s.schedules().unwrap().is_empty()
+    })
+    .await;
+    read(json!(1)).await;
+    read(Value::Null).await;
+    read(json!(2)).await;
+    wait_for(&store, "the first total", |s| totals(s) == [json!(3)]).await;
+    read(json!(4)).await;
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
+
+    for value in [5, 6, 7] {
+        read(json!(value)).await;
+    }
+    let (shutdown, task) = serve();
+    wait_for(&store, "the totals of what it missed", |s| {
+        totals(s) == [json!(3), json!(9), json!(13)]
+    })
+    .await;
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_schedule_repeats_after_its_last_run_ends_and_keeps_count_over_a_restart() {
+    let store = TempStore::new();
+    let work = Duration::from_millis(300);
+    let gap = Duration::from_millis(600);
+    let flow = || {
+        Flow::new("poll").task(Task::new("work", move |_| async move {
+            tokio::time::sleep(work).await;
+            Ok(Value::Null)
+        }))
+    };
+    let serve = || {
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(
+            daemon(&store)
+                .flow(flow(), [Schedule::every_after_end(gap)])
+                .run(shutdown.clone()),
+        );
+        (shutdown, task)
+    };
+    // The first daemon stops in the middle of a run, which the second finishes.
+    let (shutdown, task) = serve();
+    wait_for(&store, "the first run", |s| {
+        let schedules = s.schedules().unwrap();
+        schedules.first().is_some_and(|entry| entry.started == 1)
+    })
+    .await;
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
+    let (shutdown, task) = serve();
+    wait_for(&store, "the runs", |s| finished_runs(s).len() >= 3).await;
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
+    let s = Store::open(&store.0).unwrap();
+    let mut runs = finished_runs(&s);
+    runs.reverse();
+    let times = |run: &String| {
+        let history = s.history(run).unwrap();
+        (history[0].at, history.last().unwrap().at)
+    };
+    for two in runs.windows(2) {
+        let waited = times(&two[1]).0 - times(&two[0]).1;
+        assert!(waited >= 600, "only {waited} ms");
+    }
+}
+
+#[tokio::test]
+async fn a_moment_starts_one_run_and_every_starts_at_once() {
+    let store = TempStore::new();
+    let flow = |name: &str| Flow::new(name).task(Task::new("a", |_| async { Ok(Value::Null) }));
+    let soon = jiff::Timestamp::now() + Duration::from_secs(1);
+    let once = Schedule::at(&soon.to_string(), "UTC").unwrap();
+    let hourly = Schedule::every(Duration::from_secs(3_600));
+    assert_eq!(hourly.name(), "every 1h");
+    let shutdown = CancellationToken::new();
+    let task = tokio::spawn(
+        daemon(&store)
+            .flow(flow("once"), [once])
+            .flow(flow("hourly"), [hourly])
+            .run(shutdown.clone()),
+    );
+    wait_for(&store, "both runs", |s| finished_runs(s).len() == 2).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
+    let s = Store::open(&store.0).unwrap();
+    assert_eq!(finished_runs(&s).len(), 2);
+    let schedules = s.schedules().unwrap();
+    let next = schedules[0].next_run.unwrap();
+    assert!(next > jiff::Timestamp::now().as_millisecond() + 3_500_000);
+    let why = schedules[1].ended_why.as_deref();
+    assert_eq!(why, Some("it never comes due again"));
+}
+
+#[tokio::test]
+async fn relative_schedules_that_make_no_sense_are_refused() {
+    let store = TempStore::new();
+    let other = |count| Schedule::after(After::new("other", Outcome::Ended).count(count));
+    let itself = Schedule::after(After::new("a", Outcome::Ended));
+    for (schedule, why) in [
+        (Schedule::every(Duration::ZERO), "no time in between"),
+        (other(0), "which are none"),
+        (itself, "the flow itself"),
+        (other(1).interval(), "only a cron has intervals"),
+    ] {
+        let flow = Flow::new("a").task(Task::new("a", |_| async { Ok(Value::Null) }));
+        let run = daemon(&store).flow(flow, [schedule]);
+        let refused = run.run(CancellationToken::new()).await;
+        assert!(
+            matches!(&refused, Err(Error::InvalidSchedule(msg)) if msg.contains(why)),
+            "{refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn reading_labelled_data_of_another_run_needs_the_label() {
+    let store = TempStore::new();
+    let patients = Flow::new("patients")
+        .task(Task::new("list", |_| async { Ok(json!(["ana"])) }).labels(["pii"]));
+    let report = engine(&store).run(&patients, json!({})).await.unwrap();
+    let params = json!({ "run": report.run_id });
+    let read = || {
+        Task::new("read", |ctx| async move {
+            let run = ctx.params["run"].as_str().unwrap();
+            ctx.output_of::<Value>(run, "list").await
+        })
+    };
+    let refused = Flow::new("count").task(read());
+    let refused = engine(&store).run(&refused, params.clone()).await.unwrap();
+    assert_eq!(refused.state, RunState::Failed);
+    let s = Store::open(&store.0).unwrap();
+    let history = s.history(&refused.run_id).unwrap();
+    let reasons: Vec<&str> = history.iter().filter_map(|e| e.reason.as_deref()).collect();
+    assert!(reasons[0].contains("the label `pii`"), "{reasons:?}");
+
+    let allowed = Flow::new("count").task(read().labels(["pii"]));
+    let allowed = engine(&store).run(&allowed, params).await.unwrap();
+    assert_eq!(allowed.outputs["read"], json!(["ana"]));
+}
+
+#[tokio::test]
+async fn a_task_ends_the_schedule_of_its_run_and_a_restart_leaves_it_ended() {
+    let store = TempStore::new();
+    let flow = || {
+        Flow::new("study").task(Task::new("collect", |ctx| async move {
+            ctx.end_schedule();
+            Ok(Value::Null)
+        }))
+    };
+    let every_second = || Schedule::cron("* * * * * *", "UTC").unwrap();
+    for _ in 0..2 {
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(
+            daemon(&store)
+                .flow(flow(), [every_second()])
+                .run(shutdown.clone()),
+        );
+        wait_for(&store, "the schedule to end", |s| {
+            let schedules = s.schedules().unwrap();
+            schedules.first().is_some_and(|s| s.ended_at.is_some())
+        })
+        .await;
+        // Long enough for another occurrence.
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        shutdown.cancel();
+        task.await.unwrap().unwrap();
+    }
+    let s = Store::open(&store.0).unwrap();
+    assert_eq!(finished_runs(&s).len(), 1);
+    let why = s.schedules().unwrap().remove(0).ended_why.unwrap();
+    assert!(why.starts_with("ended by `collect` of run"), "{why}");
 }
 
 #[tokio::test]
