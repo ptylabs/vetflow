@@ -146,10 +146,12 @@ async fn an_event_schedule_skips_and_ends_like_any_other() {
     assert!(late.lock().unwrap().is_empty());
     let runs = s.runs(10, RunFilter::default()).unwrap();
     assert_eq!(runs.len(), 2);
-    assert_eq!(
-        s.params(&runs[1].id).unwrap(),
-        json!({ "shop": "north", "event": 0 })
-    );
+    // They may overlap, so either can be the first in the list.
+    let params: Vec<_> = runs.iter().map(|run| s.params(&run.id).unwrap()).collect();
+    for n in 0..2 {
+        let of_event = json!({ "shop": "north", "event": n });
+        assert!(params.contains(&of_event), "{params:?}");
+    }
     let why: Vec<_> = s
         .schedules()
         .unwrap()
