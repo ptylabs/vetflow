@@ -167,7 +167,8 @@ def test_a_retry_waits_the_delay_the_task_asks_for(store: Path) -> None:
     started.clear()
     report = vf.run(vf.Flow("rate_limited", [rate_limited]), store=store)
     assert report.ok
-    assert started[1] - started[0] >= 0.6
+    # The clock of Windows moves in steps of 16 ms.
+    assert started[1] - started[0] >= 0.58
 
 
 calls: list[int] = []
