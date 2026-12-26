@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use snow::Builder;
@@ -42,6 +42,16 @@ impl PublicKey {
     fn from_slice(bytes: &[u8]) -> Option<Self> {
         let key = VerifyingKey::try_from(bytes).ok()?;
         (!key.is_weak()).then(|| Self(key.to_bytes()))
+    }
+
+    /// Whether the owner of this key signed `message` for `purpose`.
+    pub fn signed(&self, purpose: &str, message: &[u8], signature: &Signature) -> bool {
+        let Ok(key) = VerifyingKey::from_bytes(&self.0) else {
+            return false;
+        };
+        let signature = ed25519_dalek::Signature::from_bytes(&signature.0);
+        key.verify_strict(&to_sign(purpose, message), &signature)
+            .is_ok()
     }
 
     /// The key that the handshake uses for the same person.
@@ -79,6 +89,34 @@ impl FromStr for PublicKey {
             .and_then(|bytes| Self::from_slice(&bytes))
             .ok_or_else(|| refused("that is not a public key, which is 64 hexadecimal digits"))
     }
+}
+
+/// What only the owner of an [`Identity`] can make, written as 128 hexadecimal digits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Signature([u8; 64]);
+
+impl fmt::Display for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&to_hex(&self.0))
+    }
+}
+
+impl FromStr for Signature {
+    type Err = ChannelError;
+
+    fn from_str(text: &str) -> Result<Self, ChannelError> {
+        from_hex(text)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(Self)
+            .ok_or_else(|| refused("a signature is 128 hexadecimal digits"))
+    }
+}
+
+/// The purpose goes with its length, so that what is signed for one is never valid
+/// for another.
+fn to_sign(purpose: &str, message: &[u8]) -> Vec<u8> {
+    let start = format!("vetflow {} {purpose} ", purpose.len());
+    [start.as_bytes(), message].concat()
 }
 
 /// The key pair that says who a user of this machine is to other machines.
@@ -119,6 +157,11 @@ impl Identity {
         let mut out = keys::new_private_file(file)?;
         writeln!(out, "{}", *secret)?;
         out.sync_all()
+    }
+
+    /// Signs `message` for `purpose`, a fixed text that says what it is.
+    pub fn sign(&self, purpose: &str, message: &[u8]) -> Signature {
+        Signature(self.0.sign(&to_sign(purpose, message)).to_bytes())
     }
 
     /// The private key that the handshake uses for this identity.
@@ -485,6 +528,26 @@ mod tests {
         let answer = accept(far, &server, only(laptop.public_key())).await;
         let why = answer.err().unwrap().to_string();
         assert!(why.contains("the key of someone else"), "{why}");
+    }
+
+    #[test]
+    fn a_signature_is_of_one_person_one_message_and_one_purpose() {
+        let (ana, eva) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let key = ana.public_key();
+        let signature = ana.sign("request", b"approve");
+        assert!(key.signed("request", b"approve", &signature));
+        assert!(!key.signed("request", b"reject", &signature));
+        assert!(!key.signed("head", b"approve", &signature));
+        assert!(!eva.public_key().signed("request", b"approve", &signature));
+        // The same letters, with the purpose ending somewhere else.
+        let shifted = ana.sign("request a", b"b");
+        assert!(!key.signed("request", b"a b", &shifted));
+
+        assert_eq!(
+            signature.to_string().parse::<Signature>().unwrap(),
+            signature
+        );
+        assert!("ab".repeat(63).parse::<Signature>().is_err());
     }
 
     #[test]
