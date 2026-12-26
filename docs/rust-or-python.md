@@ -17,6 +17,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | A flow as a task of another | `Task::flow` | `as_task` on the flow |
 | Tasks that run only [under a condition](conditions.md) | `when`, `after_any`, `after_changed`, `after_verified` | `vf.when`, `vf.any_of`, `vf.changed`, `vf.verified` |
 | Cache, retries with their delay, timeouts | Yes | Yes |
+| [Pools](tasks.md#limits-shared-between-runs) shared between runs | `Task::pool` | `pool` on the task, with `vf.pool` |
 | Resume after a crash | Yes | Yes |
 | [Calls that a retry does not repeat](steps.md) | `ctx.step` | `ctx.step` and `ctx.step_async` |
 | [Budgets](budgets.md) for tokens, cost, time and steps | `Task::budget` and `Flow::budget` | `budget` on the task and the flow, with `vf.budget` |
