@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::sql::{Connection, Optional, params};
 use serde::Serialize;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -134,8 +134,8 @@ impl Store {
         }
         if enters {
             tx.execute(
-                "INSERT OR REPLACE INTO pool_slots (pool, run_id, task, turn)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO pool_slots (pool, run_id, task, turn) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (run_id, task, turn) DO UPDATE SET pool = ?1",
                 params![pool.name, run_id, task, turn],
             )?;
             tx.execute(
@@ -154,8 +154,9 @@ impl Store {
             }
         } else if now - seen_at > millis(TURN) / 4 {
             tx.execute(
-                "INSERT OR REPLACE INTO pool_waits (pool, run_id, task, since, seen_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO pool_waits (pool, run_id, task, since, seen_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (pool, run_id) DO UPDATE SET task = ?3, since = ?4, seen_at = ?5",
                 params![pool.name, run_id, task, since, now],
             )?;
         }

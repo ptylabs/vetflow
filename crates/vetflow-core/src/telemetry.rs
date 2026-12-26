@@ -275,7 +275,7 @@ impl Store {
         let mut running: HashMap<String, (u32, i64)> = HashMap::new();
         while let Some(row) = rows.next()? {
             let (task, attempt): (String, u32) = (row.get(0)?, row.get(1)?);
-            let state: TaskState = row.get::<_, String>(2)?.parse().map_err(Error::Corrupt)?;
+            let state: TaskState = row.get::<String>(2)?.parse().map_err(Error::Corrupt)?;
             let at: i64 = row.get(3)?;
             if state == TaskState::Running {
                 running.insert(task, (attempt, at));

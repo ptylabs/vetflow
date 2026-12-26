@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::sql::{Connection, Optional, params};
 use serde_json::Value;
 
 use crate::keys::Key;
@@ -131,11 +131,19 @@ impl Store {
             .events_key()?
             .seal(data.to_string().as_bytes(), DATA_CONTEXT)?;
         let key = key.as_ref().map(|key| self.hash_of_key(key)).transpose()?;
-        self.conn.execute(
-            "INSERT INTO events (project, name, key, data, actor, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![project, name, key, sealed, format!("user:{actor}"), now_ms()],
-        )?;
-        Ok(self.conn.last_insert_rowid())
+        Ok(self.conn.query_row(
+            "INSERT INTO events (project, name, key, data, actor, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING seq",
+            params![
+                project,
+                name,
+                key,
+                sealed,
+                format!("user:{actor}"),
+                now_ms()
+            ],
+            |r| r.get(0),
+        )?)
     }
 
     /// The key of an event as the store has it, which does not show it.
@@ -160,8 +168,9 @@ impl Store {
         let now = now_ms();
         let until = wait.within.map(|within| now.saturating_add(millis(within)));
         tx.execute(
-            "INSERT OR IGNORE INTO event_waits (run_id, task, name, key, since, until)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO event_waits (run_id, task, name, key, since, until)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT DO NOTHING",
             params![
                 run_id,
                 task,
@@ -291,7 +300,7 @@ fn waits_since(conn: &Connection, run_id: &str) -> Result<i64, Error> {
 /// Notes that a run received an event, so that shredding the run deletes its data.
 pub(crate) fn note_run(conn: &Connection, event: i64, run_id: &str) -> Result<(), Error> {
     conn.execute(
-        "INSERT OR IGNORE INTO event_runs (event, run_id) VALUES (?1, ?2)",
+        "INSERT INTO event_runs (event, run_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
         params![event, run_id],
     )?;
     Ok(())

@@ -33,6 +33,7 @@ mod secret;
 mod shape;
 mod sign;
 mod spawn;
+mod sql;
 mod state;
 mod stats;
 mod store;
@@ -65,6 +66,7 @@ pub use schema::STORE_FORMAT;
 pub use secret::{Secret, SecretRef};
 pub use sign::{Doubt, ReasonKey, Request, SignedRequest, Signers, Unproven};
 pub use spawn::Spawner;
+pub use sql::StoreError;
 pub use state::{RunState, TaskState};
 pub use stats::{FlowStats, Percentiles, TaskStats, UsageStats};
 pub use store::{
@@ -111,7 +113,7 @@ pub enum Error {
     #[error("run {0} was taken over by another process")]
     LeaseLost(String),
     #[error("store: {0}")]
-    Store(#[from] rusqlite::Error),
+    Store(#[from] StoreError),
     #[error("serialisation: {0}")]
     Json(#[from] serde_json::Error),
     #[error(

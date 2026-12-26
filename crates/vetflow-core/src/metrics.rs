@@ -8,7 +8,7 @@ use std::fmt::Write;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use rusqlite::params;
+use crate::sql::params;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
@@ -65,12 +65,11 @@ impl Histogram {
 impl Metrics {
     /// Counts from now on.
     pub fn new(store: Store, flows: BTreeSet<FlowKey>) -> Result<Self, Error> {
-        let seen =
-            store
-                .conn
-                .query_row("SELECT COALESCE(MAX(seq), 0) FROM transitions", [], |r| {
-                    r.get(0)
-                })?;
+        let seen = store.conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM transitions",
+            params![],
+            |r| r.get(0),
+        )?;
         // From zero, since Prometheus sees no increase in a count that appears.
         let mut ended = BTreeMap::new();
         for flow in &flows {
@@ -92,7 +91,7 @@ impl Metrics {
 
     /// Counts what has happened since the last time.
     fn update(&mut self) -> Result<(), Error> {
-        let mut new = self.store.conn.prepare_cached(
+        let mut new = self.store.conn.prepare(
             "SELECT t.seq, r.project, r.flow, t.run_id, t.task, t.state, t.at,
                     t.output IS NOT NULL OR t.actor LIKE ?2 || '%',
                     t.task IS NULL AND NOT EXISTS (
@@ -110,7 +109,7 @@ impl Metrics {
                 continue;
             }
             let state: String = row.get(5)?;
-            let Some(task) = row.get::<_, Option<String>>(4)? else {
+            let Some(task) = row.get::<Option<String>>(4)? else {
                 if row.get(8)? {
                     *self.started.entry(flow.clone()).or_default() += 1;
                 }
@@ -122,7 +121,7 @@ impl Metrics {
             };
             let state: TaskState = state.parse().map_err(Error::Corrupt)?;
             let at: i64 = row.get(6)?;
-            let attempt = (row.get::<_, String>(3)?, task);
+            let attempt = (row.get::<String>(3)?, task);
             if let Some((flow, since)) = self.running.remove(&attempt) {
                 let task = without_instance(&attempt.1).to_owned();
                 let seconds = (at - since) as f64 / 1_000.0;
@@ -325,7 +324,7 @@ fn escaped(text: &str) -> String {
 impl Store {
     /// How many runs wait for each pool.
     fn waiting_by_pool(&self) -> Result<Vec<(String, u64)>, Error> {
-        let mut stmt = self.conn.prepare_cached(
+        let mut stmt = self.conn.prepare(
             "SELECT pool, COUNT(*) FROM pool_waits WHERE seen_at > ?1 GROUP BY pool ORDER BY pool",
         )?;
         let since = now_ms() - crate::store::millis(crate::pool::TURN);

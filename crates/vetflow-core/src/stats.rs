@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::str::FromStr;
 
-use rusqlite::params;
+use crate::sql::params;
 use serde::Serialize;
 
 use crate::engine::SPAWNED_BY;
@@ -189,7 +189,7 @@ impl Store {
             "SELECT task, state, output IS NOT NULL, actor LIKE ?2 || '%', at
              FROM transitions WHERE run_id = ?1 ORDER BY seq",
         )?;
-        for id in runs.query_map(params![project, flow, since], |r| r.get::<_, String>(0))? {
+        for id in runs.query_map(params![project, flow, since], |r| r.get::<String>(0))? {
             let id = id?;
             let moves = history.query_map([&id, SPAWNED_BY], |r| {
                 Ok(Moved {
@@ -286,7 +286,7 @@ impl Store {
             let run: String = row.get(0)?;
             if ended.contains_key(&run) {
                 gatherer
-                    .of(&row.get::<_, String>(1)?)
+                    .of(&row.get::<String>(1)?)
                     .stats
                     .usage
                     .add(UsageStats {
@@ -515,7 +515,7 @@ mod tests {
         add(&store, "4", 3_000, &["0 - running", "9000 - succeeded"]);
         store
             .conn
-            .execute("UPDATE runs SET replay_of = '1' WHERE id = '4'", [])
+            .execute("UPDATE runs SET replay_of = '1' WHERE id = '4'", params![])
             .unwrap();
 
         let stats = store.stats("p", "f", None).unwrap();

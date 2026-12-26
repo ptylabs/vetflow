@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use crate::sql::{self, Connection, Optional, Row, params};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -24,8 +24,6 @@ use crate::workers::Present;
 use crate::{
     Error, Overlap, Replay, ReplayInfo, RunState, Schedule, TaskState, events, files, pool, schema,
 };
-
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What a run's params are sealed for.
 const PARAMS_CONTEXT: &[u8] = b"vetflow params";
@@ -379,16 +377,10 @@ impl Store {
     /// works without it.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();
-        let mut conn = Connection::open(path)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        // A transaction that reads and then writes fails at once, without that
-        // wait, when someone else is writing. So each takes its turn to write
-        // as it starts, and those that only read say so.
-        conn.set_transaction_behavior(TransactionBehavior::Immediate);
+        let conn = Connection::open(path)?;
         // Checked first, so a refused store is not even switched to WAL.
-        schema::prepare(&mut conn)?;
-        enable_wal(&conn)?;
-        conn.pragma_update(None, "foreign_keys", true)?;
+        schema::prepare(&conn)?;
+        conn.set_up()?;
         let in_memory = path.as_os_str().is_empty() || path == Path::new(":memory:");
         Ok(Self {
             conn,
@@ -430,7 +422,7 @@ impl Store {
     fn store_key_row(&self) -> Result<Option<(String, Vec<u8>)>, Error> {
         Ok(self
             .conn
-            .query_row("SELECT store_id, id_key FROM store_keys", [], |r| {
+            .query_row("SELECT store_id, id_key FROM store_keys", params![], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .optional()?)
@@ -470,10 +462,10 @@ impl Store {
             why = format!("the OS keyring refused it ({err})");
             location = keys::file_location(path);
         }
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.conn.transaction()?;
         // Another process may have created it while this one waited.
         if let Some((other_id, other_key)) = self.store_key_row()? {
-            drop(tx);
+            drop(tx); // which undoes it
             if matches!(location, KeyLocation::Keyring(_))
                 && let Err(err) = keys::remove(&location)
             {
@@ -609,7 +601,8 @@ impl Store {
         keys::write_next(&location, &store_id, &new)?;
 
         let tx = self.conn.transaction()?;
-        let id_key: Vec<u8> = tx.query_row("SELECT id_key FROM store_keys", [], |r| r.get(0))?;
+        let id_key: Vec<u8> =
+            tx.query_row("SELECT id_key FROM store_keys", params![], |r| r.get(0))?;
         let plain = old.open(&id_key, keys::STORE_CONTEXT)?;
         tx.execute(
             "UPDATE store_keys SET id_key = ?1",
@@ -617,7 +610,7 @@ impl Store {
         )?;
         let runs: Vec<(String, Vec<u8>)> = {
             let mut stmt = tx.prepare("SELECT run_id, key FROM run_keys")?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let rows = stmt.query_map(params![], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<Result<_, _>>()?
         };
         for (run_id, sealed) in runs {
@@ -729,8 +722,9 @@ impl Store {
         tx.execute("DELETE FROM served_flows WHERE lease_until <= ?1", [now])?;
         for (project, flow) in flows {
             tx.execute(
-                "INSERT OR REPLACE INTO served_flows (project, flow, owner, lease_until)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO served_flows (project, flow, owner, lease_until)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (project, flow, owner) DO UPDATE SET lease_until = ?4",
                 params![project, flow, owner, now.saturating_add(millis(ttl))],
             )?;
         }
@@ -785,9 +779,10 @@ impl Store {
         )?;
         for (name, (takes, slots)) in workers {
             tx.execute(
-                "INSERT OR REPLACE INTO workers
-                     (name, address, takes, slots, seen_at, lease_until)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO workers (name, address, takes, slots, seen_at, lease_until)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (name, address) DO UPDATE
+                 SET takes = ?3, slots = ?4, seen_at = ?5, lease_until = ?6",
                 params![
                     name,
                     address,
@@ -813,7 +808,7 @@ impl Store {
                             WHERE l.run_id = t.run_id AND l.task = t.task)
              ORDER BY t.seq",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
+        let rows = stmt.query_map(params![], |r| Ok((r.get::<String>(0)?, r.get(1)?)))?;
         for row in rows {
             let (actor, task) = row?;
             let name = actor.trim_start_matches("worker:").to_owned();
@@ -827,9 +822,9 @@ impl Store {
         )?;
         let rows = stmt.query_map([now_ms()], |r| {
             Ok((
-                r.get::<_, String>(0)?,
+                r.get::<String>(0)?,
                 r.get(1)?,
-                r.get::<_, String>(2)?,
+                r.get::<String>(2)?,
                 r.get(3)?,
                 r.get(4)?,
             ))
@@ -851,7 +846,7 @@ impl Store {
 
     pub(crate) fn retired_workers(&self) -> Result<Vec<String>, Error> {
         let mut stmt = self.conn.prepare("SELECT name FROM retired_workers")?;
-        let names = stmt.query_map([], |r| r.get(0))?;
+        let names = stmt.query_map(params![], |r| r.get(0))?;
         Ok(names.collect::<Result<_, _>>()?)
     }
 
@@ -859,7 +854,8 @@ impl Store {
     /// has finished those it has. False when it was retired already.
     pub fn retire_worker(&self, name: &str, actor: &str) -> Result<bool, Error> {
         let retired = self.conn.execute(
-            "INSERT OR IGNORE INTO retired_workers (name, actor, at) VALUES (?1, ?2, ?3)",
+            "INSERT INTO retired_workers (name, actor, at) VALUES (?1, ?2, ?3)
+             ON CONFLICT DO NOTHING",
             params![name, actor, now_ms()],
         )?;
         Ok(retired > 0)
@@ -877,7 +873,7 @@ impl Store {
     pub(crate) fn needs_worker(&self, run_id: &str, task: &str, needs: &str) -> Result<(), Error> {
         self.conn.execute(
             "INSERT INTO worker_waits (run_id, task, needs, since) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT DO UPDATE SET needs = excluded.needs",
+             ON CONFLICT (run_id, task) DO UPDATE SET needs = ?3",
             params![run_id, task, needs, now_ms()],
         )?;
         Ok(())
@@ -1038,9 +1034,10 @@ impl Store {
         } in declared
         {
             let is_new = tx.execute(
-                "INSERT OR IGNORE INTO triggers (project, flow, name, title, seen, seen_event)
+                "INSERT INTO triggers (project, flow, name, title, seen, seen_event)
                  VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(seq), 0) FROM transitions),
-                         (SELECT COALESCE(MAX(seq), 0) FROM events))",
+                         (SELECT COALESCE(MAX(seq), 0) FROM events))
+                 ON CONFLICT DO NOTHING",
                 params![project, flow, name, title],
             )? > 0;
             if is_new {
@@ -1102,13 +1099,12 @@ impl Store {
         let mut runs = trigger.after_runs.clone();
         // One view of the store for both queries. It is closed before writing,
         // since a reader cannot become a writer once someone else has written.
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Deferred)?;
-        let newest: i64 =
-            tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM transitions", [], |r| {
-                r.get(0)
-            })?;
+        let tx = self.conn.read_transaction()?;
+        let newest: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM transitions",
+            params![],
+            |r| r.get(0),
+        )?;
         let mut ended = tx.prepare(
             "SELECT t.seq, t.run_id, t.state, t.at
              FROM transitions t JOIN runs r ON r.id = t.run_id
@@ -1118,7 +1114,7 @@ impl Store {
         let mut rows = ended.query(params![trigger.seen, anchor.project, anchor.flow])?;
         let (mut seen, mut due) = (newest, None);
         while let Some(row) = rows.next()? {
-            let state: RunState = parse(&row.get::<_, String>(2)?)?;
+            let state: RunState = parse(&row.get::<String>(2)?)?;
             if !anchor.outcome.matches(state) {
                 continue;
             }
@@ -1192,7 +1188,7 @@ impl Store {
             "SELECT project, flow, title, due_at, started, succeeded, ended_at, ended_why
              FROM triggers ORDER BY project, flow, title, name",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map(params![], |r| {
             Ok(ScheduleEntry {
                 project: r.get(0)?,
                 flow: r.get(1)?,
@@ -1336,7 +1332,7 @@ impl Store {
     /// neither. False when `owner` no longer holds the run.
     pub(crate) fn finish_run(&mut self, last: &Transition<'_>, owner: &str) -> Result<bool, Error> {
         let key = self.run_key(last.run_id)?;
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.conn.transaction()?;
         if last.state == RunState::Succeeded.as_str() {
             count_success(&tx, last.run_id, owner)?;
         }
@@ -1402,7 +1398,7 @@ impl Store {
              ORDER BY r.id",
         )?;
         let rows = stmt.query_map([project, flow], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            Ok((r.get::<String>(0)?, r.get::<String>(1)?))
         })?;
         rows.map(|row| {
             let (id, state) = row?;
@@ -1435,20 +1431,12 @@ impl Store {
     /// the old page stays in the write-ahead log until a later checkpoint.
     pub fn shred(&mut self, run_id: &str) -> Result<bool, Error> {
         self.run_info(run_id)?;
-        self.conn.pragma_update(None, "secure_delete", true)?;
-        let deleted = self.delete_finished_key(run_id);
-        self.conn.pragma_update(None, "secure_delete", false)?;
-        let deleted = deleted?;
-        // Busy readers only leave the old page for a later checkpoint, so
-        // the result is not an error.
-        self.conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        Ok(deleted)
+        self.conn.for_good(|| self.delete_finished_key(run_id))
     }
 
     /// Deletes the key of `run_id` if the run has finished, in one write
     /// transaction so a retry cannot reopen it in between.
-    fn delete_finished_key(&mut self, run_id: &str) -> Result<bool, Error> {
+    fn delete_finished_key(&self, run_id: &str) -> Result<bool, Error> {
         let tx = self.conn.transaction()?;
         let finished = run_state(&tx, run_id)?.is_some_and(RunState::is_terminal);
         let active: bool = tx.query_row(
@@ -1513,7 +1501,7 @@ impl Store {
                 r.get(1)?,
                 r.get(2)?,
                 r.get(3)?,
-                r.get::<_, Option<String>>(4)?,
+                r.get::<Option<String>>(4)?,
                 r.get(5)?,
             ))
         })?;
@@ -1565,15 +1553,15 @@ impl Store {
         )?;
         let blobs = tx.execute(
             "DELETE FROM blobs WHERE run_id IN (SELECT id FROM pruned_runs)",
-            [],
+            params![],
         )?;
         let runs = tx.execute(
             "DELETE FROM runs WHERE id IN (SELECT id FROM pruned_runs)",
-            [],
+            params![],
         )?;
         let events = tx.execute("DELETE FROM events WHERE at < ?1", [before])?;
         if dry_run {
-            tx.rollback()?;
+            drop(tx); // which undoes it
         } else {
             tx.commit()?;
         }
@@ -1616,11 +1604,11 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT name, folder, command, registered_at FROM registered_projects ORDER BY name",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map(params![], |r| {
             Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
+                r.get::<String>(0)?,
+                r.get::<String>(1)?,
+                r.get::<String>(2)?,
                 r.get(3)?,
             ))
         })?;
@@ -1804,7 +1792,7 @@ impl Store {
             }
             Err(error) => (None, seal_text(&key, Some(error), STEP_ERROR_CONTEXT)?),
         };
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.conn.transaction()?;
         ensure_owner(&tx, run_id, owner)?;
         tx.execute(
             "INSERT INTO steps (run_id, task, attempt, name, nth, request, answer, error,
@@ -1955,7 +1943,7 @@ impl Store {
                 error: opener.open(error.as_deref(), STEP_ERROR_CONTEXT)?,
                 started_at: r.get(6)?,
                 took_ms: r.get(7)?,
-                usage: usage_at(r, 8)?,
+                usage: usage_at(&r, 8)?,
             });
         }
         Ok(steps)
@@ -1985,7 +1973,7 @@ impl Store {
         budgets: &[Declared],
         owner: &str,
     ) -> Result<(), Error> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.conn.transaction()?;
         ensure_owner(&tx, run_id, owner)?;
         tx.execute("DELETE FROM budgets WHERE run_id = ?1", [run_id])?;
         for Declared {
@@ -2019,7 +2007,7 @@ impl Store {
         pairs: impl Iterator<Item = (&'t str, &'t str)>,
         owner: &str,
     ) -> Result<(), Error> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.conn.transaction()?;
         ensure_owner(&tx, run_id, owner)?;
         tx.execute("DELETE FROM dependencies WHERE run_id = ?1", [run_id])?;
         for (task, after) in pairs {
@@ -2115,7 +2103,7 @@ impl Store {
             let (spent, last): &mut (Spent, i64) = calls.entry((r.get(0)?, r.get(1)?)).or_default();
             spent.steps += 1;
             *last = (*last).max(r.get(2)?);
-            if let Some(usage) = usage_at(r, 3)? {
+            if let Some(usage) = usage_at(&r, 3)? {
                 spent.add(usage);
             }
         }
@@ -2139,7 +2127,7 @@ impl Store {
         owner: &str,
     ) -> Result<(), Error> {
         let key = self.run_key(run_id)?;
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.conn.transaction()?;
         ensure_owner(&tx, run_id, owner)?;
         for t in transitions {
             append(&tx, &key, t, &[])?;
@@ -2157,7 +2145,7 @@ impl Store {
         owner: &str,
     ) -> Result<(), Error> {
         let key = self.run_key(t.run_id)?;
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.conn.transaction()?;
         ensure_owner(&tx, t.run_id, owner)?;
         append(&tx, &key, t, verdicts)?;
         tx.commit()?;
@@ -2197,7 +2185,7 @@ impl Store {
     pub fn verify(&self, run_id: &str) -> Result<Option<Break>, Error> {
         // One read transaction, so a run still being written is checked as
         // of a single moment.
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
+        let tx = self.conn.read_transaction()?;
         let info = self.run_info(run_id)?;
         let (params, created_at, head): (Vec<u8>, i64, String) = tx.query_row(
             "SELECT params, created_at, head FROM runs WHERE id = ?1",
@@ -2232,7 +2220,7 @@ impl Store {
             while let Some(r) = rows.next()? {
                 let task: String = r.get(2)?;
                 let verifier: String = r.get(4)?;
-                let feedback = stored_bytes(r, 6)?;
+                let feedback = stored_bytes(&r, 6)?;
                 let content = chain::VerdictRecord {
                     task: &task,
                     attempt: r.get(3)?,
@@ -2266,7 +2254,7 @@ impl Store {
                 .map(StoredRequest::content);
             let task: Option<String> = r.get(1)?;
             let state: String = r.get(3)?;
-            let reason = stored_bytes(r, 4)?;
+            let reason = stored_bytes(&r, 4)?;
             let actor: String = r.get(5)?;
             let output: Option<String> = r.get(6)?;
             let labels: Option<String> = r.get(7)?;
@@ -2333,7 +2321,7 @@ impl Store {
         run_id: &str,
         known: &Signers,
     ) -> Result<Option<Unproven>, Error> {
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
+        let tx = self.conn.read_transaction()?;
         let requests = requests(&tx, run_id, "")?;
         let mut stmt = tx.prepare(
             "SELECT seq, task, state, actor, output, request,
@@ -2454,7 +2442,8 @@ impl Store {
             .to_string();
         let sealed = self.run_key(run_id)?.seal(&data, &output_context(&hash))?;
         self.conn.execute(
-            "INSERT OR IGNORE INTO blobs (run_id, hash, data) VALUES (?1, ?2, ?3)",
+            "INSERT INTO blobs (run_id, hash, data) VALUES (?1, ?2, ?3)
+             ON CONFLICT DO NOTHING",
             params![run_id, hash, sealed],
         )?;
         Ok((hash, data.len()))
@@ -2482,7 +2471,7 @@ impl Store {
              ORDER BY r.id DESC",
         )?;
         let earlier = stmt.query_map([original.as_str(), RunState::Succeeded.as_str()], |r| {
-            r.get::<_, String>(0)
+            r.get::<String>(0)
         })?;
         for id in earlier {
             let id = id?;
@@ -2541,7 +2530,7 @@ impl Store {
         run_id: &str,
         values: impl Iterator<Item = &'v Value>,
     ) -> Result<Vec<String>, Error> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.conn.transaction()?;
         let hashes = values
             .map(|value| Ok(self.put_blob(run_id, value)?.0))
             .collect::<Result<_, Error>>()?;
@@ -2574,7 +2563,8 @@ impl Store {
 
     pub(crate) fn cache_put(&self, key: &str, run_id: &str, output: &str) -> Result<(), Error> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO cache (key, run_id, output, at) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO cache (key, run_id, output, at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (key) DO UPDATE SET run_id = ?2, output = ?3, at = ?4",
             params![key, run_id, output, now_ms()],
         )?;
         Ok(())
@@ -2591,8 +2581,8 @@ impl Store {
         )?;
         let rows = stmt.query_map([run_id], |r| {
             Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
+                r.get::<String>(0)?,
+                r.get::<String>(1)?,
                 r.get(2)?,
                 r.get(3)?,
             ))
@@ -2705,10 +2695,10 @@ impl Store {
         // It has the turn to write, so two retries of the same finished run
         // cannot both see it finished and reopen it twice.
         let tx = self.conn.transaction()?;
-        tx.execute(
+        let id: i64 = tx.query_row(
             "INSERT INTO controls (run_id, action, task, output, actor, reason, reason_id,
                                    requested_at, signer, signature)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id",
             params![
                 run_id,
                 request.action,
@@ -2721,8 +2711,8 @@ impl Store {
                 signed.signer.to_string(),
                 signed.signature.to_string(),
             ],
+            |r| r.get(0),
         )?;
-        let id = tx.last_insert_rowid();
         if let Some(key) = &retry_key
             && run_state(&tx, run_id)?.is_some_and(RunState::is_terminal)
         {
@@ -2861,11 +2851,9 @@ struct TriggerState {
 }
 
 /// A column with a JSON array of texts.
-fn json_list(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Vec<String>> {
+fn json_list(row: &Row, i: usize) -> sql::Result<Vec<String>> {
     let text: String = row.get(i)?;
-    serde_json::from_str(&text).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(err))
-    })
+    serde_json::from_str(&text).map_err(|err| row.unlike(i, err))
 }
 
 fn trigger_state(
@@ -3071,18 +3059,17 @@ pub(crate) fn ensure_owner(conn: &Connection, run_id: &str, owner: &str) -> Resu
 /// A sealed column as the bytes it holds. A value someone wrote by hand as
 /// text reads as its bytes too, so `verify` sees a changed value and not a
 /// type error.
-fn stored_bytes(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Vec<u8>>> {
-    Ok(match row.get_ref(i)? {
-        rusqlite::types::ValueRef::Null => None,
-        rusqlite::types::ValueRef::Blob(bytes) | rusqlite::types::ValueRef::Text(bytes) => {
-            Some(bytes.to_vec())
-        }
+fn stored_bytes(row: &Row, i: usize) -> sql::Result<Option<Vec<u8>>> {
+    Ok(match row.get(i)? {
+        sql::Value::Null => None,
+        sql::Value::Blob(bytes) => Some(bytes),
+        sql::Value::Text(text) => Some(text.into_bytes()),
         other => Some(format!("{other:?}").into_bytes()),
     })
 }
 
 /// The replay in three columns of a row of `runs` from `first` on.
-fn replay_at(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Option<ReplayInfo>> {
+fn replay_at(row: &Row, first: usize) -> sql::Result<Option<ReplayInfo>> {
     let Some(run) = row.get(first)? else {
         return Ok(None);
     };
@@ -3094,7 +3081,7 @@ fn replay_at(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Option<R
 }
 
 /// The usage in three columns of a row from `first` on.
-fn usage_at(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Option<Usage>> {
+fn usage_at(row: &Row, first: usize) -> sql::Result<Option<Usage>> {
     Ok(match (row.get(first)?, row.get(first + 1)?) {
         (Some(input_tokens), Some(output_tokens)) => Some(Usage {
             input_tokens,
@@ -3109,7 +3096,7 @@ const STEP_COLUMNS: &str = "task, attempt, name, nth, request, answer, error, st
                             input_tokens, output_tokens, cost";
 
 /// What the hash chain covers of a step, from a row with [`STEP_COLUMNS`].
-fn step_content(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+fn step_content(row: &Row) -> sql::Result<Value> {
     let task: String = row.get(0)?;
     let name: String = row.get(2)?;
     let request = stored_bytes(row, 4)?.unwrap_or_default();
@@ -3134,7 +3121,7 @@ fn step_content(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 
 /// The content of the steps that no transition covers yet, oldest first.
 fn uncovered_steps(conn: &Connection, run_id: &str) -> Result<Vec<Value>, Error> {
-    let mut stmt = conn.prepare_cached(&format!(
+    let mut stmt = conn.prepare(&format!(
         "SELECT {STEP_COLUMNS} FROM steps WHERE run_id = ?1 AND transition IS NULL ORDER BY seq"
     ))?;
     let steps = stmt.query_map([run_id], step_content)?;
@@ -3160,7 +3147,7 @@ fn steps_by_transition(
             Some(transition) => covered
                 .entry(transition)
                 .or_default()
-                .push((seq, step_content(r)?)),
+                .push((seq, step_content(&r)?)),
             None => uncovered.push(seq),
         }
     }
@@ -3350,10 +3337,10 @@ fn append(
     };
     let covered = uncovered_steps(conn, t.run_id)?;
     let hash = chain::link(&prev, &link, &contents, &covered);
-    conn.execute(
+    let seq: i64 = conn.query_row(
         "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, request, output,
                                   labels, at, hash)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) RETURNING seq",
         params![
             t.run_id,
             t.task,
@@ -3367,8 +3354,8 @@ fn append(
             at,
             hash
         ],
+        |r| r.get(0),
     )?;
-    let seq = conn.last_insert_rowid();
     if !covered.is_empty() {
         conn.execute(
             "UPDATE steps SET transition = ?2 WHERE run_id = ?1 AND transition IS NULL",
@@ -3390,25 +3377,6 @@ fn append(
         params![t.run_id, hash],
     )?;
     Ok(())
-}
-
-/// Switches the store to WAL. On a new file SQLite reports `database is locked`
-/// at once when another connection switches it too, so this retries for as
-/// long as the busy timeout would wait.
-fn enable_wal(conn: &Connection) -> Result<(), Error> {
-    let deadline = Instant::now() + BUSY_TIMEOUT;
-    loop {
-        match conn.pragma_update(None, "journal_mode", "wal") {
-            Ok(()) => return Ok(()),
-            Err(err)
-                if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
-                    && Instant::now() < deadline =>
-            {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(err) => return Err(err.into()),
-        }
-    }
 }
 
 /// True when `value` nests arrays and objects more than [`MAX_NESTING`] deep.
@@ -4087,7 +4055,7 @@ mod tests {
         store.prune(i64::MAX, false).unwrap();
         let keys: i64 = store
             .conn
-            .query_row("SELECT COUNT(*) FROM run_keys", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM run_keys", params![], |r| r.get(0))
             .unwrap();
         assert_eq!(keys, 0);
     }
