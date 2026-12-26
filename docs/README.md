@@ -44,7 +44,7 @@ Everything outside the last part works in the current release.
 
 vetflow is young. Everything in this book outside the last part works in the
 latest release, and the API and the store format can change between versions until
-1.0.
+1.0, as [What a version promises](stability.md) explains.
 
 The code, the issues and the roadmap are on
 [GitHub](https://github.com/ptylabs/vetflow).

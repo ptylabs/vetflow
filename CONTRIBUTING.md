@@ -61,6 +61,8 @@ By contributing you agree that your work is released under the
   `feat/daemon-cron` or `fix/resume-retries`.
 - Keep pull requests small and focused on one feature or fix. If a change
   covers several things, split it into several pull requests.
+- When the change matters to people who use vetflow, add a line to the
+  `Unreleased` part of [CHANGELOG.md](CHANGELOG.md), written for them.
 - Pull requests are merged with a merge commit, never squashed, so every
   commit stays in the history.
 

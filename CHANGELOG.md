@@ -1,0 +1,114 @@
+# Changelog
+
+What changed in each version for the people who use vetflow. What needs a change in
+your code or leaves a store behind comes first. [What a version promises](docs/stability.md)
+says when that can happen.
+
+## Unreleased
+
+This version has a new store format, 8, so it starts an empty `store-v8.db` next to the
+old file, which stays as it was.
+
+These may need a change in your code.
+
+- `ps --json` calls the next start of a project `next_run` and no longer
+  `next_schedule`, and `export --json` calls the id of a run `run` and no longer `id`.
+- `vf.run` takes the flow only by position, and a run parameter cannot be called `store`.
+- In Rust, more public types are `non_exhaustive`, so they are built with their
+  functions and a `match` on them needs a last arm. `StoreError` no longer shows the
+  error of the database.
+- Machines that use `--host`, or workers, need this version on both sides.
+
+New:
+
+- A store can be in [Postgres](docs/store.md), so that several machines share it.
+- Approvals, rejections and other requests are
+  [signed by the person who makes them](docs/cli.md#checking-that-a-history-was-not-changed),
+  and the end of each run by whoever ran it.
+- `vetflow workers` lists the [machines that run tasks](docs/workers.md) and retires one,
+  and the server can say which tasks each of them may take.
+- Programs run as tasks on Windows too, and [their protocol](docs/protocol.md) is
+  documented, so that a program in any language can write to the log and make steps.
+- `vf.Fatal` fails a task without another attempt, and a program can say the same.
+- `vf.StoreError` and `vf.RunBusy`, for what used to be a `RuntimeError` without a name.
+- A [JSON Schema of the manifests](docs/manifests.md), so that editors complete them.
+- A page with [every field of `--json`](docs/json.md) and the exit codes.
+
+Fixed:
+
+- A daemon goes on when its store is busy for a moment.
+- The command line no longer runs out of stack on Windows.
+
+## 0.7.1, 2026-12-26
+
+- A daemon no longer gives up a run whose store was busy. It goes on with it later.
+
+## 0.7.0, 2026-12-26
+
+New store format, 7.
+
+- [Tasks that run on another machine](docs/workers.md), as an experiment, and
+  `vetflow --host` to [use the store of another machine](docs/remote.md).
+- Pools, which limit [how many tasks use something at once](docs/scheduler.md) and how
+  often.
+- Events and changed files that start a flow, and tasks that wait for an event.
+- Schedules that start once, at intervals or after the runs of another flow, and that end.
+- `vetflow top`, `ui`, `graph`, `timeline`, `stats` and `export`.
+- [Metrics for Prometheus](docs/metrics.md) and [traces for OpenTelemetry](docs/traces.md).
+- `vf.process` and `vf.wasm`, for [tasks in other languages](docs/programs.md).
+- Wheels for Linux on ARM.
+
+## 0.6.0, 2026-12-26
+
+New store format, 6.
+
+- [Budgets](docs/budgets.md) of tokens, cost, time and steps.
+- [Running a run again](docs/replay.md) with its recorded answers.
+- Limits on the [files and hosts that a program can reach](docs/design/runners.md), on
+  Linux, and tasks that are WebAssembly components.
+- Backfills, `vetflow run`, and [hooks](docs/hooks.md) when a run ends.
+
+## 0.5.0, 2026-12-24
+
+New store format, 5.
+
+- `ctx.step` keeps the answers of the calls that a task makes, so that
+  [a retry does not repeat them](docs/steps.md).
+- Fixed `prune`, which failed on any run with verdicts.
+
+## 0.4.0, 2026-12-23
+
+New store format, 4.
+
+- Tasks that run [once per element of a list](docs/tasks.md), tasks added while a flow
+  runs, and flows as tasks of another flow.
+- [Conditions](docs/conditions.md), such as `vf.when`, `vf.changed` and `vf.any_of`.
+- [Labels](docs/labels.md) that say where the data of a task may go.
+- A flow whose tasks cannot read each other is refused before it runs.
+
+## 0.3.1, 2026-12-22
+
+- Secrets from the keyring of the system.
+- `vetflow show` marks the outputs that came from the cache.
+
+## 0.3.0, 2026-12-21
+
+New store format, 3.
+
+- [Verifiers](docs/verification.md), which are functions, schemas, language models or
+  people.
+- A history that [shows if someone changed it](docs/security.md), and content encrypted
+  with a key for each run.
+
+## 0.2.0, 2026-12-16
+
+New store format, 2.
+
+- Tasks that are other programs, the log of each task, and flows in TOML with
+  `vetflow serve`.
+- `async` tasks, tasks that run after a failure, and `vetflow prune`.
+
+## 0.1.0 and 0.1.1, December 2026
+
+- The first versions with a cache, retries, resume after a crash, schedules, the
+  command line and the supervisor.

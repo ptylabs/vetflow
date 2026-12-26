@@ -152,7 +152,9 @@ def summarize(extract: list[Doc], feedback: vf.Feedback) -> Summary:
 ## Status
 
 vetflow is young, and its API and store format can still change between versions
-until 1.0. Everything described here works today, and the
+until 1.0. [What a version promises](https://ptylabs.github.io/vetflow/stability.html)
+says what stays and for how long, and the
+[changelog](https://github.com/ptylabs/vetflow/blob/main/CHANGELOG.md) what is new. Everything described here works today, and the
 [roadmap](https://github.com/ptylabs/vetflow/milestones) says what is missing for
 1.0. The engine is checked against a [formal model](https://github.com/ptylabs/vetflow/tree/main/spec) and by tests that kill
 it at random moments, and [every change](https://github.com/ptylabs/vetflow/blob/main/CONTRIBUTING.md) has to pass them.

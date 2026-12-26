@@ -125,7 +125,8 @@ vetflow runs
    the pull request with the GitHub CLI. It refuses when the current version
    has no tag yet, and when `schema.sql` changed since the last release
    without a new `STORE_FORMAT`. In that case raise it in its own pull
-   request first.
+   request first. What is under `## Unreleased` in `CHANGELOG.md` becomes the
+   part of this version, which is also what the GitHub release says.
 3. Merge the pull request once CI passes. The Release workflow starts on its
    own, builds the packages and then waits for you to approve the `pypi` and
    `crates-io` environments. If GitHub cancels the macOS wheel for lack of a

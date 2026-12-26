@@ -61,4 +61,5 @@
 
 # Project
 
+- [What a version promises](stability.md)
 - [Releasing](releasing.md)
