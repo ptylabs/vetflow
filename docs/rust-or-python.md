@@ -54,9 +54,8 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Destroying the content of a run | `Store::shred` | `vetflow shred`, which comes with the package |
 
 Choose Rust when the rest of your program is Rust, or when tasks are async and
-you want them to run concurrently without a global interpreter lock. Choose Python when your pipeline code
-and its libraries are Python. The gaps marked "not yet" are features the
-engine already has and the Python API does not expose yet.
+you want them to run concurrently without a global interpreter lock. Choose
+Python when your pipeline code and its libraries are Python.
 
 The two do not have to grow the same way, though. Whatever decides how a run
 behaves, such as states, the cache, retries, verifiers and their policies,
