@@ -69,6 +69,8 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # For the test that reads secrets from a real keyring.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus gnome-keyring
       - run: python3 scripts/check.py postgres
 
   # The Python tests against the wheel a user would install, on the oldest
