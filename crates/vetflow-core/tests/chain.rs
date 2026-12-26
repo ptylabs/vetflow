@@ -279,3 +279,30 @@ fn an_unknown_run_is_an_error() {
     let err = Store::open(&store.0).unwrap().verify("nope").unwrap_err();
     assert!(matches!(err, Error::RunNotFound(_)), "{err}");
 }
+
+/// What a person asked for is part of the history of what came of it.
+#[tokio::test]
+async fn changing_the_request_of_a_person_breaks_the_chain_where_it_was_applied() {
+    let changes = [
+        "UPDATE controls SET action = 'cancel'",
+        "UPDATE controls SET task = 'draft'",
+        "UPDATE controls SET output = '0000'",
+        "UPDATE controls SET actor = 'mallory'",
+        "UPDATE controls SET reason = x'00'",
+        "UPDATE controls SET requested_at = requested_at + 1",
+        "DELETE FROM controls",
+        "UPDATE transitions SET request = NULL WHERE actor = 'user:ana'",
+    ];
+    for change in changes {
+        let store = TempStore::new();
+        let run = recorded_run(&store).await;
+        let history = Store::open(&store.0).unwrap().history(&run).unwrap();
+        let asked = history.iter().find(|h| h.actor == "user:ana").unwrap().seq;
+        tamper(&store).execute(change, []).unwrap();
+        assert_eq!(
+            verify(&store, &run),
+            Some(Break::Transition(asked)),
+            "{change}"
+        );
+    }
+}

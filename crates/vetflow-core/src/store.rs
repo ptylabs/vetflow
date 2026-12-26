@@ -160,8 +160,11 @@ impl FromStr for Control {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ControlRequest {
+    pub id: i64,
     pub action: Control,
     pub task: Option<String>,
+    /// What a person approved or rejected.
+    pub output: Option<String>,
     pub actor: String,
     pub reason: Option<String>,
 }
@@ -294,6 +297,23 @@ pub struct HistoryEntry {
     pub at: i64,
 }
 
+/// Who caused a transition.
+#[derive(Clone, Copy)]
+pub(crate) struct Actor<'a> {
+    pub name: &'a str,
+    /// The request of a person that it comes from.
+    pub request: Option<i64>,
+}
+
+impl<'a> Actor<'a> {
+    pub const fn named(name: &'a str) -> Self {
+        Self {
+            name,
+            request: None,
+        }
+    }
+}
+
 pub(crate) struct Transition<'a> {
     pub run_id: &'a str,
     /// `None` for run-level transitions.
@@ -301,7 +321,7 @@ pub(crate) struct Transition<'a> {
     pub attempt: u32,
     pub state: &'a str,
     pub reason: Option<&'a str>,
-    pub actor: &'a str,
+    pub actor: Actor<'a>,
     pub output: Option<&'a str>,
     pub labels: &'a [String],
 }
@@ -2025,12 +2045,17 @@ impl Store {
         let (mut steps, uncovered) = steps_by_transition(&tx, run_id)?;
 
         let mut stmt = tx.prepare(
-            "SELECT seq, task, attempt, state, reason, actor, output, labels, at, hash
+            "SELECT seq, task, attempt, state, reason, actor, output, labels, at, hash, request
              FROM transitions WHERE run_id = ?1 ORDER BY seq",
         )?;
+        let requests = requests(&tx, run_id, "")?;
         let mut rows = stmt.query([run_id])?;
         while let Some(r) = rows.next()? {
             let seq: i64 = r.get(0)?;
+            let request: Option<i64> = r.get(10)?;
+            let request = request
+                .and_then(|id| requests.get(&id))
+                .map(StoredRequest::content);
             let task: Option<String> = r.get(1)?;
             let state: String = r.get(3)?;
             let reason = stored_bytes(r, 4)?;
@@ -2051,6 +2076,7 @@ impl Store {
                 state: &state,
                 reason: reason.as_deref(),
                 actor: &actor,
+                request: request.as_ref(),
                 output: output.as_deref(),
                 labels: labels.as_deref(),
                 at: r.get(8)?,
@@ -2314,14 +2340,27 @@ impl Store {
             Control::Retry => Some(self.run_key(run_id)?),
             _ => None,
         };
-        // It has the turn to write, so two retries of the same finished run
-        // cannot both see it finished and reopen it twice.
+        // It has the turn to write, so two retries of the same finished run cannot both
+        // see it finished and reopen it twice.
         let tx = self.conn.transaction()?;
+        let output = match (action, task) {
+            (Control::Approve | Control::Reject, Some(task)) => waiting_output(&tx, run_id, task)?,
+            _ => None,
+        };
         tx.execute(
-            "INSERT INTO controls (run_id, action, task, actor, reason, requested_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![run_id, action.as_str(), task, actor, reason, now_ms()],
+            "INSERT INTO controls (run_id, action, task, output, actor, reason, requested_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                run_id,
+                action.as_str(),
+                task,
+                output,
+                actor,
+                reason,
+                now_ms()
+            ],
         )?;
+        let request = tx.last_insert_rowid();
         if let Some(key) = &retry_key
             && run_state(&tx, run_id)?.is_some_and(RunState::is_terminal)
         {
@@ -2336,7 +2375,10 @@ impl Store {
                     attempt: 0,
                     state: RunState::Running.as_str(),
                     reason: Some("reopened to retry a task"),
-                    actor: &actor,
+                    actor: Actor {
+                        name: &actor,
+                        request: Some(request),
+                    },
                     output: None,
                     labels: &[],
                 },
@@ -2369,31 +2411,23 @@ impl Store {
         // and the update.
         let tx = self.conn.transaction()?;
         ensure_owner(&tx, run_id, owner)?;
-        // action, task, actor and the sealed reason of each request.
-        type Row = (String, Option<String>, String, Option<Vec<u8>>);
-        let rows: Vec<Row> = {
-            let mut stmt = tx.prepare(
-                "SELECT action, task, actor, reason FROM controls
-                 WHERE run_id = ?1 AND applied_at IS NULL ORDER BY id",
-            )?;
-            let rows = stmt.query_map([run_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?;
-            rows.collect::<Result<_, _>>()?
-        };
+        let requests = requests(&tx, run_id, "AND applied_at IS NULL")?;
         tx.execute(
             "UPDATE controls SET applied_at = ?2 WHERE run_id = ?1 AND applied_at IS NULL",
             params![run_id, now_ms()],
         )?;
         tx.commit()?;
         let mut opener = TextOpener::new(self, run_id);
-        rows.into_iter()
-            .map(|(action, task, actor, reason)| {
+        requests
+            .into_iter()
+            .map(|(id, stored)| {
                 Ok(ControlRequest {
-                    action: parse(&action)?,
-                    task,
-                    actor,
-                    reason: opener.open(reason.as_deref(), CONTROL_CONTEXT)?,
+                    id,
+                    action: parse(&stored.action)?,
+                    task: stored.task,
+                    output: stored.output,
+                    actor: stored.actor,
+                    reason: opener.open(stored.reason.as_deref(), CONTROL_CONTEXT)?,
                 })
             })
             .collect()
@@ -2636,7 +2670,7 @@ fn insert_run(conn: &Connection, master: &Key, run: &NewRun<'_>) -> Result<Strin
             attempt: 0,
             state: RunState::Running.as_str(),
             reason: cause,
-            actor,
+            actor: Actor::named(actor),
             output: None,
             labels: &[],
         },
@@ -2771,6 +2805,71 @@ fn steps_by_transition(
     Ok((covered, uncovered))
 }
 
+/// The output that waits for a person to decide on `task`, if it does.
+fn waiting_output(conn: &Connection, run_id: &str, task: &str) -> Result<Option<String>, Error> {
+    let last: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT state, output FROM transitions WHERE run_id = ?1 AND task = ?2
+             ORDER BY seq DESC LIMIT 1",
+            [run_id, task],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(last.and_then(|(state, output)| {
+        let waits = state == TaskState::Waiting.as_str();
+        output.filter(|_| waits)
+    }))
+}
+
+/// A request of a person as stored, with its reason sealed.
+struct StoredRequest {
+    action: String,
+    task: Option<String>,
+    output: Option<String>,
+    actor: String,
+    reason: Option<Vec<u8>>,
+    requested_at: i64,
+}
+
+impl StoredRequest {
+    /// What the hash chain covers of it.
+    fn content(&self) -> Value {
+        chain::RequestRecord {
+            action: &self.action,
+            task: self.task.as_deref(),
+            output: self.output.as_deref(),
+            actor: &self.actor,
+            reason: self.reason.as_deref(),
+            requested_at: self.requested_at,
+        }
+        .content()
+    }
+}
+
+/// The requests of a run by their id, only those that match `filter`, a piece of SQL.
+fn requests(
+    conn: &Connection,
+    run_id: &str,
+    filter: &str,
+) -> Result<BTreeMap<i64, StoredRequest>, Error> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, action, task, output, actor, reason, requested_at
+         FROM controls WHERE run_id = ?1 {filter}"
+    ))?;
+    let rows = stmt.query_map([run_id], |r| {
+        let request = StoredRequest {
+            action: r.get(1)?,
+            task: r.get(2)?,
+            output: r.get(3)?,
+            actor: r.get(4)?,
+            reason: stored_bytes(r, 5)?,
+            requested_at: r.get(6)?,
+        };
+        Ok((r.get(0)?, request))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Adds a transition, the verdicts that lead to it and the steps stored since
 /// the one before it at the end of the run's hash chain, and moves the run's
 /// head to it. Meant for a transaction that already took the write lock, so
@@ -2814,13 +2913,20 @@ fn append(
         .collect();
     let contents: Vec<Value> = records.iter().map(chain::VerdictRecord::content).collect();
     let labels = (!t.labels.is_empty()).then(|| Value::from(t.labels).to_string());
+    let request = match t.actor.request {
+        Some(id) => requests(conn, t.run_id, &format!("AND id = {id}"))?
+            .get(&id)
+            .map(StoredRequest::content),
+        None => None,
+    };
     let link = chain::Link {
         run_id: t.run_id,
         task: t.task,
         attempt: t.attempt,
         state: t.state,
         reason: reason.as_deref(),
-        actor: t.actor,
+        actor: t.actor.name,
+        request: request.as_ref(),
         output: t.output,
         labels: labels.as_deref(),
         at,
@@ -2828,11 +2934,21 @@ fn append(
     let covered = uncovered_steps(conn, t.run_id)?;
     let hash = chain::link(&prev, &link, &contents, &covered);
     conn.execute(
-        "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, output, labels, at,
-                                  hash)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, request, output,
+                                  labels, at, hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
-            t.run_id, t.task, t.attempt, t.state, reason, t.actor, t.output, labels, at, hash
+            t.run_id,
+            t.task,
+            t.attempt,
+            t.state,
+            reason,
+            t.actor.name,
+            t.actor.request,
+            t.output,
+            labels,
+            at,
+            hash
         ],
     )?;
     let seq = conn.last_insert_rowid();
@@ -3074,7 +3190,7 @@ mod tests {
             attempt: 0,
             state: RunState::Succeeded.as_str(),
             reason: None,
-            actor: "scheduler",
+            actor: Actor::named("scheduler"),
             output: None,
             labels: &[],
         };
@@ -3279,7 +3395,7 @@ mod tests {
             attempt: 0,
             state: "waiting",
             reason: None,
-            actor: "scheduler",
+            actor: Actor::named("scheduler"),
             output: None,
             labels: &[],
         };
@@ -3307,7 +3423,7 @@ mod tests {
                 attempt: 0,
                 state,
                 reason: None,
-                actor: "scheduler",
+                actor: Actor::named("scheduler"),
                 output: None,
                 labels: &[],
             };
@@ -3332,6 +3448,7 @@ mod tests {
                 state: "cancelled",
                 reason: None,
                 actor: "scheduler",
+                request: None,
                 output: None,
                 labels: None,
                 at: edited.at,
@@ -3362,7 +3479,7 @@ mod tests {
             attempt: 0,
             state: "paused",
             reason: None,
-            actor: "user:ops",
+            actor: Actor::named("user:ops"),
             output: None,
             labels: &[],
         };
@@ -3545,7 +3662,7 @@ mod tests {
             attempt: 0,
             state: "succeeded",
             reason: None,
-            actor: "scheduler",
+            actor: Actor::named("scheduler"),
             output: None,
             labels: &[],
         };
@@ -3567,7 +3684,7 @@ mod tests {
             attempt: 1,
             state: "running",
             reason: None,
-            actor: "scheduler",
+            actor: Actor::named("scheduler"),
             output: None,
             labels: &[],
         };
@@ -3611,7 +3728,7 @@ mod tests {
             attempt: 0,
             state: "succeeded",
             reason: None,
-            actor: "scheduler",
+            actor: Actor::named("scheduler"),
             output: None,
             labels: &[],
         };

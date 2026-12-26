@@ -75,6 +75,8 @@ pub(crate) struct Link<'a> {
     /// The reason as stored, sealed.
     pub reason: Option<&'a [u8]>,
     pub actor: &'a str,
+    /// The content of the request it comes from.
+    pub request: Option<&'a Value>,
     pub output: Option<&'a str>,
     /// The labels as stored, a JSON array.
     pub labels: Option<&'a str>,
@@ -103,6 +105,30 @@ impl VerdictRecord<'_> {
             self.feedback.map(digest),
             self.took_ms,
             self.at,
+        ])
+    }
+}
+
+/// The columns of a request that the hashes of the transitions it leads to cover.
+pub(crate) struct RequestRecord<'a> {
+    pub action: &'a str,
+    pub task: Option<&'a str>,
+    pub output: Option<&'a str>,
+    pub actor: &'a str,
+    /// The reason as stored, sealed.
+    pub reason: Option<&'a [u8]>,
+    pub requested_at: i64,
+}
+
+impl RequestRecord<'_> {
+    pub(crate) fn content(&self) -> Value {
+        json!([
+            self.action,
+            self.task,
+            self.output,
+            self.actor,
+            self.reason.map(digest),
+            self.requested_at,
         ])
     }
 }
@@ -167,6 +193,7 @@ pub(crate) fn link(prev: &str, t: &Link<'_>, verdicts: &[Value], steps: &[Value]
         t.state,
         t.reason.map(digest),
         t.actor,
+        t.request,
         t.output,
         t.labels,
         t.at,
@@ -199,6 +226,7 @@ mod tests {
             state,
             reason: None,
             actor: "scheduler",
+            request: None,
             output: None,
             labels: None,
             at: 5,

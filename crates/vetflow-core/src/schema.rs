@@ -7,7 +7,7 @@ use crate::Error;
 const SCHEMA: &str = include_str!("schema.sql");
 
 /// Raise it whenever `schema.sql` changes.
-pub const STORE_FORMAT: u32 = 7;
+pub const STORE_FORMAT: u32 = 8;
 
 /// Creates the schema or checks the format in one write transaction, so
 /// processes that open a new store at the same time agree on it.

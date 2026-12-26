@@ -31,8 +31,8 @@ CREATE TABLE blobs (
 
 -- Append-only history. The current state of a task (or of the run, when
 -- task IS NULL) is its last row; rows are never updated. Each row's hash
--- covers its columns, its verdicts, the steps stored since the one before it
--- and the hash before it in the run.
+-- covers its columns, its verdicts, the request it comes from, the steps stored
+-- since the one before it and the hash before it in the run.
 CREATE TABLE transitions (
     seq      INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id   TEXT NOT NULL REFERENCES runs(id),
@@ -41,6 +41,7 @@ CREATE TABLE transitions (
     state    TEXT NOT NULL,
     reason   BLOB,                          -- text, sealed with the run's key
     actor    TEXT NOT NULL,                 -- scheduler | policy | user:<name>
+    request  INTEGER REFERENCES controls(id), -- what a person asked for that led to it
     output   TEXT,
     -- The labels of the data the task handles, or of its output once that
     -- counts, as a JSON array. NULL when it has none.
@@ -162,6 +163,7 @@ CREATE TABLE controls (
     run_id        TEXT NOT NULL REFERENCES runs(id),
     action        TEXT NOT NULL,
     task          TEXT,
+    output        TEXT,                     -- what a person approved or rejected
     actor         TEXT NOT NULL,
     reason        BLOB,                     -- why a person rejected an output, sealed
     requested_at  INTEGER NOT NULL,

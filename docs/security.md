@@ -125,8 +125,9 @@ master key is designed but not built.
 - The history of each run is a hash chain. A run starts it with the BLAKE3 hash
   of its own record, its project, flow, parameters and creation time. Every
   transition then stores the hash of the one before it together with its own
-  columns, the verdicts written with it, people's decisions included, and the
-  steps stored since the one before. The run keeps the newest hash as its head.
+  columns, the verdicts written with it, people's decisions included, what a
+  person asked for when it comes from that, and the steps stored since the one
+  before. An approval names the output it is about and counts for no other. The run keeps the newest hash as its head.
   `vetflow verify <run>` or `vetflow verify --all` walks the chain again, reads
   every output back against its id, and names the first transition, verdict,
   step or output that no longer matches. A step stored after the newest
@@ -143,8 +144,8 @@ and the run's head. That takes knowing how vetflow builds them, but no
 secret, so the chain catches mistakes, careless edits and tools that write
 to the store directly, not a determined person with write access to the
 file. Signing the head with a key that person does not hold closes the gap
-and comes with identities in milestone 5. Task logs, control requests and
-the cache are outside the chain, and a pruned run leaves no trace at all.
+and comes with identities in milestone 5. Task logs, control requests
+that led to nothing and the cache are outside the chain, and a pruned run leaves no trace at all.
 
 ### 5. Isolation and egress
 

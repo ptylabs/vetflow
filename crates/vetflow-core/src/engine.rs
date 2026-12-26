@@ -25,7 +25,9 @@ use crate::logs::{LogLine, Logger};
 use crate::replay::{CACHE_HIT, Replaying, declared};
 use crate::secret::{redact_text, redact_value};
 use crate::spawn::{Request, too_many};
-use crate::store::{Control, ControlRequest, MAX_NESTING, Transition, millis, now_ms, too_deep};
+use crate::store::{
+    Actor, Control, ControlRequest, MAX_NESTING, Transition, millis, now_ms, too_deep,
+};
 use crate::verify::NewVerdict;
 use crate::wake::{Doorbell, rung};
 use crate::workers::{Placed, WantedTask, freed};
@@ -34,13 +36,13 @@ use crate::{
     SecretRef, Spawner, Store, Task, TaskState, Turns, Verdict, VerifyCtx, WaitFor, Workers,
 };
 
-const SCHEDULER: &str = "scheduler";
+const SCHEDULER: Actor<'static> = Actor::named("scheduler");
 /// The retry policy, after an error.
-const POLICY: &str = "policy";
+const POLICY: Actor<'static> = Actor::named("policy");
 /// Who a row copied into a replay is by when a person made it in the old run.
-const REPLAY: &str = "replay";
+const REPLAY: Actor<'static> = Actor::named("replay");
 /// The reject policy, after a verifier rejected an output.
-const VERIFIER: &str = "verifier";
+const VERIFIER: Actor<'static> = Actor::named("verifier");
 /// The actor of an attempt that runs on another machine is this and the name of its worker.
 const WORKER: &str = "worker:";
 
@@ -457,8 +459,32 @@ impl Slot {
 }
 
 enum Stop {
-    Pause { actor: String, reason: String },
-    Cancel { actor: String, reason: String },
+    Pause(Cause),
+    Cancel(Cause),
+}
+
+/// Who stopped an attempt and why, kept until it has stopped.
+struct Cause {
+    actor: String,
+    request: Option<i64>,
+    reason: String,
+}
+
+impl Cause {
+    fn new(actor: Actor<'_>, reason: &str) -> Self {
+        Self {
+            actor: actor.name.into(),
+            request: actor.request,
+            reason: reason.into(),
+        }
+    }
+
+    fn actor(&self) -> Actor<'_> {
+        Actor {
+            name: &self.actor,
+            request: self.request,
+        }
+    }
 }
 
 /// Where an attempt runs.
@@ -734,7 +760,7 @@ impl<'f> Exec<'f> {
                 reason: entry.reason.as_deref(),
                 actor: match entry.actor.starts_with("user:") {
                     true => REPLAY,
-                    false => &entry.actor,
+                    false => Actor::named(&entry.actor),
                 },
                 output: entry.output.as_deref(),
                 labels: &entry.labels,
@@ -956,13 +982,19 @@ impl<'f> Exec<'f> {
 
     fn apply_controls(&mut self) -> Result<(), Error> {
         for ControlRequest {
+            id,
             action,
             task,
+            output,
             actor,
             reason,
         } in self.store.take_controls(&self.run_id, &self.lease.owner)?
         {
-            let actor = format!("user:{actor}");
+            let name = format!("user:{actor}");
+            let actor = Actor {
+                name: &name,
+                request: Some(id),
+            };
             let target = task
                 .as_deref()
                 .and_then(|t| self.plan.index.get(t).copied());
@@ -970,47 +1002,47 @@ impl<'f> Exec<'f> {
                 (Control::Pause | Control::PauseHard, _) => {
                     if !self.paused && !self.run_cancelled {
                         self.paused = true;
-                        self.record_run(RunState::Paused, None, &actor)?;
+                        self.record_run(RunState::Paused, None, actor)?;
                     }
                     if action == Control::PauseHard {
-                        self.stop_running(&actor, "stopped by hard pause");
+                        self.stop_running(actor, "stopped by hard pause");
                     }
                 }
                 (Control::Resume, _) => {
                     if self.paused && !self.run_cancelled {
                         self.paused = false;
-                        self.record_run(RunState::Running, Some("resumed"), &actor)?;
+                        self.record_run(RunState::Running, Some("resumed"), actor)?;
                     }
                 }
                 (Control::Cancel | Control::CancelDownstream, false) => {
                     self.run_cancelled = true;
                     for i in 0..self.slots.len() {
-                        self.cancel_task(i, &actor, "run cancelled")?;
+                        self.cancel_task(i, actor, "run cancelled")?;
                     }
                 }
                 (Control::Cancel | Control::CancelDownstream, true) => {
                     // Limit: an unknown task name is ignored. The CLI validates names first.
                     let Some(i) = target else { continue };
-                    self.cancel_task(i, &actor, "cancelled")?;
+                    self.cancel_task(i, actor, "cancelled")?;
                     if action == Control::CancelDownstream {
                         let reason = format!("downstream of `{}`", self.nodes[i].name);
                         for d in self.plan.downstream(&[i]) {
-                            self.cancel_task(d, &actor, &reason)?;
+                            self.cancel_task(d, actor, &reason)?;
                         }
                     }
                 }
                 (Control::Retry, true) => {
                     let Some(i) = target else { continue };
-                    self.retry_task(i, &actor)?;
+                    self.retry_task(i, actor)?;
                 }
                 (Control::Approve, true) => {
                     let Some(i) = target else { continue };
-                    self.decide(i, &actor, Verdict::Pass)?;
+                    self.decide(i, actor, output.as_deref(), Verdict::Pass)?;
                 }
                 (Control::Reject, true) => {
                     let Some(i) = target else { continue };
                     let reason = reason.unwrap_or_else(|| "no reason given".into());
-                    self.decide(i, &actor, Verdict::Reject(reason))?;
+                    self.decide(i, actor, output.as_deref(), Verdict::Reject(reason))?;
                 }
                 // Limit: these need a task. The CLI always writes one.
                 (Control::Retry | Control::Approve | Control::Reject, false) => {}
@@ -1020,7 +1052,7 @@ impl<'f> Exec<'f> {
     }
 
     /// Stops the running attempts and leaves their tasks ready to run again.
-    fn stop_running(&mut self, actor: &str, reason: &str) {
+    fn stop_running(&mut self, actor: Actor<'_>, reason: &str) {
         for slot in &mut self.slots {
             if let Slot::Running {
                 cancel,
@@ -1028,16 +1060,13 @@ impl<'f> Exec<'f> {
                 ..
             } = slot
             {
-                *stop = Some(Stop::Pause {
-                    actor: actor.into(),
-                    reason: reason.into(),
-                });
+                *stop = Some(Stop::Pause(Cause::new(actor, reason)));
                 cancel.cancel();
             }
         }
     }
 
-    fn cancel_task(&mut self, i: usize, actor: &str, reason: &str) -> Result<(), Error> {
+    fn cancel_task(&mut self, i: usize, actor: Actor<'_>, reason: &str) -> Result<(), Error> {
         match &mut self.slots[i] {
             Slot::Pending { next_attempt, .. } => {
                 let attempt = next_attempt.saturating_sub(1);
@@ -1056,10 +1085,7 @@ impl<'f> Exec<'f> {
                 self.record_task(i, attempt, TaskState::Cancelled, Some(reason), actor, None)?;
             }
             Slot::Running { cancel, stop, .. } => {
-                *stop = Some(Stop::Cancel {
-                    actor: actor.into(),
-                    reason: reason.into(),
-                });
+                *stop = Some(Stop::Cancel(Cause::new(actor, reason)));
                 cancel.cancel();
             }
             Slot::Mapped { attempt } => {
@@ -1080,7 +1106,7 @@ impl<'f> Exec<'f> {
     /// mapped task or a flow retries what did not succeed inside it.
     /// Limit: an instance whose failure was tolerated stays failed once its
     /// mapped task succeeded, since other tasks may have read the list.
-    fn retry_task(&mut self, i: usize, actor: &str) -> Result<(), Error> {
+    fn retry_task(&mut self, i: usize, actor: Actor<'_>) -> Result<(), Error> {
         let retryable = matches!(
             self.slots[i],
             Slot::Finished(TaskState::Failed | TaskState::Cancelled)
@@ -1786,7 +1812,7 @@ impl<'f> Exec<'f> {
                     attempt: next_attempt,
                     state: TaskState::Running.as_str(),
                     reason: None,
-                    actor: &actor,
+                    actor: Actor::named(&actor),
                     output: None,
                     labels: self.labels_of(child.group, TaskState::Running),
                 });
@@ -1797,7 +1823,7 @@ impl<'f> Exec<'f> {
                 attempt: 0,
                 state: TaskState::Pending.as_str(),
                 reason: None,
-                actor: &actor,
+                actor: Actor::named(&actor),
                 output: Some(&child.hash),
                 labels: self.labels_of(child.group, TaskState::Pending),
             });
@@ -1849,7 +1875,7 @@ impl<'f> Exec<'f> {
                     attempt: 0,
                     state: TaskState::Skipped.as_str(),
                     reason: Some(&reason),
-                    actor: &actor,
+                    actor: Actor::named(&actor),
                     output: None,
                     labels: self.labels_of(child, TaskState::Skipped),
                 })
@@ -2344,7 +2370,7 @@ impl<'f> Exec<'f> {
         let workers = self.workers.clone();
         let actor = match &placed {
             Place::Worker(placed) => format!("{WORKER}{}", placed.worker),
-            _ => SCHEDULER.into(),
+            _ => SCHEDULER.name.into(),
         };
         // Those of a task for another machine are read there.
         let has_no_secrets = replays_only || task.on.is_some();
@@ -2369,7 +2395,14 @@ impl<'f> Exec<'f> {
         let token = cancel.clone();
         // Before the body starts, so that whatever it does has an attempt in
         // the history, and a process that lost the run never starts it.
-        self.record_task(i, next_attempt, TaskState::Running, None, &actor, None)?;
+        self.record_task(
+            i,
+            next_attempt,
+            TaskState::Running,
+            None,
+            Actor::named(&actor),
+            None,
+        )?;
         let of_attempt = turns.clone();
         let handle = self.running.spawn(async move {
             let _clock = accounts.start_clock();
@@ -2772,30 +2805,31 @@ impl<'f> Exec<'f> {
             Outcome::Stopped => match (stop, checking) {
                 // A pause during verification keeps the output, so only the
                 // verifiers run again. Its state is still `done`.
-                (Some(Stop::Pause { .. }), Some(hash)) => {
+                (Some(Stop::Pause(_)), Some(hash)) => {
                     self.slots[i] = Slot::Unchecked {
                         attempt,
                         tries,
                         output: hash,
                     };
                 }
-                (Some(Stop::Pause { actor, reason }), None) => {
+                (Some(Stop::Pause(cause)), None) => {
                     self.slots[i] = Slot::Pending {
                         next_attempt: attempt + 1,
                         tries,
                         not_before: None,
                     };
-                    self.record_task(i, attempt, TaskState::Pending, Some(&reason), &actor, None)?;
+                    let reason = Some(cause.reason.as_str());
+                    self.record_task(i, attempt, TaskState::Pending, reason, cause.actor(), None)?;
                 }
-                (Some(Stop::Cancel { actor, reason }), _) => {
+                (Some(Stop::Cancel(cause)), _) => {
                     self.outputs[i] = None;
                     self.slots[i] = Slot::Finished(TaskState::Cancelled);
                     self.record_task(
                         i,
                         attempt,
                         TaskState::Cancelled,
-                        Some(&reason),
-                        &actor,
+                        Some(&cause.reason),
+                        cause.actor(),
                         None,
                     )?;
                 }
@@ -2908,8 +2942,15 @@ impl<'f> Exec<'f> {
 
     /// Applies a person's decision on waiting task `i`. A rejection goes
     /// through the reject policy, except that escalating it again would ask
-    /// the same person, so under `Escalate` it fails the task.
-    fn decide(&mut self, i: usize, actor: &str, verdict: Verdict) -> Result<(), Error> {
+    /// the same person, so under `Escalate` it fails the task. A decision about
+    /// another output than the one that waits now does nothing.
+    fn decide(
+        &mut self,
+        i: usize,
+        actor: Actor<'_>,
+        about: Option<&str>,
+        verdict: Verdict,
+    ) -> Result<(), Error> {
         let Slot::Waiting {
             attempt,
             tries,
@@ -2919,16 +2960,19 @@ impl<'f> Exec<'f> {
         else {
             return Ok(());
         };
+        if about != Some(output.as_str()) {
+            return Ok(());
+        }
         let hash = output.clone();
         let decision = NewVerdict {
-            verifier: actor.into(),
+            verifier: actor.name.into(),
             verdict: verdict.clone(),
             took_ms: now_ms().saturating_sub(since).max(0),
         };
         match verdict {
             Verdict::Pass => self.verify_output(i, attempt, &hash, &[decision], actor),
             Verdict::Reject(feedback) => {
-                let reason = format!("rejected by {actor}: {feedback}");
+                let reason = format!("rejected by {}: {feedback}", actor.name);
                 self.reject_output(i, attempt, tries, &[decision], &reason, actor)
             }
         }
@@ -2940,7 +2984,7 @@ impl<'f> Exec<'f> {
         attempt: u32,
         hash: &str,
         verdicts: &[NewVerdict],
-        actor: &str,
+        actor: Actor<'_>,
     ) -> Result<(), Error> {
         self.cache_output(i, hash)?;
         self.slots[i] = Slot::Finished(TaskState::Verified);
@@ -2991,7 +3035,7 @@ impl<'f> Exec<'f> {
         tries: Tries,
         verdicts: &[NewVerdict],
         reason: &str,
-        actor: &str,
+        actor: Actor<'_>,
     ) -> Result<(), Error> {
         let task = self.nodes[i].task;
         tracing::warn!(run = %self.run_id, task = %self.nodes[i].name, attempt, "{reason}");
@@ -3040,7 +3084,7 @@ impl<'f> Exec<'f> {
     }
 
     /// Cancels what is left of the run after task `i` failed.
-    fn abort_run(&mut self, i: usize, actor: &str, why: &str) -> Result<(), Error> {
+    fn abort_run(&mut self, i: usize, actor: Actor<'_>, why: &str) -> Result<(), Error> {
         // The task of a failed instance fails with it, whatever it tolerates,
         // so that the run ends as failed, and so do the flows around it.
         for owner in self.owners_of(i) {
@@ -3226,7 +3270,12 @@ impl<'f> Exec<'f> {
         }
     }
 
-    fn record_run(&self, state: RunState, reason: Option<&str>, actor: &str) -> Result<(), Error> {
+    fn record_run(
+        &self,
+        state: RunState,
+        reason: Option<&str>,
+        actor: Actor<'_>,
+    ) -> Result<(), Error> {
         self.store.record(
             &Transition {
                 run_id: &self.run_id,
@@ -3250,7 +3299,7 @@ impl<'f> Exec<'f> {
         attempt: u32,
         state: TaskState,
         reason: Option<&str>,
-        actor: &str,
+        actor: Actor<'_>,
         output: Option<&str>,
     ) -> Result<(), Error> {
         let transition = Transition {
@@ -3280,7 +3329,7 @@ impl<'f> Exec<'f> {
         attempt: u32,
         state: TaskState,
         reason: Option<&str>,
-        actor: &str,
+        actor: Actor<'_>,
         output: Option<&str>,
     ) -> Result<(), Error> {
         self.store.record(
@@ -3351,9 +3400,9 @@ fn tries_by_task(history: &[HistoryEntry]) -> HashMap<String, Tries> {
         let reopened = [TaskState::Failed, TaskState::Cancelled, TaskState::Skipped]
             .iter()
             .any(|state| previous == Some(state.as_str()));
-        if entry.actor == POLICY {
+        if entry.actor == POLICY.name {
             count.failures += 1;
-        } else if entry.actor == VERIFIER || previous == Some(TaskState::Waiting.as_str()) {
+        } else if entry.actor == VERIFIER.name || previous == Some(TaskState::Waiting.as_str()) {
             count.rejections += 1;
         } else if reopened {
             *count = Tries::default();
@@ -3411,14 +3460,14 @@ fn backoff(first: Duration, failures: u32) -> Duration {
 mod tests {
     use super::*;
 
-    fn entry(task: &str, state: TaskState, actor: &str) -> HistoryEntry {
+    fn entry(task: &str, state: TaskState, actor: Actor<'_>) -> HistoryEntry {
         HistoryEntry {
             seq: 0,
             task: Some(task.into()),
             attempt: 0,
             state: state.as_str().into(),
             reason: None,
-            actor: actor.into(),
+            actor: actor.name.into(),
             output: None,
             labels: Vec::new(),
             at: 0,
@@ -3447,7 +3496,7 @@ mod tests {
         assert_eq!((tries["a"].failures, tries["a"].rejections), (1, 1));
 
         rejected.push(entry("a", Failed, SCHEDULER));
-        rejected.push(entry("a", Pending, "cli"));
+        rejected.push(entry("a", Pending, Actor::named("cli")));
         assert_eq!(tries_by_task(&rejected)["a"], Tries::default());
     }
 }
