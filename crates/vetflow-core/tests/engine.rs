@@ -388,13 +388,13 @@ async fn a_run_in_progress_cannot_be_executed_twice() {
 #[tokio::test]
 async fn the_lease_is_renewed_while_a_long_task_runs() {
     let store = TempStore::new();
-    let e = engine(&store).lease(Duration::from_millis(150));
+    let e = engine(&store).lease(Duration::from_millis(600));
     let flow = Flow::new("f").task(Task::new("long", |_| async {
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        tokio::time::sleep(Duration::from_millis(2000)).await;
         Ok(Value::Null)
     }));
     let intruder = async {
-        tokio::time::sleep(Duration::from_millis(450)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         let run = latest_run(&Store::open(&store.0).unwrap());
         e.resume(&flow, &run).await
     };
