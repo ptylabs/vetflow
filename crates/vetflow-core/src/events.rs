@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::keys::Key;
@@ -155,9 +155,7 @@ impl Store {
         key: Option<&str>,
     ) -> Result<Heard, Error> {
         let key = key.map(|key| self.hash_of_key(key)).transpose()?;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.conn.transaction()?;
         ensure_owner(&tx, run_id, owner)?;
         let now = now_ms();
         let until = wait.within.map(|within| now.saturating_add(millis(within)));
