@@ -62,22 +62,23 @@ async fn respects_max_parallel() {
 async fn an_attempt_is_in_the_history_before_its_body_starts() {
     let store = TempStore::in_file();
     drop(Store::open(&store.0).unwrap());
-    // Open already, since the body has to look as soon as it starts.
-    let reader = Arc::new(Mutex::new(rusqlite::Connection::open(&store.0).unwrap()));
-    let task = Task::new("early", move |ctx| {
-        let started = reader.lock().unwrap().query_row(
-            "SELECT count(*) FROM transitions WHERE run_id = ?1 AND task = 'early' AND state = 'running'",
-            [&ctx.run_id],
-            |row| row.get::<_, i64>(0),
-        );
-        async move { Ok(json!(started?)) }
-    });
-    let flow = Flow::new("f").task(task);
-    // The body and the history used to race, so once is not enough.
-    for _ in 0..20 {
-        let report = engine(&store).run(&flow, json!({})).await.unwrap();
-        assert_eq!(report.outputs["early"], json!(1));
+    // Those that start together are stored together, which gives the first ones time to
+    // start too early.
+    let mut flow = Flow::new("f").max_parallel(50);
+    for i in 0..50 {
+        // Open already, since the body has to look as soon as it starts.
+        let reader = Mutex::new(rusqlite::Connection::open(&store.0).unwrap());
+        flow = flow.task(Task::new(format!("early{i}"), move |ctx| {
+            let started = reader.lock().unwrap().query_row(
+                "SELECT count(*) FROM transitions WHERE run_id = ?1 AND task = ?2 AND state = 'running'",
+                [&ctx.run_id, &ctx.task],
+                |row| row.get::<_, i64>(0),
+            );
+            async move { Ok(json!(started?)) }
+        }));
     }
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert!(report.outputs.values().all(|started| *started == json!(1)));
 }
 
 #[tokio::test]
