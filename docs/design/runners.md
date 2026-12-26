@@ -40,7 +40,8 @@ for this attempt only. The program then opens a Noise handshake towards that
 key and presents the token, and only after the handshake do the inputs and
 the secrets travel, encrypted. The program answers with log lines and ends
 with its output or an error. [Security](../security.md#8-handshake-and-channels)
-describes the protocol.
+describes what it protects, and [The protocol of programs](../protocol.md) has every
+message, to write a client in another language.
 
 A program that does not complete the handshake within five seconds, presents
 another token or speaks no common protocol version fails the attempt with a

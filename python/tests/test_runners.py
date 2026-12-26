@@ -14,6 +14,7 @@ from history import failure_reason, vetflow_json
 import vetflow as vf
 
 SOURCE = Path(__file__).parents[2] / "crates/vetflow-core/tests/fixtures/component.rs"
+CLIENT = Path(__file__).parents[2] / "examples/protocol/client.py"
 PATH = {"PATH": os.defpath}
 
 on_unix = pytest.mark.skipif(sys.platform == "win32", reason="programs need Unix")
@@ -29,6 +30,28 @@ def script(tmp_path: Path, text: str) -> str:
     path = tmp_path / "program.py"
     path.write_text("import json, os, sys\ngiven = json.load(sys.stdin)\n" + text)
     return str(path)
+
+
+@on_unix
+def test_a_program_speaks_the_protocol_by_itself(tmp_path: Path) -> None:
+    text = "words " * 40_000
+
+    @vf.task(
+        runner=vf.process(sys.executable, str(CLIENT), channel=True),
+        retries=1,
+        retry_delay=0,
+    )
+    def summary(text: str, fail_once: bool) -> str: ...
+
+    # Longer than a frame in both directions.
+    flow = vf.Flow("protocol", [vf.task(lambda: text, name="text"), summary])
+    store = tmp_path / "runs.db"
+    report = vf.run(flow, store=store, fail_once=True)
+    assert report.outputs["summary"] == f"a summary of {text!r}"
+    shown = vetflow_json(store, "task", f"{report.run_id}/summary")
+    assert "it fails after the call" in str(shown)
+    logs = vetflow_json(store, "logs", f"{report.run_id}/summary")
+    assert str(logs).count("asking the model") == 1
 
 
 @on_unix

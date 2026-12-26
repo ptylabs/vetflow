@@ -30,7 +30,7 @@ class OnReject(policy, times=0)
   times
 class Policy(label, to)
 class Pool(name, slots, starts, per)
-class Process(program, env, folder, limits)
+class Process(program, env, folder, limits, channel)
   allow
   command
   kind
@@ -67,7 +67,7 @@ judge(question, model, *, sees=(), name='judge', pool=None)
 log(message)
 openai(model, *, base_url=None, api_key=None, price=None, max_tokens=1024)
 pool(name, *, slots=None, starts=None, per=60)
-process(program, *args, env=None, folder=None, allow=None)
+process(program, *args, env=None, folder=None, allow=None, channel=False)
 repair(times)
 replay(flow, run_id, *, start=None, live=False, store=None)
 resume(flow, run_id, *, store=None)
