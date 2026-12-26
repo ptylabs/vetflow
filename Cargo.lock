@@ -3814,6 +3814,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "console",
+ "getrandom 0.4.4",
  "glob",
  "indicatif",
  "jiff",

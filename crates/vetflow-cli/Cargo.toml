@@ -22,6 +22,7 @@ workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 console.workspace = true
+getrandom.workspace = true
 glob.workspace = true
 indicatif.workspace = true
 jiff.workspace = true

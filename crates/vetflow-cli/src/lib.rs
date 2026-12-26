@@ -20,6 +20,7 @@ mod top;
 mod verify;
 mod view;
 mod watch;
+mod web;
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -182,6 +183,13 @@ enum Command {
     /// Go through the runs and their tasks on the whole terminal, and pause,
     /// cancel, retry, approve or reject them with a key.
     Top,
+    /// Show the runs, their tasks and what happened in them on a web page that
+    /// only this machine can open. It only reads.
+    Ui {
+        /// Port to listen on, or 0 for any that is free.
+        #[arg(long, default_value_t = 8400)]
+        port: u16,
+    },
     /// Follow a run live until it ends. Without a run, the newest one. It
     /// exits with an error when the run fails or is cancelled.
     Watch {
@@ -551,6 +559,7 @@ fn run(cli: &Cli) -> Result {
         } => prune(&mut store, *older_than, *dry_run, cli.json),
         Command::Shred { run } => shred(&mut store, run, cli.json),
         Command::Top => top::top(store),
+        Command::Ui { port } => web::serve(store, *port),
         Command::Watch { run } => watch::watch(&store, run.as_deref(), cli.json),
         Command::Task { target } => task::task(&store, target, cli.json),
         Command::Logs {
