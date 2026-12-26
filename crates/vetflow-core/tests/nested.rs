@@ -158,8 +158,17 @@ async fn a_flow_reads_from_the_tasks_before_it_and_gives_one_output() {
     // The tasks of the inner flow are none of its business.
     let read = json!({ "inputs": { "report": "2 sales" }, "params": params });
     assert_eq!(report.outputs["send"], read);
-    let open = Store::open(&store.0).unwrap();
+    let mut open = Store::open(&store.0).unwrap();
+    let after = [
+        ("report", "sales"),
+        ("report/write", "report/clean"),
+        ("send", "report"),
+    ];
+    let after = after.map(|(task, before)| (task.to_owned(), vec![before.to_owned()]));
+    assert_eq!(open.dependencies(&report.run_id).unwrap(), after.into());
     assert!(open.verify(&report.run_id).unwrap().is_none());
+    open.prune(i64::MAX, false).unwrap();
+    assert!(open.dependencies(&report.run_id).unwrap().is_empty());
 }
 
 #[tokio::test]

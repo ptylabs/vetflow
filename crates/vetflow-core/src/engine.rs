@@ -173,6 +173,7 @@ impl Engine {
         let history = exec.store.history(run_id)?;
         let tries = tries_by_task(&history);
         exec.open_budgets(&history)?;
+        exec.save_dependencies()?;
         if snapshot.is_empty() {
             exec.begin()?;
             return exec.drive_and_tell(shutdown).await;
@@ -619,6 +620,15 @@ impl<'f> Exec<'f> {
         }
         self.lease.renewed_at = now;
         Ok(())
+    }
+
+    /// Leaves in the store which tasks each task comes after, to draw the run.
+    fn save_dependencies(&self) -> Result<(), Error> {
+        let name = |task: usize| self.plan.tasks[task].name.as_str();
+        let deps = self.plan.deps.iter().enumerate();
+        let pairs = deps.flat_map(|(i, deps)| deps.iter().map(move |&dep| (name(i), name(dep))));
+        self.store
+            .set_dependencies(&self.run_id, pairs, &self.lease.owner)
     }
 
     /// Records every task as pending, in topological order, so readers see the

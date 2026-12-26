@@ -1326,6 +1326,7 @@ impl Store {
              DELETE FROM controls WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM logs WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM budgets WHERE run_id IN (SELECT id FROM pruned_runs);
+             DELETE FROM dependencies WHERE run_id IN (SELECT id FROM pruned_runs);
              DELETE FROM run_keys WHERE run_id IN (SELECT id FROM pruned_runs);",
         )?;
         let blobs = tx.execute(
@@ -1781,6 +1782,45 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Replaces what each task of a run comes after, given in pairs.
+    pub(crate) fn set_dependencies<'t>(
+        &self,
+        run_id: &str,
+        pairs: impl Iterator<Item = (&'t str, &'t str)>,
+        owner: &str,
+    ) -> Result<(), Error> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        ensure_owner(&tx, run_id, owner)?;
+        tx.execute("DELETE FROM dependencies WHERE run_id = ?1", [run_id])?;
+        for (task, after) in pairs {
+            tx.execute(
+                "INSERT INTO dependencies (run_id, task, after) VALUES (?1, ?2, ?3)",
+                [run_id, task, after],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The tasks that each task of a run comes after, without the tasks that come
+    /// after none. A task inside a flow is `report/clean`, and the instances of
+    /// mapped and spawned tasks are left out.
+    pub fn dependencies(&self, run_id: &str) -> Result<BTreeMap<String, Vec<String>>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT task, after FROM dependencies WHERE run_id = ?1 ORDER BY task, after",
+        )?;
+        let pairs = stmt.query_map([run_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut dependencies: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for pair in pairs {
+            let (task, after) = pair?;
+            dependencies.entry(task).or_default().push(after);
+        }
+        Ok(dependencies)
     }
 
     /// The budgets of a run and what was used of each. A mapped or spawned

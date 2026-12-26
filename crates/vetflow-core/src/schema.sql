@@ -108,6 +108,15 @@ CREATE TABLE budgets (
 );
 CREATE INDEX budgets_by_run ON budgets(run_id);
 
+-- Which tasks each task comes after, as the flow declared it the last time a
+-- process took the run. Instances of mapped and spawned tasks are not here.
+CREATE TABLE dependencies (
+    run_id   TEXT NOT NULL REFERENCES runs(id),
+    task     TEXT NOT NULL,
+    after    TEXT NOT NULL,
+    PRIMARY KEY (run_id, task, after)
+) WITHOUT ROWID;
+
 -- What task bodies wrote with their log call, line by line, for each
 -- attempt. Rows are only ever added.
 CREATE TABLE logs (
