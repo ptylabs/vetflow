@@ -137,6 +137,14 @@ async fn each_one_does_on_the_other_machine_what_they_were_allowed() {
         "{why}"
     );
 
+    guest.ok(&["--host", "work", "workers"]);
+    let out = guest.run(&["--host", "work", "workers", "--retire", "bob"]);
+    assert!(
+        error(&out).contains("needs the role operator"),
+        "{}",
+        error(&out)
+    );
+
     owner.ok(&["remote", "allow", "ann", &key, "--role", "reader"]);
     let shown = guest.json(&["--host", "work", "task", &format!("{run}/read")]);
     assert_eq!(shown["output"], "a private letter");

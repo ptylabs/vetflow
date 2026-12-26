@@ -23,6 +23,7 @@ mod verify;
 mod view;
 mod watch;
 mod web;
+mod workers;
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -149,6 +150,17 @@ enum Command {
         /// Only those of this project.
         #[arg(long)]
         project: Option<String>,
+    },
+    /// The machines that run tasks for the daemons of this store, with what each one
+    /// is running.
+    Workers {
+        /// Give this worker no more tasks, to turn it off once it has finished those
+        /// it has.
+        #[arg(long, value_name = "NAME", conflicts_with = "give_back")]
+        retire: Option<String>,
+        /// Give tasks again to a worker that was retired.
+        #[arg(long = "return", value_name = "NAME", id = "give_back")]
+        give_back: Option<String>,
     },
     /// List runs, newest first.
     Runs {
@@ -581,6 +593,11 @@ fn run(cli: &Cli) -> Result {
         Command::Schedules { restart, project } => {
             run::schedules(&store, restart.as_deref(), project.as_deref(), cli.json)
         }
+        Command::Workers { retire, give_back } => match (retire, give_back) {
+            (Some(name), _) => workers::retire(&store, name, cli.json),
+            (None, Some(name)) => workers::give_back(&store, name, cli.json),
+            (None, None) => workers::list(&store, cli.json),
+        },
         Command::Export { run } => export(&store, run, cli.json),
         Command::Timeline { run, all } => timeline::timeline(&store, run, *all, cli.json),
         Command::Stats {

@@ -87,6 +87,12 @@ fn needs(command: &Command) -> Needs {
         Command::Schedules {
             restart: Some(_), ..
         }
+        | Command::Workers {
+            retire: Some(_), ..
+        }
+        | Command::Workers {
+            give_back: Some(_), ..
+        }
         | Command::Run { .. }
         | Command::Backfill { .. }
         | Command::Event { .. }
@@ -98,6 +104,7 @@ fn needs(command: &Command) -> Needs {
         Command::Approve { .. } | Command::Reject { .. } => Needs::Role(Role::Approver),
         Command::Flows
         | Command::Schedules { restart: None, .. }
+        | Command::Workers { .. }
         | Command::Runs { .. }
         | Command::Show { .. }
         | Command::Timeline { .. }
