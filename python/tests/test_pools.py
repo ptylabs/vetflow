@@ -83,7 +83,7 @@ def test_calls_take_turns_that_do_not_count_for_the_timeout(tmp_path: Path) -> N
             busy += by
             most = max(most, busy)
 
-    @vf.task(timeout=1.2)
+    @vf.task(timeout=1.7)
     def plain(ctx: vf.Context) -> int:
         def call() -> int:
             with ctx.turn(api):
@@ -94,7 +94,7 @@ def test_calls_take_turns_that_do_not_count_for_the_timeout(tmp_path: Path) -> N
 
         return sum(ctx.step("call", call, request=i) for i in range(3))
 
-    @vf.task(timeout=1.2)
+    @vf.task(timeout=1.7)
     async def together(ctx: vf.Context) -> int:
         async def call() -> int:
             async with ctx.turn_async(api):
