@@ -13,6 +13,7 @@ use crate::engine::Shutdown;
 use crate::files::Watch;
 use crate::metrics::{self, Metrics};
 use crate::store::{Arrived, Fired, Occurrence, Trigger, now_ms};
+use crate::workers::Present;
 use crate::{Engine, Error, Flow, RunReport, Schedule, Store, Workers};
 
 /// How long the store says that a daemon has its flows after it last said so.
@@ -167,72 +168,98 @@ impl Daemon {
             token: shutdown.clone(),
             grace: self.grace,
         };
-        let mut running: JoinSet<(String, Result<RunReport, Error>)> = JoinSet::new();
-        // Runs executing here, and runs this daemon could not continue, which wait
-        // until it restarts.
-        let mut watches = Watches::new();
-        let mut mine = HashSet::new();
-        let mut broken = HashSet::new();
-        let owner = ulid::Ulid::generate().to_string();
-        // A daemon that looks at the store less often also says it less often.
-        let serving = SERVING.max(self.tick * 3);
-        let mut announced: Option<Instant> = None;
-        // The workers that the store was last told of.
-        let mut present = None;
+        let mut work = Work {
+            store,
+            projects,
+            stop,
+            running: JoinSet::new(),
+            mine: HashSet::new(),
+            broken: HashSet::new(),
+            watches: Watches::new(),
+            owner: ulid::Ulid::generate().to_string(),
+            // A daemon that looks at the store less often also says it less often.
+            serving: SERVING.max(self.tick * 3),
+            announced: None,
+            present: None,
+        };
         while !shutdown.is_cancelled() {
-            if announced.is_none_or(|at| at.elapsed() >= serving / 3) {
-                let served = flows.keys().map(|(p, f)| (p.as_str(), f.as_str()));
-                store.serve_flows(&owner, served, serving)?;
-                announced = Some(Instant::now());
-                // Said again below.
-                present = None;
-            }
-            if let Some(workers) = &self.engine.workers {
-                let now = Some(workers.present());
-                if present != now {
-                    let list = now.as_deref().unwrap_or_default();
-                    store.has_workers(workers.address(), list, serving)?;
-                    present = now;
+            let wait = match self.look(&mut work, &flows) {
+                // The disk was too slow, somebody wrote for too long or the server of
+                // the store is restarting, which passes.
+                Err(Error::Store(err)) if err.is_busy() => {
+                    tracing::warn!(error = %err, "store busy, the daemon goes on later");
+                    self.tick
                 }
-            }
-            self.fire_due(&mut store, &mut watches)?;
-            for (project, run_id, flow) in free_runs(&store, &projects)? {
-                if self.max_runs.is_some_and(|max| mine.len() >= max) {
-                    break;
-                }
-                if mine.contains(&run_id) || broken.contains(&run_id) {
-                    continue;
-                }
-                // A run of a flow this daemon lacks is left for a process that has it.
-                let Some(flow) = flows.get(&(project, flow)) else {
-                    continue;
-                };
-                let (engine, flow, stop) = (self.engine.clone(), Arc::clone(flow), stop.clone());
-                mine.insert(run_id.clone());
-                tracing::info!(run = %run_id, flow = %flow.name, "executing run");
-                running.spawn(async move {
-                    let result = engine.resume_until(&flow, &run_id, stop).await;
-                    (run_id, result)
-                });
-            }
-            let wait = self.wait(&mut store)?;
+                wait => wait?,
+            };
             tokio::select! {
                 () = shutdown.cancelled() => {}
-                Some(done) = running.join_next() => {
-                    finished(done, &mut mine, &mut broken);
+                Some(done) = work.running.join_next() => {
+                    finished(done, &mut work.mine, &mut work.broken);
                 }
                 () = tokio::time::sleep(wait) => {}
             }
         }
-        tracing::info!(runs = running.len(), "daemon stopping");
-        store.stop_serving(&owner)?;
-        while let Some(done) = running.join_next().await {
-            finished(done, &mut mine, &mut broken);
+        tracing::info!(runs = work.running.len(), "daemon stopping");
+        work.store.stop_serving(&work.owner)?;
+        while let Some(done) = work.running.join_next().await {
+            finished(done, &mut work.mine, &mut work.broken);
         }
         if let Some(workers) = &self.engine.workers {
-            store.has_workers(workers.address(), &[], serving)?;
+            let address = workers.address();
+            work.store.has_workers(address, &[], work.serving)?;
         }
         Ok(())
+    }
+
+    /// Looks at the store once, starts what is due, and says how long to wait until the
+    /// next time.
+    fn look(
+        &self,
+        work: &mut Work,
+        flows: &BTreeMap<(String, String), Arc<Flow>>,
+    ) -> Result<Duration, Error> {
+        if work
+            .announced
+            .is_none_or(|at| at.elapsed() >= work.serving / 3)
+        {
+            let served = flows.keys().map(|(p, f)| (p.as_str(), f.as_str()));
+            work.store.serve_flows(&work.owner, served, work.serving)?;
+            work.announced = Some(Instant::now());
+            // Said again below.
+            work.present = None;
+        }
+        if let Some(workers) = &self.engine.workers {
+            let now = Some(workers.present());
+            if work.present != now {
+                let list = now.as_deref().unwrap_or_default();
+                let address = workers.address();
+                work.store.has_workers(address, list, work.serving)?;
+                work.present = now;
+            }
+        }
+        self.fire_due(&mut work.store, &mut work.watches)?;
+        for (project, run_id, flow) in free_runs(&work.store, &work.projects)? {
+            if self.max_runs.is_some_and(|max| work.mine.len() >= max) {
+                break;
+            }
+            if work.mine.contains(&run_id) || work.broken.contains(&run_id) {
+                continue;
+            }
+            // A run of a flow this daemon lacks is left for a process that has it.
+            let Some(flow) = flows.get(&(project, flow)) else {
+                continue;
+            };
+            let engine = self.engine.clone();
+            let (flow, stop) = (Arc::clone(flow), work.stop.clone());
+            work.mine.insert(run_id.clone());
+            tracing::info!(run = %run_id, flow = %flow.name, "executing run");
+            work.running.spawn(async move {
+                let result = engine.resume_until(&flow, &run_id, stop).await;
+                (run_id, result)
+            });
+        }
+        self.wait(&mut work.store)
     }
 
     fn fire_due(&self, store: &mut Store, watches: &mut Watches) -> Result<(), Error> {
@@ -267,6 +294,25 @@ impl Daemon {
         }
         Ok(wait)
     }
+}
+
+/// What a daemon has at hand while it works.
+struct Work {
+    store: Store,
+    projects: BTreeSet<String>,
+    stop: Shutdown,
+    running: JoinSet<(String, Result<RunReport, Error>)>,
+    /// The runs executing here.
+    mine: HashSet<String>,
+    /// The runs that could not be continued, which wait until the daemon restarts.
+    broken: HashSet<String>,
+    watches: Watches,
+    owner: String,
+    /// How long what the daemon says of itself counts.
+    serving: Duration,
+    announced: Option<Instant>,
+    /// The workers that the store was last told of.
+    present: Option<Vec<Present>>,
 }
 
 /// What the daemon remembers of the files that schedules watch, by project, flow and
