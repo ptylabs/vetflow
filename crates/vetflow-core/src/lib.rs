@@ -1,5 +1,6 @@
 //! The engine behind the `vetflow` crate, which re-exports all of it.
 
+mod backfill;
 mod budget;
 mod chain;
 pub mod channel;
@@ -32,6 +33,7 @@ mod wake;
 #[cfg(feature = "wasm")]
 mod wasm;
 
+pub use backfill::{Backfill, Covered, Interval};
 pub use budget::{Budget, BudgetEntry, Spent};
 pub use chain::Break;
 pub use daemon::Daemon;
@@ -63,6 +65,8 @@ pub use wasm::Wasm;
 pub enum Error {
     #[error("invalid flow {0}")]
     InvalidFlow(String),
+    #[error("invalid backfill, {0}")]
+    InvalidBackfill(String),
     #[error("invalid schedule {0}")]
     InvalidSchedule(String),
     #[error("no running process serves the flow {flow} of project {project}")]

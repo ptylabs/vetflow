@@ -19,6 +19,7 @@ import traceback
 import typing
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal, TypeVar, overload
 
@@ -586,6 +587,10 @@ def _some(names: list[str]) -> str:
     return ", ".join(names[:10]) + (f" and {more} more" if more > 0 else "")
 
 
+# The run params that say which interval a run covers.
+_INTERVAL = ("interval_start", "interval_end")
+
+
 class Flow:
     """A named set of tasks, up to ``max_parallel`` running at once.
 
@@ -654,6 +659,7 @@ class Flow:
         tz: str = "UTC",
         params: dict[str, Any] | None = None,
         on_overlap: Literal["skip", "wait", "allow"] = "skip",
+        interval: bool = False,
     ) -> Flow:
         """Starts a run whenever ``cron`` comes due in the time zone ``tz``,
         while ``vf.serve`` runs the flow. ``params`` are the run parameters.
@@ -663,6 +669,10 @@ class Flow:
         go, ``"wait"`` starts one run as soon as the flow is free, and
         ``"allow"`` starts a run anyway.
 
+        With ``interval`` each run also gets the params ``interval_start`` and
+        ``interval_end``, the time the schedule came due before and this time,
+        in the form that ``vf.backfill`` gives them.
+
         The cron expression has five fields, or six when the first one is
         seconds. Returns the flow, so calls can be chained.
         """
@@ -671,10 +681,12 @@ class Flow:
                 f"on_overlap must be 'skip', 'wait' or 'allow', not {on_overlap!r}"
             )
         params = params or {}
-        self._check_params(params)
-        self._schedules.append(
-            _Schedule(cron, tz, _json_text(params, "run parameters"), on_overlap)
-        )
+        if interval:
+            self._check_interval_params(params)
+        else:
+            self._check_params(params)
+        text = _json_text(params, "run parameters")
+        self._schedules.append(_Schedule(cron, tz, text, on_overlap, interval))
         return self
 
     def as_task(
@@ -703,6 +715,21 @@ class Flow:
     def to_mermaid(self) -> str:
         """The flow as a Mermaid graph, a node per task and an arrow per dependency."""
         return _core.to_mermaid(self)
+
+    def _check_interval_params(self, params: dict[str, Any]) -> None:
+        """Like ``_check_params`` for a run that also gets the two ends of its
+        interval, of which the tasks have to read at least one.
+        """
+        if given := [p for p in _INTERVAL if p in params]:
+            raise TypeError(f"{given[0]} is given by vetflow, leave it out")
+        read = {p for spec in self._specs for p in spec.from_params}
+        ends = [p for p in _INTERVAL if p in read]
+        if not ends:
+            raise TypeError(
+                f"flow {self.name} has no task that reads {' or '.join(_INTERVAL)},"
+                " so every run would do the same"
+            )
+        self._check_params(params | dict.fromkeys(ends))
 
     def _check_params(self, params: dict[str, Any]) -> None:
         """Raises ``TypeError`` unless ``params`` gives every run parameter a
@@ -839,6 +866,53 @@ def replay(
     return _report(_core.replay(flow, run_id, name, live, store))
 
 
+@dataclass(frozen=True)
+class Interval:
+    """One interval of ``vf.backfill`` and the run that covers it."""
+
+    start: str
+    end: str
+    run_id: str
+    state: str
+
+    @property
+    def ok(self) -> bool:
+        return self.state == "succeeded"
+
+
+def backfill(
+    flow: Flow,
+    start: date | str,
+    end: date | str,
+    /,
+    *,
+    every: str = "1d",
+    tz: str = "UTC",
+    parallel: int = 1,
+    force: bool = False,
+    store: str | os.PathLike[str] | None = None,
+    **params: Any,
+) -> list[Interval]:
+    """Runs the flow once for each interval from the day ``start`` to the day
+    ``end``, which is included, and returns every interval with its run.
+
+    Each run gets the parameters ``interval_start`` and ``interval_end``, such as
+    ``2026-11-01T00:00:00+01:00``, besides the other keyword arguments. ``every``
+    is the length of an interval, such as ``1d``, ``6h``, ``1w`` or ``1mo``.
+
+    Intervals that already have a succeeded run with the same parameters are left
+    alone unless ``force`` is set, and unfinished runs are continued, so calling
+    it again after a stop goes on where it was. A run that fails does not stop
+    the others.
+    """
+    if parallel < 1:
+        raise ValueError(f"parallel must be at least 1, not {parallel}")
+    flow._check_interval_params(params)
+    text = _json_text(params, "run parameters")
+    spec = _BackfillSpec(str(start), str(end), every, tz, text, parallel, force)
+    return [Interval(*row) for row in _core.backfill(flow, spec, store)]
+
+
 def _run(flow: Flow, store: Any, params: str, run_id: str | None) -> Report:
     return _report(_core.run(flow, params, store, run_id))
 
@@ -918,6 +992,20 @@ class _Schedule:
     tz: str
     params: str
     overlap: str
+    interval: bool
+
+
+@dataclass(frozen=True)
+class _BackfillSpec:
+    """What the Rust side reads from ``vf.backfill``, with parameters in JSON."""
+
+    start: str
+    end: str
+    every: str
+    tz: str
+    params: str
+    parallel: int
+    force: bool
 
 
 @dataclass(frozen=True)

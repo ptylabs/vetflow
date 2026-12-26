@@ -125,6 +125,23 @@ class _ScheduleSpec(Protocol):
     tz: str
     params: str
     overlap: str
+    interval: bool
+
+class _BackfillSpec(Protocol):
+    @property
+    def start(self) -> str: ...
+    @property
+    def end(self) -> str: ...
+    @property
+    def every(self) -> str: ...
+    @property
+    def tz(self) -> str: ...
+    @property
+    def params(self) -> str: ...
+    @property
+    def parallel(self) -> int: ...
+    @property
+    def force(self) -> bool: ...
 
 class _FlowSpec(Protocol):
     project: str
@@ -151,6 +168,9 @@ def replay(
     live: bool,
     store: str | PathLike[str] | None,
 ) -> tuple[str, str, list[tuple[str, str]], str]: ...
+def backfill(
+    flow: _FlowSpec, spec: _BackfillSpec, store: str | PathLike[str] | None
+) -> list[tuple[str, str, str, str]]: ...
 def serve(
     flows: list[_FlowSpec], store: str | PathLike[str] | None, max_runs: int | None
 ) -> None: ...

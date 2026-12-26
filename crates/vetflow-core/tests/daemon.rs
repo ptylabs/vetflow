@@ -77,6 +77,28 @@ async fn starts_runs_on_schedule_and_records_why() {
 }
 
 #[tokio::test]
+async fn a_schedule_can_give_each_run_the_interval_it_covers() {
+    let store = TempStore::new();
+    let flow = Flow::new("tick").task(Task::new("echo", |_| async { Ok(Value::Null) }));
+    let every_second = Schedule::cron("* * * * * *", "UTC").unwrap().interval();
+    let shutdown = CancellationToken::new();
+    let task = tokio::spawn(
+        daemon(&store)
+            .flow(flow, [every_second])
+            .run(shutdown.clone()),
+    );
+    wait_for(&store, "a scheduled run", |s| !finished_runs(s).is_empty()).await;
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
+
+    let s = Store::open(&store.0).unwrap();
+    let params = s.params(&finished_runs(&s)[0]).unwrap();
+    let at = |name: &str| -> jiff::Timestamp { params[name].as_str().unwrap().parse().unwrap() };
+    let length = at("interval_end").as_second() - at("interval_start").as_second();
+    assert_eq!(length, 1);
+}
+
+#[tokio::test]
 async fn continues_a_run_left_behind_by_a_crash() {
     let store = TempStore::new();
     let calls = Arc::new(AtomicUsize::new(0));

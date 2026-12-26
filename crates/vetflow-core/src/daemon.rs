@@ -180,6 +180,10 @@ impl Daemon {
                 if due > now.as_millisecond() {
                     continue;
                 }
+                let params = match Timestamp::from_millisecond(due) {
+                    Ok(at) => schedule.run_params_at(at),
+                    Err(_) => schedule.run_params().clone(),
+                };
                 let next = schedule.next_after(now).map(|t| t.as_millisecond());
                 let fired = store.fire_trigger(&Occurrence {
                     project: &flow.project,
@@ -187,7 +191,7 @@ impl Daemon {
                     name: &name,
                     due,
                     next,
-                    params: schedule.run_params(),
+                    params: &params,
                     overlap: schedule.overlap(),
                 })?;
                 match fired {

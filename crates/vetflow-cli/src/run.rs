@@ -16,7 +16,7 @@ pub fn parse_param(text: &str) -> std::result::Result<(String, String), String> 
 
 /// The params of the run, where one given on its own replaces the same one in
 /// the JSON object.
-pub fn params(json: Option<&str>, single: &[(String, String)]) -> Result<Value> {
+pub fn params(json: Option<&str>, single: &[(String, String)]) -> Result<Map<String, Value>> {
     let mut params: Map<String, Value> = match json {
         Some(json) => serde_json::from_str(json)
             .map_err(|err| format!("--params has to be a JSON object: {err}"))?,
@@ -25,7 +25,7 @@ pub fn params(json: Option<&str>, single: &[(String, String)]) -> Result<Value> 
     for (name, text) in single {
         params.insert(name.clone(), text.as_str().into());
     }
-    Ok(Value::Object(params))
+    Ok(params)
 }
 
 /// The project to start `flow` in, which only has to be given when several
@@ -58,6 +58,24 @@ fn not_served(flow: &str) -> String {
     )
 }
 
+/// Asks for the run and returns its id.
+pub fn create(
+    store: &mut Store,
+    project: &str,
+    flow: &str,
+    params: &Value,
+    alongside: bool,
+) -> Result<String> {
+    match store.start(project, flow, params, &control::actor(), alongside) {
+        Ok(run_id) => Ok(run_id),
+        Err(Error::NotServed { .. }) => Err(not_served(flow).into()),
+        Err(err @ Error::FlowBusy { .. }) => {
+            Err(format!("{err}. --alongside starts another one anyway").into())
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
 pub fn start(
     store: &mut Store,
     project: &str,
@@ -67,15 +85,7 @@ pub fn start(
     wait: bool,
     json: bool,
 ) -> Result {
-    let started = store.start(project, flow, params, &control::actor(), alongside);
-    let run_id = match started {
-        Ok(run_id) => run_id,
-        Err(Error::NotServed { .. }) => return Err(not_served(flow).into()),
-        Err(err @ Error::FlowBusy { .. }) => {
-            return Err(format!("{err}. --alongside starts another one anyway").into());
-        }
-        Err(err) => return Err(err.into()),
-    };
+    let run_id = create(store, project, flow, params, alongside)?;
     if wait {
         return watch::watch(store, Some(&run_id), json);
     }

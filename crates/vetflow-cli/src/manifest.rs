@@ -32,6 +32,8 @@ struct ScheduleEntry {
     params: toml::Table,
     #[serde(default)]
     on_overlap: OverlapEntry,
+    #[serde(default)]
+    interval: bool,
 }
 
 fn utc() -> String {
@@ -226,7 +228,14 @@ fn load(
             OverlapEntry::Allow => Overlap::Allow,
         };
         match Schedule::cron(&schedule.cron, &schedule.tz) {
-            Ok(cron) => schedules.push(cron.params(params).on_overlap(overlap)),
+            Ok(cron) => {
+                let cron = cron.params(params).on_overlap(overlap);
+                schedules.push(if schedule.interval {
+                    cron.interval()
+                } else {
+                    cron
+                });
+            }
             Err(err) => problems.push(at(Some(entry.span()), &err.to_string())),
         }
     }
@@ -343,6 +352,7 @@ cron = "0 3 * * *"
 tz = "Europe/Madrid"
 params = { target = "offsite" }
 on_overlap = "wait"
+interval = true
 
 [[task]]
 name = "dump"

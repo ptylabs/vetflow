@@ -94,19 +94,17 @@ itself.
 
 ## Backfills
 
-Until vetflow has a backfill command, a backfill is a loop of runs. Run them
-one after the other, so they do not compete with each other or with the
-daemon for the same API.
+A backfill runs the flow once for each day of a range, one after the other, so
+the runs do not compete with each other or with the daemon for the same API.
 
 ```python
-start, end = date(2026, 11, 1), date(2026, 11, 30)
-day = start
-while day <= end:
-    report = vf.run(flow, day=day.isoformat(), folder="/srv/sales")
-    print(day, report.state)
-    day += timedelta(days=1)
+days = vf.backfill(flow, "2026-11-01", "2026-11-30", folder="/srv/sales")
+print([day.start for day in days if not day.ok])
 ```
 
-Each run is an ordinary run, with its own history, and a day that fails can be
-retried on its own later. Because every load replaces the rows of its day, a
-backfill over days that were already loaded does no harm.
+Each run gets its day in the parameters `interval_start` and `interval_end`,
+which the flow has to use in place of a `day` of its own, and a schedule gives
+the same two with `interval=True`. Each one is an ordinary run with its own
+history. Days that already have a succeeded run are left out, so calling it
+again tries only those that failed, and `force=True` runs them all. Because
+every load replaces the rows of its day, loading one twice does no harm.
