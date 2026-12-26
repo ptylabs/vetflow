@@ -168,6 +168,27 @@ CREATE TABLE active_runs (
     lease_until  INTEGER NOT NULL DEFAULT 0 -- unix ms, free once it has passed
 );
 
+-- The slots of each pool that running tasks have. One counts while the lease of
+-- its run lasts, so those of a process that died are free again.
+CREATE TABLE pool_slots (
+    pool    TEXT NOT NULL,
+    run_id  TEXT NOT NULL REFERENCES active_runs(run_id) ON DELETE CASCADE,
+    task    TEXT NOT NULL,
+    PRIMARY KEY (run_id, task)
+);
+CREATE INDEX pool_slots_by_pool ON pool_slots(pool);
+
+-- The runs with a task that waits for a slot, in the order they get one. A run
+-- keeps saying that it waits, and loses its turn when it no longer does.
+CREATE TABLE pool_waits (
+    pool     TEXT NOT NULL,
+    run_id   TEXT NOT NULL REFERENCES active_runs(run_id) ON DELETE CASCADE,
+    task     TEXT NOT NULL,                 -- the first of its tasks that waits
+    since    INTEGER NOT NULL,              -- unix ms
+    seen_at  INTEGER NOT NULL,              -- unix ms
+    PRIMARY KEY (pool, run_id)
+);
+
 -- When each schedule of a flow fires next. Starting a run and moving due_at
 -- forward happen in one transaction, so an occurrence starts one run at most.
 CREATE TABLE triggers (

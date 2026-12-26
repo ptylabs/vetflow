@@ -17,7 +17,7 @@ use crate::hooks::Hook;
 use crate::labels::{self, Labels};
 use crate::verify::Verifier;
 use crate::{
-    Budget, Error, Journal, Logger, OnReject, Policy, RunReport, RunState, Secret, SecretRef,
+    Budget, Error, Journal, Logger, OnReject, Policy, Pool, RunReport, RunState, Secret, SecretRef,
     Spawner, Verdict, VerifyCtx, shape,
 };
 
@@ -342,6 +342,7 @@ pub struct Task {
     pub(crate) retries: u32,
     pub(crate) retry_delay: Duration,
     pub(crate) timeout: Option<Duration>,
+    pub(crate) pool: Option<Pool>,
     pub(crate) budget: Option<Budget>,
     pub(crate) cache: bool,
     pub(crate) version: String,
@@ -383,6 +384,7 @@ impl Task {
             retries: 0,
             retry_delay: Duration::from_millis(200),
             timeout: None,
+            pool: None,
             budget: None,
             cache: false,
             version: "1".into(),
@@ -539,6 +541,14 @@ impl Task {
 
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    /// Makes each attempt take a slot of the pool while it runs. It waits as
+    /// `pending` when none is free, which does not count against its timeout.
+    /// Verifiers and answers from the cache take no slot.
+    pub fn pool(mut self, pool: Pool) -> Self {
+        self.pool = Some(pool);
         self
     }
 
@@ -764,6 +774,7 @@ impl Task {
                 self.budget.is_some(),
                 "a budget, which goes on the flow itself",
             ),
+            (self.pool.is_some(), "a pool"),
             (self.cache, "a cache entry"),
             (!self.secrets.is_empty(), "secrets"),
             (!self.verifiers.is_empty(), "verifiers"),
@@ -1081,6 +1092,9 @@ impl Flow {
         for task in &self.tasks {
             let name = &task.name;
             if let Some(why) = task.budget.as_ref().and_then(Budget::unfit) {
+                return invalid(format!("task `{name}` has {why}"));
+            }
+            if let Some(why) = task.pool.as_ref().and_then(Pool::unfit) {
                 return invalid(format!("task `{name}` has {why}"));
             }
             if task.after_any.iter().any(Vec::is_empty) {

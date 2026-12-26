@@ -15,6 +15,7 @@ mod keys;
 mod labels;
 mod location;
 mod logs;
+mod pool;
 mod process;
 #[cfg(target_os = "linux")]
 mod proxy;
@@ -44,6 +45,7 @@ pub use keys::KeyLocation;
 pub use labels::Policy;
 pub use location::{default_store, older_default_stores};
 pub use logs::{LogEntry, Logger};
+pub use pool::{Pool, PoolWait};
 pub use process::{Allow, Process};
 pub use replay::{Replay, ReplayInfo};
 pub use schedule::{Overlap, Schedule};

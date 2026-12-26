@@ -16,7 +16,7 @@ use crate::journal::{Call, NewStep, StepEntry};
 use crate::keys::{self, Key, KeyLocation};
 use crate::logs::{LogEntry, LogLine};
 use crate::verify::{NewVerdict, Usage, Verdict, VerdictEntry};
-use crate::{Error, Overlap, Replay, ReplayInfo, RunState, TaskState, schema};
+use crate::{Error, Overlap, Replay, ReplayInfo, RunState, TaskState, pool, schema};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -288,7 +288,7 @@ pub(crate) struct Transition<'a> {
 }
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
     /// The store file, `None` for a store in memory.
     path: Option<PathBuf>,
     /// The master key once read or created, see `keys.rs`.
@@ -712,6 +712,9 @@ impl Store {
              WHERE run_id = ?1 AND lease_until <= ?4",
             params![run_id, owner, now.saturating_add(millis(ttl)), now],
         )?;
+        if taken == 1 {
+            pool::forget(&self.conn, run_id)?;
+        }
         Ok(taken == 1)
     }
 
@@ -731,10 +734,13 @@ impl Store {
 
     /// Gives a run back so that any process can continue it at once.
     pub(crate) fn release_run(&self, run_id: &str, owner: &str) -> Result<(), Error> {
-        self.conn.execute(
+        let released = self.conn.execute(
             "UPDATE active_runs SET owner = NULL, lease_until = 0 WHERE run_id = ?1 AND owner = ?2",
             [run_id, owner],
         )?;
+        if released == 1 {
+            pool::forget(&self.conn, run_id)?;
+        }
         Ok(())
     }
 

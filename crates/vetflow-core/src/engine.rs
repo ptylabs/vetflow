@@ -481,6 +481,8 @@ struct Exec<'f> {
     slots: Vec<Slot>,
     outputs: Vec<Option<Value>>,
     paused: bool,
+    /// Pools that had no slot for this run the last time it asked.
+    full_pools: HashSet<String>,
     /// Whether the run's last recorded state is `waiting`.
     waiting: bool,
     run_cancelled: bool,
@@ -565,6 +567,7 @@ impl<'f> Exec<'f> {
             slots: (0..n).map(|_| Slot::fresh()).collect(),
             outputs: vec![None; n],
             paused: false,
+            full_pools: HashSet::new(),
             waiting: false,
             run_cancelled: false,
             ended_early: false,
@@ -1285,6 +1288,7 @@ impl<'f> Exec<'f> {
     }
 
     fn launch_ready(&mut self) -> Result<(), Error> {
+        self.full_pools.clear();
         let mut pos = 0;
         while pos < self.plan.order.len() && self.running.len() < self.flow.max_parallel {
             let i = self.plan.order[pos];
@@ -2108,6 +2112,10 @@ impl<'f> Exec<'f> {
         if !self.admit(i, next_attempt)? {
             return Ok(());
         }
+        let pool = task.pool.as_ref();
+        if pool.is_some_and(|pool| self.full_pools.contains(&pool.name)) {
+            return Ok(());
+        }
         if !task.after_any.is_empty() && self.nodes[i].instance_of.is_none() {
             self.nodes[i].had = self.succeeded_of(i);
         }
@@ -2140,6 +2148,14 @@ impl<'f> Exec<'f> {
                 SCHEDULER,
                 Some(&hash),
             )?;
+            return Ok(());
+        }
+        if let Some(pool) = pool
+            && !self
+                .store
+                .enter_pool(pool, &self.run_id, &self.nodes[i].name)?
+        {
+            self.full_pools.insert(pool.name.clone());
             return Ok(());
         }
         let feedback = match task.on_reject {
@@ -2354,6 +2370,9 @@ impl<'f> Exec<'f> {
         else {
             return Err(Error::Corrupt("finished task was not running".into()));
         };
+        if checking.is_none() && self.nodes[i].task.pool.is_some() {
+            self.store.leave_pool(&self.run_id, &self.nodes[i].name)?;
+        }
         // The attempt's lines go in before how it ended, so that whoever
         // follows the log and sees the end has every line already.
         self.save_logs()?;
