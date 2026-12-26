@@ -127,7 +127,9 @@ git config core.hooksPath .githooks
 The `spec` group checks the TLA+ models in `spec/` with TLC. They describe
 how processes share a run through the store, with its lease, crashes,
 retries and the decisions people send on waiting tasks, and TLC tries every
-order those steps can happen in. A change to that protocol, such as a new
+order those steps can happen in. `Worker.tla` does the same for what a daemon and
+the workers on other machines say to each other, when connections are cut and
+workers disappear and come back. A change to that protocol, such as a new
 write from the engine or a new way to take a run, should change the model in
 the same pull request. Every configuration of a model must pass, except its
 `Broken` one, which turns one safeguard off and must fail, so the model keeps
