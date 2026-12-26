@@ -10,11 +10,17 @@ pub fn default_store() -> Result<PathBuf, Error> {
     if let Some(path) = std::env::var_os("VETFLOW_STORE").filter(|p| !p.is_empty()) {
         return Ok(PathBuf::from(path));
     }
+    Ok(user_folder()?.join(store_file_name(STORE_FORMAT)))
+}
+
+/// The folder where vetflow keeps what is of the user and not of a project,
+/// created readable only by them on Unix.
+pub fn user_folder() -> Result<PathBuf, Error> {
     let folder = data_folder()?.join("vetflow");
     create_private_folder(&folder).map_err(|err| {
         Error::StoreLocation(format!("cannot create {}: {err}", folder.display()))
     })?;
-    Ok(folder.join(store_file_name(STORE_FORMAT)))
+    Ok(folder)
 }
 
 /// Default stores of earlier formats in the data folder, oldest first.

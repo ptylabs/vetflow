@@ -33,7 +33,7 @@ pub const PROTOCOL_VERSIONS: &[u32] = &[2];
 const NOISE: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
 const BOOTSTRAP: &str = "vetflow-runner";
 /// The most a Noise frame can hold, and the room its tag takes.
-const MAX_FRAME: usize = 65535;
+pub(crate) const MAX_FRAME: usize = 65535;
 const TAG: usize = 16;
 const CHUNK: usize = MAX_FRAME - TAG - 1;
 /// Limit: one message may be up to 64 MiB, so a broken peer cannot make the
@@ -162,13 +162,13 @@ pub(crate) fn new_token() -> [u8; 32] {
     token
 }
 
-fn params() -> NoiseParams {
+pub(crate) fn params() -> NoiseParams {
     NOISE.parse().expect("a valid Noise pattern")
 }
 
 pub struct Channel<S> {
-    stream: S,
-    noise: TransportState,
+    pub(crate) stream: S,
+    pub(crate) noise: TransportState,
     /// The protocol version both sides agreed on.
     pub version: u32,
 }
@@ -335,7 +335,10 @@ where
     })
 }
 
-fn read_handshake(noise: &mut HandshakeState, frame: &[u8]) -> Result<Vec<u8>, ChannelError> {
+pub(crate) fn read_handshake(
+    noise: &mut HandshakeState,
+    frame: &[u8],
+) -> Result<Vec<u8>, ChannelError> {
     let mut payload = vec![0; MAX_FRAME];
     let len = noise
         .read_message(frame, &mut payload)
@@ -348,6 +351,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     /// Sends one message. Its plaintext is zeroed once encrypted, since it
     /// may hold secrets.
     pub async fn send(&mut self, message: &Message) -> Result<(), ChannelError> {
+        self.send_json(message).await
+    }
+
+    pub(crate) async fn send_json(&mut self, message: &impl Serialize) -> Result<(), ChannelError> {
         let mut plain = serde_json::to_vec(message)?;
         let result = self.send_bytes(&plain).await;
         plain.zeroize();
@@ -429,6 +436,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     /// Receives the next message, or `None` once the other side has closed
     /// the channel between messages.
     pub async fn recv(&mut self) -> Result<Option<Message>, ChannelError> {
+        self.recv_json().await
+    }
+
+    pub(crate) async fn recv_json<T: DeserializeOwned>(
+        &mut self,
+    ) -> Result<Option<T>, ChannelError> {
         let mut message = Vec::new();
         let mut plain = vec![0; MAX_FRAME];
         loop {
@@ -457,11 +470,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     }
 }
 
-fn refused(why: &str) -> ChannelError {
+pub(crate) fn refused(why: &str) -> ChannelError {
     ChannelError::Refused(why.into())
 }
 
-async fn write_frame<S: AsyncWrite + Unpin>(stream: &mut S, frame: &[u8]) -> std::io::Result<()> {
+pub(crate) async fn write_frame<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    frame: &[u8],
+) -> std::io::Result<()> {
     let len = u16::try_from(frame.len()).expect("frames fit in 64 KiB");
     stream.write_all(&len.to_be_bytes()).await?;
     stream.write_all(frame).await?;
@@ -469,7 +485,9 @@ async fn write_frame<S: AsyncWrite + Unpin>(stream: &mut S, frame: &[u8]) -> std
 }
 
 /// The next frame, or `None` when the stream ends before one begins.
-async fn read_frame<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<Option<Vec<u8>>> {
+pub(crate) async fn read_frame<S: AsyncRead + Unpin>(
+    stream: &mut S,
+) -> std::io::Result<Option<Vec<u8>>> {
     let mut len = [0; 2];
     match stream.read_exact(&mut len).await {
         Ok(_) => {}
@@ -488,11 +506,11 @@ fn closed(err: &std::io::Error) -> bool {
     matches!(err.kind(), UnexpectedEof | ConnectionReset | BrokenPipe)
 }
 
-fn to_hex(bytes: &[u8]) -> String {
+pub(crate) fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn from_hex(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn from_hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
     }

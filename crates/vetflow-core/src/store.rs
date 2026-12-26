@@ -312,6 +312,8 @@ pub struct Store {
     path: Option<PathBuf>,
     /// The master key once read or created, see `keys.rs`.
     master: std::cell::OnceCell<Key>,
+    /// See [`Store::without_key`].
+    keyless: bool,
     /// The blob-id key once opened.
     id_key: std::cell::OnceCell<Key>,
 }
@@ -334,8 +336,17 @@ impl Store {
             conn,
             path: (!in_memory).then(|| path.to_path_buf()),
             master: std::cell::OnceCell::new(),
+            keyless: false,
             id_key: std::cell::OnceCell::new(),
         })
+    }
+
+    /// The store without its master key, as someone who does not have it sees it.
+    /// States, times and costs can be read, and parameters, outputs, logs and
+    /// reasons cannot.
+    pub fn without_key(mut self) -> Self {
+        self.keyless = true;
+        self
     }
 
     /// The store's id and its sealed blob-id key, once a master key exists.
@@ -353,6 +364,9 @@ impl Store {
     pub(crate) fn master(&self) -> Result<&Key, Error> {
         if let Some(master) = self.master.get() {
             return Ok(master);
+        }
+        if self.keyless {
+            return Err(Error::Key("only its metadata may be read".into()));
         }
         let master = match self.store_key_row()? {
             Some((store_id, id_key)) => self.find_master(&store_id, &id_key)?,
