@@ -257,10 +257,15 @@ the task's cache key, while the key and the price are not, since they change
 nothing in what the model is asked. `max_tokens` caps the length of the
 answer, 1024 by default.
 
+A judge counts for the limits of its service when it is given a
+[pool](tasks.md#limits-shared-between-runs), as in `pool=vf.pool("anthropic",
+slots=4)`. It can be the one its task runs in, since the task leaves its slot
+before it is checked. An answer that is already stored waits for nothing.
+
 ## What is stored
 
 Every verdict is stored with the verifier's name, whether it passed, its
-feedback and how long it took.
+feedback and how long it took, without the time it waited for a pool.
 
 The call of a judge is stored as a [step](steps.md) of the task it checks,
 named after the judge, such as `judge/ask`. It keeps the question, the answer,

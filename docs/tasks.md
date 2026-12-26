@@ -569,7 +569,8 @@ pool it waits for. That wait does not count against its `timeout`. Runs take
 turns, so one with a thousand tasks in a pool does not hold back another one
 until it ends. A slot is free again when the attempt ends, however it does.
 When its process dies, the slot is freed once nobody has renewed the run for 30
-seconds. Verifiers and answers from the cache take no slot.
+seconds. Answers from the cache take no slot, and a task has left its own by the
+time its verifiers run.
 
 A task that makes many calls should not hold a slot from beginning to end. It
 can take a turn for each call instead, inside [its step](steps.md), so an
@@ -590,6 +591,11 @@ def translate(ctx: vf.Context, pages: list[str]) -> list[str]:
 for a turn does not count against the `timeout` either, though it does against a
 [budget](budgets.md) of time. Take one turn at a time, since a call that waits
 while it holds the last slot of the same pool never gets another.
+
+[Judges](verification.md#judges) often ask the same service as the tasks they
+check. `vf.judge(..., pool=openai)` makes each question wait for its turn like
+any other call, and a verifier in Rust does it with `check.turn(&openai).await?`
+inside its step.
 
 ## Task states
 

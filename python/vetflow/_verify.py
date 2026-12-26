@@ -5,15 +5,17 @@ every verdict.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import inspect
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import pydantic
 
 from vetflow import _core
+from vetflow._pool import Pool
 
 
 class Feedback(list[str]):
@@ -41,8 +43,21 @@ class _Check:
         self.hint = hint
         # The outputs of the tasks it ran after, by task name.
         self.inputs = inputs
-        # Stores its calls to a model as steps of the task.
+        # Stores its calls to a model as steps of the task, and takes their turns
+        # in pools.
         self.calls = calls
+
+    @contextlib.contextmanager
+    def turn(self, pool: Pool | None) -> Iterator[None]:
+        """Holds a slot of ``pool`` for the ``with`` block, if there is one."""
+        if pool is None:
+            yield
+            return
+        turn = self.calls.take_turn(pool)
+        try:
+            yield
+        finally:
+            turn.leave()
 
 
 class Verifier:

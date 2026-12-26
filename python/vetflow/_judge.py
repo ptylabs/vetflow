@@ -9,11 +9,13 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from vetflow import _core
+from vetflow._pool import Pool
 from vetflow._verify import Verifier, _Check
 from vetflow.secret import SecretRef, env
 
@@ -126,6 +128,7 @@ def judge(
     *,
     sees: Iterable[str] = (),
     name: str = "judge",
+    pool: Pool | None = None,
 ) -> Verifier:
     """A verifier that asks ``model`` a yes or no question about the output,
     and passes when the answer is yes. The model's reason is the feedback of
@@ -134,7 +137,8 @@ def judge(
     The model sees the output and, from ``sees``, the outputs of the tasks
     this one runs after, so it can compare a summary with its source. It sees
     nothing else. ``name`` is how its verdicts are stored, and two judges on
-    one task need different names.
+    one task need different names. With a ``pool`` each question waits for a
+    slot of it, like a call inside ``ctx.turn``.
 
     For the policies of ``vf.deny`` it sends that to ``anthropic``, to
     ``openai``, or to the host of the model's ``base_url``.
@@ -145,6 +149,8 @@ def judge(
         )
     if not question.strip():
         raise ValueError("vf.judge needs a question")
+    if pool is not None and not isinstance(pool, Pool):
+        raise TypeError(f"vf.judge: pool takes vf.pool(...), not {pool!r}")
     sees = list(sees)
     ask = _ask_anthropic if model.provider == "anthropic" else _ask_openai
 
@@ -155,7 +161,7 @@ def judge(
         if isinstance(step, str):
             answer = json.loads(step)
         else:
-            answer = _make_call(step, ask, model, prompt)
+            answer = _make_call(step, check.turn(pool), ask, model, prompt)
         return None if answer["pass"] else answer["reason"]
 
     # The key and the price change nothing in what the model is asked.
@@ -166,13 +172,15 @@ def judge(
 
 def _make_call(
     step: _core.OpenStep,
+    turn: AbstractContextManager[None],
     ask: Callable[[JudgeModel, str], _Answer],
     model: JudgeModel,
     prompt: str,
 ) -> dict[str, Any]:
-    """Asks the model and stores its answer in ``step``."""
+    """Asks the model once its ``turn`` comes and stores its answer in ``step``."""
     try:
-        reply, usage = ask(model, prompt)
+        with turn:
+            reply, usage = ask(model, prompt)
         if usage is not None:
             step.record_usage(*usage, _cost(model, *usage))
         answer = _answer(model, reply)
