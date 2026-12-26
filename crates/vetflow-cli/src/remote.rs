@@ -598,6 +598,7 @@ mod tests {
     }
 
     const LOOK: &[&str] = &[
+        "workers",
         "flows",
         "schedules",
         "runs --state failed",
@@ -611,6 +612,8 @@ mod tests {
         "ps",
     ];
     const OPERATE: &[&str] = &[
+        "workers --retire ann",
+        "workers --return ann",
         "run etl",
         "backfill etl --from 2026-01-01 --to 2026-01-02",
         "event paid",
