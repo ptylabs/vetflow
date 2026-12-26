@@ -12,13 +12,23 @@ const WIDTH: usize = 60;
 
 /// One attempt of a task, in Unix milliseconds.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-struct Attempt {
-    started_at: i64,
+pub struct Attempt {
+    pub started_at: i64,
     /// `None` while it runs.
-    ended_at: Option<i64>,
+    pub ended_at: Option<i64>,
     /// The state that ended it, such as `done`, `failed` or, when it is tried
     /// again, `pending`.
     ended_as: Option<String>,
+}
+
+impl Attempt {
+    /// Whether it neither failed nor had its output rejected.
+    pub fn went_well(&self) -> bool {
+        !matches!(
+            self.ended_as.as_deref(),
+            Some("failed" | "pending" | "cancelled")
+        )
+    }
 }
 
 pub fn timeline(store: &Store, run: &str, all: bool, json: bool) -> Result {
@@ -28,7 +38,7 @@ pub fn timeline(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let now = now_ms();
     let run = view::run(&history, now);
     let (rows, hidden) = rows(&history, all, now);
-    let (start, end) = span(&run, now);
+    let (start, end) = span(&history, now);
     if json {
         let tasks: Vec<_> = rows
             .iter()
@@ -58,14 +68,19 @@ pub fn timeline(store: &Store, run: &str, all: bool, json: bool) -> Result {
 /// large mapped tasks.
 pub fn text(history: &[HistoryEntry], now: i64, columns: usize) -> String {
     let (rows, _) = rows(history, false, now);
-    let (start, end) = span(&view::run(history, now), now);
+    let (start, end) = span(history, now);
     draw(&rows, start, end, bar_width(&rows, columns))
 }
 
-/// When the scale of the bars starts and ends.
-fn span(run: &view::RunRow, now: i64) -> (i64, i64) {
-    let start = run.started_at.unwrap_or(now);
-    (start, run.finished_at.unwrap_or(now))
+/// When the scale of the bars starts and ends. A run that waits or is paused adds
+/// nothing to draw, so its scale ends with the last thing that happened.
+pub fn span(history: &[HistoryEntry], now: i64) -> (i64, i64) {
+    let run = view::run(history, now);
+    let mut attempts = attempts(history).into_values().flatten();
+    let running = attempts.any(|attempt| attempt.ended_at.is_none());
+    let last = history.last().map_or(now, |entry| entry.at);
+    let end = if running { now } else { last };
+    (run.started_at.unwrap_or(now), end)
 }
 
 /// The tasks to draw with their attempts, and how many are left out.
@@ -86,7 +101,7 @@ fn rows(history: &[HistoryEntry], all: bool, now: i64) -> (Vec<(String, Vec<Atte
 }
 
 /// The attempts of each task, oldest first.
-fn attempts(history: &[HistoryEntry]) -> BTreeMap<&str, Vec<Attempt>> {
+pub fn attempts(history: &[HistoryEntry]) -> BTreeMap<&str, Vec<Attempt>> {
     let mut tasks: BTreeMap<&str, Vec<Attempt>> = BTreeMap::new();
     for entry in history {
         let Some(task) = entry.task.as_deref() else {
@@ -136,11 +151,7 @@ fn draw(rows: &[(String, Vec<Attempt>)], start: i64, end: i64, width: usize) -> 
         for attempt in attempts {
             let ended_at = attempt.ended_at.unwrap_or(end);
             took += ended_at - attempt.started_at;
-            let went_well = !matches!(
-                attempt.ended_as.as_deref(),
-                Some("failed" | "pending" | "cancelled")
-            );
-            let mark = if went_well { '█' } else { '░' };
+            let mark = if attempt.went_well() { '█' } else { '░' };
             // An attempt too short to see still gets a column.
             let first = column(attempt.started_at).min(width - 1);
             let last = column(ended_at).max(first + 1);
@@ -205,6 +216,14 @@ mod tests {
             "",
         ];
         assert_eq!(drawn, expected.join("\n"));
+    }
+
+    #[test]
+    fn the_scale_only_grows_while_something_runs() {
+        let mut history = vec![entry("a", "running", 1_000), entry("a", "waiting", 3_000)];
+        assert_eq!(span(&history, 90_000).1, 3_000);
+        history.push(entry("b", "running", 4_000));
+        assert_eq!(span(&history, 90_000).1, 90_000);
     }
 
     #[test]
