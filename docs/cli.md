@@ -114,7 +114,8 @@ as the error of its last attempt, and for each output a verifier rejected, with 
 attempt and the feedback. When some output came from the cache, a CACHE column
 says `hit` for the tasks that did not have to run, which is `cached` in
 `--json`. When a task handles [labelled data](labels.md), a LABELS column says
-which labels. When the verifiers or the [steps](steps.md) of a task recorded
+which labels, and a WORKER column says which
+[other machine](workers.md) ran a task. When the verifiers or the [steps](steps.md) of a task recorded
 what they used, `show` also gives the tokens and the cost for each task and for
 the whole run, rejected attempts included. A call that a task makes outside a
 step is not counted, since vetflow does not see it. When a task or the flow has

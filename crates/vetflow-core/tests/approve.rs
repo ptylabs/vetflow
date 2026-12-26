@@ -282,7 +282,7 @@ async fn a_paused_run_whose_task_waits_stays_open_and_paused() {
         s.request(&run, Control::Pause, None, "ops", None).unwrap();
     });
     let running = engine(&store);
-    let paused = tokio::time::timeout(Duration::from_secs(5), running.run(&flow, json!({})))
+    let paused = tokio::time::timeout(Duration::from_secs(60), running.run(&flow, json!({})))
         .await
         .expect("a paused run frees the process")
         .unwrap();

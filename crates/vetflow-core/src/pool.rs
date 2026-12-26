@@ -335,7 +335,7 @@ impl Turns {
         waited.before + waited.since.map_or(Duration::ZERO, |since| since.elapsed())
     }
 
-    pub(crate) fn start_waiting(&self) -> Waiting {
+    fn start_waiting(&self) -> Waiting {
         let mut waited = lock(&self.0.waited);
         waited.waiting += 1;
         waited.since.get_or_insert_with(Instant::now);
@@ -343,7 +343,7 @@ impl Turns {
     }
 }
 
-pub(crate) struct Waiting(Arc<OfAttempt>);
+struct Waiting(Arc<OfAttempt>);
 
 impl Drop for Waiting {
     fn drop(&mut self) {

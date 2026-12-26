@@ -36,6 +36,8 @@ pub(crate) enum Retry {
     /// After the delay of the task, which grows with each failure.
     WithBackoff,
     After(Duration),
+    /// The worker that ran it was lost, which is no fault of the task.
+    Elsewhere,
 }
 
 impl TaskError {

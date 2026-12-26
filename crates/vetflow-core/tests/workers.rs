@@ -20,8 +20,8 @@ mod common;
 use common::TempStore;
 use vetflow_core::remote::{self, Guest, Identity, Known, PublicKey, Role};
 use vetflow_core::{
-    CancellationToken, Control, Daemon, Engine, Error, Flow, RunState, SecretRef, Spawned, Store,
-    Task, TaskError, TaskState, Verdict, Worker, Workers,
+    CancellationToken, Control, Daemon, Engine, Error, Flow, Map, RunState, SecretRef, Spawned,
+    Store, Task, TaskError, TaskState, Verdict, Worker, Workers,
 };
 
 /// A daemon and the keys of the machines that may work for it.
@@ -133,6 +133,17 @@ impl Shop {
         self.until(text, |s| log(s, run, task).contains(text)).await;
     }
 
+    /// Waits until the task is free again because of that.
+    async fn until_lost(&self, run: &str, worker: &str) {
+        let reason = format!("the worker {worker} was lost");
+        self.until(&reason, |s| {
+            let history = s.history(run).unwrap();
+            let last = history.iter().rfind(|h| h.task.as_deref() == Some("train"));
+            last.is_some_and(|h| h.state == "pending" && h.reason.as_ref() == Some(&reason))
+        })
+        .await;
+    }
+
     async fn close(self) {
         self.stop.cancel();
         self.daemon.await.unwrap().unwrap();
@@ -147,6 +158,14 @@ fn log(store: &Store, run: &str, task: &str) -> String {
     let lines = store.logs(run, task, None, 0).unwrap();
     let lines: Vec<String> = lines.into_iter().map(|entry| entry.line).collect();
     lines.join("\n")
+}
+
+/// The workers that had each attempt.
+fn ran_on(store: &Store, run: &str, task: &str) -> Vec<String> {
+    let history = store.history(run).unwrap();
+    let of_task = history.iter().filter(|h| h.task.as_deref() == Some(task));
+    let names = of_task.filter_map(|h| h.actor.strip_prefix("worker:"));
+    names.map(String::from).collect()
 }
 
 fn state_of(store: &Store, run: &str, task: &str) -> TaskState {
@@ -242,7 +261,8 @@ async fn a_task_runs_there_and_everything_about_it_is_kept_here() {
     let plots = store.output(&run, "plot").unwrap().unwrap();
     assert_eq!(plots, json!([["loss", "here"]]));
     let log = log(&store, &run, "train");
-    assert!(log.contains("runs on the worker ann"), "{log}");
+    assert_eq!(ran_on(&store, &run, "train"), ["ann"]);
+    assert_eq!(ran_on(&store, &run, "data"), [""; 0]);
     assert!(log.contains("the key is [redacted]"), "{log}");
     let history = store.history(&run).unwrap();
     let reasons: Vec<String> = history.into_iter().filter_map(|h| h.reason).collect();
@@ -287,14 +307,13 @@ async fn turning_a_worker_off_halfway_starts_its_task_on_another() {
     let run = shop.start(json!({})).await;
     shop.until_logged(&run, "train", "half done").await;
     first.abort();
-    shop.until_logged(&run, "train", "the worker ann was lost")
-        .await;
+    shop.until_lost(&run, "ann").await;
     let second = shop.hire(&shop.bob, half_done(Arc::clone(&calls), false));
     assert_eq!(shop.end(&run).await, RunState::Succeeded);
     let store = shop.see();
     assert_eq!(store.output(&run, "train").unwrap(), Some(json!(0)));
     assert_eq!(calls.load(Ordering::Relaxed), 1, "the call was stored");
-    assert!(log(&store, &run, "train").contains("runs on the worker bob"));
+    assert_eq!(ran_on(&store, &run, "train"), ["ann", "bob"]);
     second.abort();
     shop.close().await;
 }
@@ -316,8 +335,7 @@ async fn a_worker_that_goes_quiet_is_taken_for_lost() {
     let task = json!({ "project": "default", "flow": "models", "task": "train", "version": "1" });
     let join = json!({ "type": "join", "takes": ["gpu"], "tasks": [task] });
     quiet.send(&join).await.unwrap();
-    shop.until_logged(&run, "train", "the worker ann was lost")
-        .await;
+    shop.until_lost(&run, "ann").await;
     let worker = shop.hire(&shop.bob, half_done(Arc::default(), false));
     assert_eq!(shop.end(&run).await, RunState::Succeeded);
     worker.abort();
@@ -505,8 +523,7 @@ async fn what_cannot_travel_fails_the_task_and_never_repeats_it() {
     ] {
         let reason = reason_of(&store, &run, task);
         assert!(reason.contains(why), "{task}: {reason}");
-        let starts = log(&store, &run, task).matches("runs on").count();
-        assert_eq!(starts, 1, "{task}");
+        assert_eq!(ran_on(&store, &run, task), ["ann"], "{task}");
     }
     worker.abort();
     shop.close().await;
@@ -519,16 +536,17 @@ async fn a_task_that_brings_down_every_worker_ends_up_failing() {
     for turn in 1..=3 {
         let calls = Arc::new(AtomicUsize::new(0));
         let worker = shop.hire(&shop.ann, half_done(calls, true));
-        let lost = |s: &Store| log(s, &run, "train").matches("was lost").count();
         let begun = |s: &Store| log(s, &run, "train").matches("half done").count();
         shop.until("the task to start", |s| begun(s) == turn).await;
         worker.abort();
-        shop.until("the worker to be missed", |s| lost(s) == turn)
-            .await;
+        if turn < 3 {
+            shop.until_lost(&run, "ann").await;
+        }
     }
     assert_eq!(shop.end(&run).await, RunState::Failed);
     let reason = reason_of(&shop.see(), &run, "train");
-    assert_eq!(reason, "3 workers were lost while they ran it");
+    assert_eq!(reason, "the worker ann was lost");
+    assert_eq!(ran_on(&shop.see(), &run, "train"), ["ann"; 3]);
     shop.close().await;
 }
 
@@ -560,6 +578,42 @@ async fn a_task_waits_for_a_worker_with_the_same_code_and_a_key_that_may_work() 
     for worker in [old, other_work, stranger, operator, new] {
         worker.abort();
     }
+    shop.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_instances_of_a_mapped_task_use_every_slot_and_no_more() {
+    let (busy, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let flow = |busy: Arc<AtomicUsize>, most: Arc<AtomicUsize>| {
+        let square = Task::new("square", move |ctx| {
+            let (busy, most) = (Arc::clone(&busy), Arc::clone(&most));
+            async move {
+                most.fetch_max(busy.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                busy.fetch_sub(1, Ordering::SeqCst);
+                let n: u64 = ctx.input("n")?;
+                Ok(json!(n * n))
+            }
+        });
+        project(
+            Flow::new("models")
+                .task(Task::new("list", |_| async { Ok(json!([1, 2, 3, 4, 5])) }))
+                .task(square.map(Map::over("list", "n")).on("gpu")),
+        )
+    };
+    let shop = Shop::open(flow(Arc::default(), Arc::default()));
+    let worker = Worker::new(shop.address.to_string(), shop.key)
+        .identity(shop.ann.clone())
+        .flow(flow(busy, Arc::clone(&most)))
+        .takes(["gpu"])
+        .slots(2);
+    let worker = tokio::spawn(worker.run(CancellationToken::new()));
+    let run = shop.start(json!({})).await;
+    assert_eq!(shop.end(&run).await, RunState::Succeeded);
+    let squares = shop.see().output(&run, "square").unwrap().unwrap();
+    assert_eq!(squares, json!([1, 4, 9, 16, 25]));
+    assert_eq!(most.load(Ordering::SeqCst), 2);
+    worker.abort();
     shop.close().await;
 }
 

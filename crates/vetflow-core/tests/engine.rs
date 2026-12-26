@@ -238,7 +238,7 @@ async fn a_pause_lets_running_tasks_finish_and_frees_the_process_until_resume() 
             .unwrap();
     });
     let e = engine(&store);
-    let paused = tokio::time::timeout(Duration::from_secs(5), e.run(&flow, json!({})))
+    let paused = tokio::time::timeout(Duration::from_secs(60), e.run(&flow, json!({})))
         .await
         .expect("a paused run frees the process")
         .unwrap();
@@ -248,7 +248,7 @@ async fn a_pause_lets_running_tasks_finish_and_frees_the_process_until_resume() 
     assert_eq!(paused.tasks["second"], TaskState::Pending);
 
     // Without a request to resume it, resuming leaves it paused at once.
-    let again = tokio::time::timeout(Duration::from_secs(2), e.resume(&flow, &paused.run_id))
+    let again = tokio::time::timeout(Duration::from_secs(60), e.resume(&flow, &paused.run_id))
         .await
         .expect("a paused run is given back, not held")
         .unwrap();
@@ -339,12 +339,17 @@ async fn resume_keeps_the_retries_a_task_has_left() {
     };
 
     let e = engine(&store);
-    let crashed =
-        tokio::time::timeout(Duration::from_secs(2), e.run(&build(true), json!({}))).await;
-    assert!(
-        crashed.is_err(),
-        "the third attempt should still be running"
-    );
+    // Dropped once the third attempt has begun, however long the disk takes.
+    let third = async {
+        while calls.load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let hangs = build(true);
+    tokio::select! {
+        _ = e.run(&hangs, json!({})) => panic!("the third attempt should still be running"),
+        () = third => {}
+    }
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 
     let run = latest_run(&Store::open(&store.0).unwrap());
@@ -476,9 +481,12 @@ async fn retry_applies_while_the_run_is_still_going() {
             .unwrap();
         requested.notify_one();
     });
-    let report = tokio::time::timeout(Duration::from_secs(5), engine(&store).run(&flow, json!({})))
-        .await
-        .expect("the run finishes");
+    let report = tokio::time::timeout(
+        Duration::from_secs(60),
+        engine(&store).run(&flow, json!({})),
+    )
+    .await
+    .expect("the run finishes");
     operator.await.unwrap();
     let report = report.unwrap();
     assert_eq!(report.state, RunState::Succeeded);

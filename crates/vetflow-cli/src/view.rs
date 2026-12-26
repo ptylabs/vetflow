@@ -14,6 +14,8 @@ pub struct TaskRow {
     pub state: String,
     /// State before the last transition, `None` if it only has one.
     pub previous: Option<String>,
+    /// The other machine that ran its last attempt, if one did.
+    pub worker: Option<String>,
     /// Highest attempt started, 0 if it never ran.
     pub attempt: u32,
     /// First time it started running (unix ms).
@@ -83,6 +85,7 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
                 task: task.to_owned(),
                 state: String::new(),
                 previous: None,
+                worker: None,
                 attempt: 0,
                 started_at: None,
                 finished_at: None,
@@ -117,6 +120,7 @@ pub fn tasks(history: &[HistoryEntry], now: i64) -> Vec<TaskRow> {
         if state == Some(TaskState::Running) {
             row.started_at.get_or_insert(entry.at);
             attempts[i] = (Some(entry.at), None);
+            row.worker = entry.actor.strip_prefix("worker:").map(Into::into);
         } else if attempts[i].1.is_none() {
             attempts[i].1 = Some(entry.at);
         }
@@ -200,6 +204,10 @@ pub fn task_table(
     if any_cached {
         headers.push("CACHE");
     }
+    let any_worker = tasks.iter().any(|t| t.worker.is_some());
+    if any_worker {
+        headers.push("WORKER");
+    }
     let any_labels = tasks.iter().any(|t| !t.labels.is_empty());
     if any_labels {
         headers.push("LABELS");
@@ -221,6 +229,9 @@ pub fn task_table(
             ];
             if any_cached {
                 row.push(output::or_dash(t.cached.then(|| "hit".to_owned())));
+            }
+            if any_worker {
+                row.push(output::or_dash(t.worker));
             }
             if any_labels {
                 let labels = t.labels.join(", ");
