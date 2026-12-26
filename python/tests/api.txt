@@ -1,0 +1,86 @@
+class After(flow, project, outcome, count, delay)
+class Allow(read, write, hosts, network)
+class Budget(tokens, cost, seconds, steps)
+class BudgetExceeded
+class Condition(kind, name, tasks, test=None)
+class Context(attempt)
+  attempt
+  cancelled
+  end_schedule()
+  output_of(run_id, task, *, returns=None)
+  record_usage(input_tokens, output_tokens, cost=None)
+  run_id
+  spawn(task, input)
+  step(name, call, *, request=None, returns=None)
+  step_async(name, call, *, request=None, returns=None)
+  task
+  turn(pool)
+  turn_async(pool)
+class Failures
+class Feedback
+class Flow(name, tasks, *, max_parallel=4, max_instances=10000, budget=None, project=None, policies=(), on_success=None, on_failure=None, on_waiting=None)
+  as_task(output, *, name=None, params=None, depends_on=())
+  schedule(cron=None, *, at=None, every=None, since='start', after=None, event=None, files=None, settle=2, tz='UTC', params=None, on_overlap=None, interval=False, until=None, max_runs=None, until_succeeded=None)
+  to_mermaid()
+class Interval(start, end, run_id, state)
+  ok
+class JudgeModel(provider, name, api_key, base_url, price, max_tokens)
+  sends_to
+class OnReject(policy, times=0)
+  times
+class Policy(label, to)
+class Pool(name, slots, starts, per)
+class Process(program, env, folder, limits)
+  allow
+  command
+  kind
+  max_memory
+class Report(run_id, state, tasks, outputs, asked=<factory>)
+  ok
+  raise_for_failure()
+class RetryAfter(seconds, message='')
+class RunFailed(report)
+class Secret
+  expose
+class Task(fn, *, name=None, cache=False, retries=0, retry_delay=None, timeout=None, pool=None, budget=None, version=None, depends_on=(), secrets=None, run_if='all_succeeded', verify=(), on_reject=None, spawned_by=(), item=None, tolerate=0, labels=(), removes=(), sends_to=None, runner=None)
+  map(over, *, item=None, key=None, tolerate=0)
+class Verifier(name, fn, key, *, schema=False, own_type=False, sees=(), approval=None, sends_to=None)
+class Wasm(command, env, allow, max_memory, code)
+  folder
+  kind
+__version__
+abort()
+after(flow, *, outcome='succeeded', count=1, delay=0, project=None)
+allow(*, read=(), write=(), hosts=(), network=False)
+anthropic(model, *, api_key=None, price=None, max_tokens=1024)
+any_of(*tasks)
+approve(by)
+backfill(flow, start, end, /, *, every='1d', tz='UTC', parallel=1, force=False, store=None, **params)
+budget(*, tokens=None, cost=None, seconds=None, steps=None)
+changed(*tasks)
+check(fn, message=None, *, name=None)
+deny(label, *, to=None)
+escalate()
+judge(question, model, *, sees=(), name='judge', pool=None)
+log(message)
+openai(model, *, base_url=None, api_key=None, price=None, max_tokens=1024)
+pool(name, *, slots=None, starts=None, per=60)
+process(program, *args, env=None, folder=None, allow=None)
+repair(times)
+replay(flow, run_id, *, start=None, live=False, store=None)
+resume(flow, run_id, *, store=None)
+retry(times)
+run(flow, *, store=None, **params)
+schema(hint=None)
+module secret
+  env(name, *, version=None)
+  file(path, *, version=None)
+  keyring(service, account, *, version=None)
+send_event(name, data=None, *, key=None, project=None, store=None)
+serve(flows, *, store=None, max_runs=None, metrics=None)
+task(fn=None, *, name=None, cache=False, retries=0, retry_delay=None, timeout=None, pool=None, budget=None, version=None, depends_on=(), secrets=None, run_if='all_succeeded', verify=(), on_reject=None, spawned_by=(), item=None, tolerate=0, labels=(), removes=(), sends_to=None, runner=None)
+verified(*tasks)
+wait_for(event, *, key=None, timeout=None, name=None, depends_on=(), verify=(), on_reject=None, labels=())
+wasm(component, *args, env=None, allow=None, max_memory=536870912)
+webhook(url, *, body=None)
+when(test, *, name=None)
