@@ -268,6 +268,20 @@ async fn the_next_tasks_know_which_instances_were_tolerated() {
     assert_eq!(runs[0].tolerated_failures, 2);
 }
 
+/// The instances may be the last thing that runs, and then their task ends at the same
+/// moment as the last of them.
+#[tokio::test]
+async fn a_task_for_failures_is_skipped_when_every_instance_succeeds() {
+    let store = TempStore::new();
+    let flow = Flow::new("f")
+        .task(list(json!(["madrid", "oslo"])))
+        .task(fetch(&Calls::default(), &Arc::default()).map(by_name()))
+        .task(told("alert").after(["fetch"]).run_if(RunIf::AnyFailed));
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    assert_eq!(state(&report, "alert"), TaskState::Skipped);
+}
+
 /// The first process stops for an approval after the instances ended, and
 /// another one goes on with what comes after them.
 #[tokio::test]

@@ -1474,9 +1474,9 @@ impl<'f> Exec<'f> {
                 },
                 _ => continue,
             }
-            // The flow around it comes earlier in the order, so it only sees
-            // this in another pass.
-            if self.nodes[i].parent.is_some() && matches!(self.slots[i], Slot::Finished(_)) {
+            // The flow around it comes earlier in the order, and what this end skips
+            // is decided before anything starts, so both need another pass.
+            if matches!(self.slots[i], Slot::Finished(_)) {
                 self.ended_early = true;
             }
         }
@@ -1621,7 +1621,11 @@ impl<'f> Exec<'f> {
         let required = self.plan.deps[i]
             .iter()
             .filter(|&&d| !self.is_optional(i, d));
+        // Otherwise it is about to be skipped.
+        let has_its_failure = self.nodes[i].task.run_if != RunIf::AnyFailed
+            || required.clone().any(|&d| !self.succeeded(d));
         one_of_each
+            && has_its_failure
             && required
                 .into_iter()
                 .all(|&d| match (self.nodes[i].task.run_if, &self.slots[d]) {
