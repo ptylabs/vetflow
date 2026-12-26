@@ -5,12 +5,12 @@
 //! next one starts them again, so the old processes have to be stopped by hand.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use vetflow_core::{RegisteredProject, Store};
+use vetflow_core::{RegisteredProject, Store, absolute_store, shown_store};
 
 use crate::Result;
 
@@ -52,7 +52,7 @@ pub fn supervise(store_path: &Path) -> Result {
         eprintln!("another supervisor works on this store, waiting for it to stop");
         sleep(LEASE / 2);
     }
-    eprintln!("supervising projects in {}", store_path.display());
+    eprintln!("supervising projects in {}", shown_store(store_path));
 
     let mut supervised: BTreeMap<String, Supervised> = BTreeMap::new();
     let mut stopping: Vec<Stopping> = Vec::new();
@@ -158,12 +158,8 @@ fn start(project: &RegisteredProject, store_path: &Path) -> std::io::Result<Chil
     Command::new(program)
         .args(args)
         .current_dir(&project.folder)
-        .env("VETFLOW_STORE", absolute(store_path))
+        .env("VETFLOW_STORE", absolute_store(store_path)?)
         .spawn()
-}
-
-fn absolute(path: &Path) -> PathBuf {
-    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// 1s after the first failure, then 2s, 4s and so on up to a minute.

@@ -41,8 +41,10 @@ use vetflow_core::{
 #[derive(Parser)]
 #[command(name = "vetflow", version, about = "Inspect and control vetflow runs")]
 struct Cli {
-    /// Store file. Without it, `VETFLOW_STORE` or the store every vetflow
-    /// program on this machine uses by default, in the user's data folder.
+    /// Store file, or the address of one in Postgres, such as
+    /// `postgres://db.example.com/runs`. Without it, `VETFLOW_STORE` or the store
+    /// every vetflow program on this machine uses by default, in the user's data
+    /// folder.
     #[arg(long, global = true)]
     store: Option<PathBuf>,
     /// Print JSON instead of tables.
@@ -695,6 +697,9 @@ fn mention_older_stores(cli: &Cli) -> Result {
 
 /// Opening a missing path would create an empty store, so it is an error here.
 fn open(path: &Path) -> Result<Store> {
+    if vetflow_core::is_server(path) {
+        return Ok(Store::open(path)?);
+    }
     if path.is_dir() {
         return Err(format!(
             "store is a folder, not a file: {} (set --store or VETFLOW_STORE to the store file)",

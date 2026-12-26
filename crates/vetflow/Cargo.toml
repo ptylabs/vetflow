@@ -13,7 +13,7 @@ categories.workspace = true
 rust-version.workspace = true
 
 [package.metadata.docs.rs]
-features = ["schema", "telemetry", "wasm"]
+features = ["postgres", "schema", "telemetry", "wasm"]
 
 [lints]
 workspace = true
@@ -22,6 +22,8 @@ workspace = true
 default = ["keyring"]
 # Task::schema, which checks outputs against a JSON Schema.
 schema = ["vetflow-core/schema"]
+# A store in Postgres, for a location such as `postgres://db.example.com/vetflow`.
+postgres = ["vetflow-core/postgres"]
 # Task::wasm, which runs WebAssembly components.
 wasm = ["vetflow-core/wasm"]
 # Each run as an OpenTelemetry trace, sent once it ends to the collector that
