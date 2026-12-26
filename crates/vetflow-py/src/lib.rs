@@ -16,10 +16,10 @@ use pyo3::types::{PyCFunction, PyDict, PyString, PyTuple};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
-    After, Backfill, Budget, CancellationToken, Daemon, EarlierRuns, Engine, Error, Event, Flow,
-    Journal, Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Replay, RunIf,
-    RunReport, Schedule, SecretRef, Spawned, Spawner, Step, Task, TaskCtx, TaskError, Turn, Turns,
-    Usage, Verdict, VerifyCtx, WaitFor,
+    After, Allow, Backfill, Budget, CancellationToken, Daemon, EarlierRuns, Engine, Error, Event,
+    Flow, Journal, Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Process,
+    Replay, RunIf, RunReport, Schedule, SecretRef, Spawned, Spawner, Step, Task, TaskCtx,
+    TaskError, Turn, Turns, Usage, Verdict, VerifyCtx, WaitFor, Wasm,
 };
 
 create_exception!(
@@ -88,9 +88,32 @@ struct TaskSpec {
     spawned: Option<SpawnedSpec>,
     inner: Option<InnerSpec>,
     wait: Option<WaitSpec>,
+    runner: Option<RunnerSpec>,
+    read_output: Py<PyAny>,
     instance_key: Py<PyAny>,
     call: Py<PyAny>,
     verify: Py<PyAny>,
+}
+
+/// What `vf.process` or `vf.wasm` gives. `command` starts with the program or with
+/// the file of the component.
+#[derive(FromPyObject)]
+struct RunnerSpec {
+    kind: String,
+    command: Vec<String>,
+    env: BTreeMap<String, String>,
+    folder: Option<PathBuf>,
+    allow: Option<AllowSpec>,
+    max_memory: Option<usize>,
+}
+
+/// What `vf.allow` gives.
+#[derive(FromPyObject)]
+struct AllowSpec {
+    read: Vec<PathBuf>,
+    write: Vec<PathBuf>,
+    hosts: Vec<String>,
+    network: bool,
 }
 
 /// The event that a task made with `vf.wait_for` waits for.
@@ -818,14 +841,84 @@ fn schedule(spec: &ScheduleSpec) -> PyResult<Schedule> {
     Ok(schedule)
 }
 
+/// A task whose work a program or a component does. `read_output` checks what it
+/// gives against the return hint.
+fn program_task(name: String, runner: RunnerSpec, read_output: Py<PyAny>) -> PyResult<Task> {
+    let mut command = runner.command.into_iter();
+    let program = command
+        .next()
+        .ok_or_else(|| PyValueError::new_err("a runner without a command"))?;
+    let allow = runner.allow.map(allowed);
+    let task = match runner.kind.as_str() {
+        "process" => {
+            let mut process = Process::new(program).args(command);
+            for (name, value) in runner.env {
+                process = process.env(name, value);
+            }
+            if let Some(folder) = runner.folder {
+                process = process.dir(folder);
+            }
+            if let Some(allow) = allow {
+                process = process.allow(allow);
+            }
+            Task::process(name, process)
+        }
+        "wasm" => {
+            let mut wasm = Wasm::new(program);
+            for arg in command {
+                wasm = wasm.arg(arg);
+            }
+            for (name, value) in runner.env {
+                wasm = wasm.env(name, value);
+            }
+            if let Some(allow) = allow {
+                wasm = wasm.allow(allow);
+            }
+            if let Some(bytes) = runner.max_memory {
+                wasm = wasm.max_memory(bytes);
+            }
+            Task::wasm(name, wasm)
+        }
+        other => return Err(PyValueError::new_err(format!("unknown runner {other:?}"))),
+    };
+    let read_output = Arc::new(read_output);
+    Ok(task.map_output(move |output| {
+        let read_output = Arc::clone(&read_output);
+        async move {
+            let output = output.to_string();
+            let start = |py: Python<'_>| read_output.call1(py, (output,));
+            let output: String = wait_for(start, |result| result.extract()).await?;
+            Ok(serde_json::from_str(&output)?)
+        }
+    }))
+}
+
+fn allowed(spec: AllowSpec) -> Allow {
+    let mut allow = Allow::new();
+    for path in spec.read {
+        allow = allow.read(path);
+    }
+    for path in spec.write {
+        allow = allow.write(path);
+    }
+    for host in spec.hosts {
+        allow = allow.host(host);
+    }
+    if spec.network {
+        allow = allow.network();
+    }
+    allow
+}
+
 fn task(spec: TaskSpec) -> PyResult<Task> {
     let call = Arc::new(spec.call);
     let secret_names: Vec<String> = spec.secrets.iter().map(|(name, _)| name.clone()).collect();
     let secret_names = Arc::new(secret_names);
-    let new_task = match (spec.inner, spec.wait) {
-        (Some(inner), _) => flow_task(spec.name, inner)?,
-        (None, Some(wait)) => Task::wait_for(spec.name, event_to_wait_for(wait)?),
-        (None, None) => Task::new(spec.name, move |ctx| {
+    let new_task = match (spec.inner, spec.wait, spec.runner) {
+        (Some(inner), _, _) => flow_task(spec.name, inner)?,
+        (None, Some(wait), _) => Task::wait_for(spec.name, event_to_wait_for(wait)?),
+        (None, None, Some(runner)) => program_task(spec.name, runner, spec.read_output)?,
+        (None, None, None) => Task::new(spec.name, move |ctx| {
             call_python(Arc::clone(&call), Arc::clone(&secret_names), ctx)
         }),
     };

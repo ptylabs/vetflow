@@ -32,6 +32,7 @@ from vetflow._hooks import webhook
 from vetflow._judge import JudgeModel, anthropic, judge, openai
 from vetflow._labels import Policy, deny
 from vetflow._pool import Pool, RetryAfter, pool
+from vetflow._runner import Allow, Process, Wasm, allow, process, wasm
 from vetflow._schedule import After, after
 from vetflow._verify import (
     Feedback,
@@ -48,6 +49,7 @@ from vetflow._verify import (
 
 __all__ = [
     "After",
+    "Allow",
     "Budget",
     "BudgetExceeded",
     "Condition",
@@ -60,15 +62,18 @@ __all__ = [
     "OnReject",
     "Policy",
     "Pool",
+    "Process",
     "Report",
     "RetryAfter",
     "RunFailed",
     "Secret",
     "Task",
     "Verifier",
+    "Wasm",
     "__version__",
     "abort",
     "after",
+    "allow",
     "anthropic",
     "any_of",
     "approve",
@@ -82,6 +87,7 @@ __all__ = [
     "log",
     "openai",
     "pool",
+    "process",
     "repair",
     "replay",
     "resume",
@@ -94,6 +100,7 @@ __all__ = [
     "task",
     "verified",
     "wait_for",
+    "wasm",
     "webhook",
     "when",
 ]

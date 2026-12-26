@@ -150,8 +150,7 @@ the cache are outside the chain, and a pruned run leaves no trace at all.
 
 A `process` task can list the files and the hosts it may use, and Linux denies
 it the rest. [Runners](design/runners.md#limiting-what-a-program-can-reach)
-says what each system enforces. The `container` runner and the Python side
-shown below are not built yet.
+says what each system enforces. The `container` runner is not built yet.
 
 | Runner | Isolation |
 | --- | --- |
@@ -161,8 +160,9 @@ shown below are not built yet.
 | `container` | Rootless, no network unless granted |
 
 ```python
-@vf.task(runner=vf.wasm("agent.wasm"),
-         allow=vf.Allow(net=["api.openai.com:443"], read=["data/in/"]))
+limits = vf.allow(read=["data/in"], hosts=["api.openai.com:443"])
+
+@vf.task(runner=vf.process("/srv/app/agent", allow=limits))
 def agent_step(task: Step) -> Result: ...
 ```
 

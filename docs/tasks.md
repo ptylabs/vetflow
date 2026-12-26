@@ -702,6 +702,7 @@ closure can take a clone of `ctx.cancel` and stop early when
 | `secrets` | Keys and passwords the task receives, see [Secrets](secrets.md). |
 | `depends_on` | Tasks that must finish first without passing their output, and conditions for tasks that [run only sometimes](conditions.md). |
 | `run_if` | When the task runs, given how its dependencies ended, see [Tasks that run after a failure](failures.md#tasks-that-run-after-a-failure). |
+| `runner` | A program or a WebAssembly component that does the work, see [Tasks in other languages](programs.md). |
 | `verify`, `on_reject` | Verifiers that check each output before it counts, and what a rejection does, see [Checking outputs](verification.md). |
 
 In Rust each option is a method of `Task`, as in `.cache(true)`,
@@ -710,4 +711,4 @@ In Rust each option is a method of `Task`, as in `.cache(true)`,
 `.pool(Pool::new("api", 2))`, `.version("2")`, `.secret(name, source)`,
 `.run_if(RunIf::AllDone)`, `.verify(name, check)`
 and `.on_reject(OnReject::Repair(2))`. `Task::process` runs another program
-as a task, see [Runners](design/runners.md).
+as a task, see [Tasks in other languages](programs.md).

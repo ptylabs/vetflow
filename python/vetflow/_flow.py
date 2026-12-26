@@ -38,6 +38,7 @@ from vetflow._budget import Budget
 from vetflow._conditions import Condition
 from vetflow._labels import Policy, names
 from vetflow._pool import Pool
+from vetflow._runner import Process, Runner, Wasm
 from vetflow._schedule import After, ScheduleSpec, moment, seconds
 from vetflow._verify import Feedback, OnReject, Verifier, _Check, _code_hash
 from vetflow.secret import SecretRef
@@ -325,8 +326,10 @@ class Task:
         labels: str | Iterable[str] = (),
         removes: str | Iterable[str] = (),
         sends_to: str | Iterable[str] | None = None,
+        runner: Runner | None = None,
     ) -> None:
         self.fn = fn
+        self.runner = runner
         self.is_async = inspect.iscoroutinefunction(fn)
         self.name = name or fn.__name__
         self.cache = cache
@@ -358,7 +361,12 @@ class Task:
                 f" vf.abort() or vf.escalate(), not {on_reject!r}"
             )
         self.on_reject = on_reject or OnReject("retry", 0)
-        self.version = version or _version(fn, self.verifiers)
+        if runner is not None and not isinstance(runner, Process | Wasm):
+            raise TypeError(
+                f"{self.name}: runner takes vf.process(...) or vf.wasm(...),"
+                f" not {runner!r}"
+            )
+        self.version = version or _version(fn, self.verifiers, runner)
         if isinstance(depends_on, (Task, str, Condition)):
             depends_on = [depends_on]
         depends_on = list(depends_on)
@@ -468,6 +476,7 @@ def task(
     labels: str | Iterable[str] = (),
     removes: str | Iterable[str] = (),
     sends_to: str | Iterable[str] | None = None,
+    runner: Runner | None = None,
 ) -> Any:
     """Turns a function into a task, with ``@vf.task`` or ``@vf.task(...)``.
 
@@ -515,6 +524,11 @@ def task(
     names where the function sends what it handles, such as ``"openai"``, or
     is empty for nowhere. A task that reads data with a label that has a
     ``vf.deny`` policy is refused without it.
+
+    ``runner``, made with ``vf.process`` or ``vf.wasm``, gives the work to a program
+    or to a WebAssembly component. The function is never called then. Its
+    parameters say what the task reads and its return hint what the program has to
+    give, so its body can be ``...``.
     """
 
     def wrap(fn: Callable[..., Any]) -> Task:
@@ -539,6 +553,7 @@ def task(
             labels=labels,
             removes=removes,
             sends_to=sends_to,
+            runner=runner,
         )
 
     if fn is not None:
@@ -1326,6 +1341,11 @@ class _Spec:
         self.context_param = next(
             (p for p in task.parameters if types.get(p) is Context), None
         )
+        self.runner = task.runner
+        if self.runner is not None and (self.feedback_param or self.context_param):
+            raise TypeError(
+                f"{task.name}: a program cannot receive vf.Context or vf.Feedback"
+            )
         special = {self.failures_param, self.feedback_param, self.context_param}
         self.from_tasks = [
             p
@@ -1625,6 +1645,23 @@ class _Spec:
             future.set_exception(err)
 
     # Called from an engine thread, like ``call``.
+    def read_output(  # pragma: no cover
+        self, output: str
+    ) -> concurrent.futures.Future[str]:
+        """Checks what a program gave against the return hint, on a thread, and
+        returns the future of what to store. Called by the engine."""
+        future: concurrent.futures.Future[str] = concurrent.futures.Future()
+
+        def read() -> None:
+            try:
+                future.set_result(self._output(json.loads(output)))
+            except BaseException as err:
+                future.set_exception(err)
+
+        threading.Thread(target=read, name=f"vetflow {self.name}", daemon=True).start()
+        return future
+
+    # Called from an engine thread, like ``call``.
     def verify(  # pragma: no cover
         self, index: int, output: str, inputs: str, calls: _core.Calls
     ) -> concurrent.futures.Future[str | None]:
@@ -1771,10 +1808,14 @@ def _first_error(err: pydantic.ValidationError) -> str:
     return text + (f" (and {more} more)" if more else "")
 
 
-def _version(fn: Callable[..., Any], verifiers: list[Verifier]) -> str:
-    """The task's cache version, from its source and its verifiers, so
+def _version(
+    fn: Callable[..., Any], verifiers: list[Verifier], runner: Runner | None
+) -> str:
+    """The task's cache version, from its source, its verifiers and its runner, so
     changing a check also gives the output a fresh run."""
-    if not verifiers:
+    if not verifiers and runner is None:
         return _code_hash(fn)
     parts = [_code_hash(fn)] + [f"{v.name}:{v.key}" for v in verifiers]
+    if runner is not None:
+        parts.append(f"runner:{runner._key()}")
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]

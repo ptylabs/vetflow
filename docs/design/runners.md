@@ -1,6 +1,8 @@
 # Runners
 
-> `inline`, `process` and `wasm` work today, the last two from Rust only so far.
+> `inline`, `process` and `wasm` work today.
+> [Tasks in other languages](../programs.md) shows how to use them from Python, and
+> this page has the details, with the names of Rust.
 
 A runner decides where the body of a task executes. Most tasks are `inline`,
 a Python function or a Rust closure in the same process as the flow. That is
@@ -207,5 +209,5 @@ attempt also compiles the component, which counts towards that time. The
 component is read when the task is made and its contents are part of the
 version of the task, so a new build is not answered from the cache.
 
-Limit: a component cannot make [steps](../steps.md) yet, and manifests and
-Python cannot declare these tasks.
+Limit: a component cannot make [steps](../steps.md) yet, and manifests cannot
+declare these tasks.
