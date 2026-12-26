@@ -81,6 +81,13 @@ writing at once. A Postgres store for heavier use is tracked in
 The file must be on a local disk. SQLite's locks do not work reliably over
 network file systems such as NFS or SMB.
 
+Do not open the store with another SQLite library inside a program that is using
+vetflow, such as the `sqlite3` module of Python. When two copies of SQLite share a
+process each one drops the locks of the other, and that can
+[damage the file](https://www.sqlite.org/howtocorrupt.html#multiple_copies_of_sqlite_linked_into_the_same_application),
+also if one of them only reads. From another process it is fine, and the
+[commands with `--json`](cli.md) give the same data without opening it.
+
 ## Size and backups
 
 The store grows with every run, since history is never rewritten and outputs
