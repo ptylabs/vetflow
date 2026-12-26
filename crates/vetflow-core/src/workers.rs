@@ -11,7 +11,7 @@
 //! up, so a task whose attempt is over is stopped there, and one whose worker is lost
 //! starts again on another.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc as std_mpsc};
 use std::time::Duration;
@@ -410,7 +410,7 @@ impl Workers {
     }
 
     /// A free worker that takes `label`, has the same task and is not in `retired`, or
-    /// why there is none.
+    /// which one is missing, in words.
     pub(crate) fn find(
         &self,
         label: &str,
@@ -418,7 +418,7 @@ impl Workers {
         retired: &[String],
     ) -> Result<Placed, String> {
         let mut idle = self.idle();
-        let mut why = "waits for a worker";
+        let mut outdated = BTreeSet::new();
         let mut position = 0;
         while let Some(worker) = idle.get(position) {
             position += 1;
@@ -430,7 +430,7 @@ impl Workers {
                 continue;
             };
             if id.version != task.version {
-                why = "waits for a worker that has the same version of it";
+                outdated.insert(worker.name.clone());
                 continue;
             }
             position -= 1;
@@ -446,7 +446,15 @@ impl Workers {
                 });
             }
         }
-        Err(format!("{why} with `{label}`"))
+        let mut needs = format!("a worker with `{label}`");
+        if !outdated.is_empty() {
+            let outdated: Vec<String> = outdated.into_iter().collect();
+            needs += &format!(
+                " and the same version of the task, which {} should get",
+                outdated.join(" and ")
+            );
+        }
+        Err(needs)
     }
 
     /// Runs one attempt on that worker.

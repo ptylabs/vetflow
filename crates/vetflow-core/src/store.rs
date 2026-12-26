@@ -240,6 +240,16 @@ pub struct WorkerEntry {
     pub retired: bool,
 }
 
+/// A task that is ready and has no worker that can run it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct WorkerWait {
+    pub task: String,
+    /// The worker it waits for, such as "a worker with `gpu`".
+    pub needs: String,
+    /// When it began to wait, in Unix milliseconds.
+    pub since: i64,
+}
+
 /// A schedule of a flow, as [`Store::schedules`] lists it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ScheduleEntry {
@@ -861,6 +871,45 @@ impl Store {
             .conn
             .execute("DELETE FROM retired_workers WHERE name = ?1", [name])?;
         Ok(returned > 0)
+    }
+
+    /// Notes that a task waits for a worker, since now or since it was first noted.
+    pub(crate) fn needs_worker(&self, run_id: &str, task: &str, needs: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO worker_waits (run_id, task, needs, since) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT DO UPDATE SET needs = excluded.needs",
+            params![run_id, task, needs, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn has_worker(&self, run_id: &str, task: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "DELETE FROM worker_waits WHERE run_id = ?1 AND task = ?2",
+            [run_id, task],
+        )?;
+        Ok(())
+    }
+
+    /// The tasks of a run that wait for a worker, those that have waited longest first.
+    pub fn worker_waits(&self, run_id: &str) -> Result<Vec<WorkerWait>, Error> {
+        // One that was cancelled while it waited does not wait any more.
+        let mut stmt = self.conn.prepare(
+            "SELECT task, needs, since FROM worker_waits w
+             WHERE run_id = ?1 AND NOT EXISTS
+                 (SELECT 1 FROM transitions t
+                  WHERE t.run_id = w.run_id AND t.task = w.task AND t.state <> 'pending'
+                    AND t.at >= w.since)
+             ORDER BY since, task",
+        )?;
+        let waits = stmt.query_map([run_id], |r| {
+            Ok(WorkerWait {
+                task: r.get(0)?,
+                needs: r.get(1)?,
+                since: r.get(2)?,
+            })
+        })?;
+        Ok(waits.collect::<Result<_, _>>()?)
     }
 
     /// Creates the run that replays the finished run `run_id`, with the same

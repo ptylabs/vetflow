@@ -565,8 +565,12 @@ async fn a_task_waits_for_a_worker_with_the_same_code_and_a_key_that_may_work() 
     shop.until_logged(&run, "train", "waits for a worker with `gpu`")
         .await;
     let old = shop.hire(&shop.ann, flow("1"));
-    shop.until_logged(&run, "train", "the same version of it")
-        .await;
+    shop.until_logged(
+        &run,
+        "train",
+        "the same version of the task, which ann should get",
+    )
+    .await;
     let other_work = shop.hire_for("cpu", &shop.bob, flow("2"));
     // These two get no further than the door.
     let stranger = shop.hire(&Identity::generate().unwrap(), flow("2"));
@@ -664,6 +668,11 @@ async fn the_store_says_which_workers_there_are_and_a_retired_one_gets_nothing_n
     let second = shop.start(json!({})).await;
     shop.until_logged(&second, "train", "waits for a worker")
         .await;
+    let waits = shop.see().worker_waits(&second).unwrap();
+    assert_eq!(
+        (&*waits[0].task, &*waits[0].needs),
+        ("train", "a worker with `gpu`")
+    );
     let retired = of(&shop.see(), "ann").unwrap();
     assert!(retired.retired && retired.running.is_empty() && retired.slots == 1);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -671,6 +680,22 @@ async fn the_store_says_which_workers_there_are_and_a_retired_one_gets_nothing_n
     let bob = shop.hire(&shop.bob, flow);
     assert_eq!(shop.end(&second).await, RunState::Succeeded);
     assert_eq!(ran_on(&shop.see(), &second, "train"), ["bob"]);
+
+    // One that waits and is cancelled does not wait any more.
+    assert!(shop.see().retire_worker("bob", "ops").unwrap());
+    let cancelled = shop.start(json!({})).await;
+    shop.until("the third to wait", |s| {
+        !s.worker_waits(&cancelled).unwrap().is_empty()
+    })
+    .await;
+    shop.see()
+        .request(&cancelled, Control::Cancel, Some("train"), "ops", None)
+        .unwrap();
+    shop.until("the third to be cancelled", |s| {
+        s.worker_waits(&cancelled).unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(shop.end(&cancelled).await, RunState::Cancelled);
 
     // One that is turned off stays on the list, and one that returns works again.
     bob.abort();

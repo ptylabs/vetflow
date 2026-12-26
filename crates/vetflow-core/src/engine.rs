@@ -2476,19 +2476,23 @@ impl<'f> Exec<'f> {
         };
         match workers.find(label, &wanted, &self.store.retired_workers()?) {
             Ok(placed) => {
-                self.waits_for_worker.remove(&i);
+                if self.waits_for_worker.remove(&i).is_some() {
+                    self.store.has_worker(&self.run_id, &self.nodes[i].name)?;
+                }
                 Ok(Some(Place::Worker(placed)))
             }
-            Err(why) => {
-                if self.waits_for_worker.get(&i) != Some(&why) {
+            Err(needs) => {
+                if self.waits_for_worker.get(&i) != Some(&needs) {
+                    let name = &self.nodes[i].name;
+                    self.store.needs_worker(&self.run_id, name, &needs)?;
                     let line = LogLine {
                         task: self.nodes[i].name.clone(),
                         attempt: next_attempt,
-                        line: why.clone(),
+                        line: format!("waits for {needs}"),
                         at: now_ms(),
                     };
                     self.store.add_logs(&self.run_id, &[line])?;
-                    self.waits_for_worker.insert(i, why);
+                    self.waits_for_worker.insert(i, needs);
                 }
                 Ok(None)
             }

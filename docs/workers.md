@@ -103,14 +103,14 @@ task returns or logs before that leaves the machine.
 ## When something goes wrong
 
 - When no worker is free, the task waits as `pending`. That does not count against its
-  timeout, and its log says what it is waiting for.
+  timeout, and both `vetflow show` and its log say what it is waiting for.
 - When a worker is turned off or stops answering for 30 seconds, the task
   starts again on the next one. The steps that had finished are not repeated. The first two
   workers that a task loses do not count as a failure. From the third on they do,
   since the task may be what brings them down.
 - `vetflow remote deny` takes a worker out, and what it was running goes to another.
 - The code of the tasks does not travel, so both machines need the same one. A worker
-  whose function is different is left without that task, and the log says so.
+  whose function is different is left without that task, and `vetflow show` names it.
 
 ## Limits
 

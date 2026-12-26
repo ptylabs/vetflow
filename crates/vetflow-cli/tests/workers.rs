@@ -100,6 +100,25 @@ async fn a_worker_is_listed_with_its_tasks_and_retired_before_it_is_turned_off()
     until(&store, "retiring").await;
     go_on.cancel();
     until(&store, "retired").await;
+    let run = Store::open(&store)
+        .unwrap()
+        .start("models", "models", &json!({}), "tester", true)
+        .unwrap();
+    let mut shown = String::new();
+    for _ in 0..500 {
+        let out = Command::new(env!("CARGO_BIN_EXE_vetflow"))
+            .arg("--store")
+            .arg(&store)
+            .args(["show", &run])
+            .output()
+            .unwrap();
+        shown = String::from_utf8(out.stdout).unwrap();
+        if shown.contains(" for a worker with `gpu`") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(shown.contains("train has waited "), "{shown}");
     let list: Value = serde_json::from_str(&vetflow(&store, &["--json"]).1).unwrap();
     assert_eq!(
         (&list[0]["retired"], &list[0]["running"]),

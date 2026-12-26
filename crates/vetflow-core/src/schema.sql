@@ -316,6 +316,15 @@ CREATE TABLE retired_workers (
     at     INTEGER NOT NULL                 -- unix ms
 );
 
+-- The tasks that are ready and have no worker that can run them.
+CREATE TABLE worker_waits (
+    run_id  TEXT NOT NULL REFERENCES active_runs(run_id) ON DELETE CASCADE,
+    task    TEXT NOT NULL,
+    needs   TEXT NOT NULL,                  -- the worker it waits for, in words
+    since   INTEGER NOT NULL,               -- unix ms
+    PRIMARY KEY (run_id, task)
+);
+
 -- Projects registered with `vetflow register`, so that one supervisor per
 -- machine can start the process of each of them in its own folder.
 CREATE TABLE registered_projects (
