@@ -480,7 +480,39 @@ class Task:
 Dependency = Task | str | Condition
 
 
+@overload
+def task(fn: Callable[..., Any], **options: Any) -> Task: ...
+
+
+@overload
 def task(
+    fn: None = None,
+    *,
+    name: str | None = None,
+    cache: bool = False,
+    retries: int = 0,
+    retry_delay: float | None = None,
+    timeout: float | None = None,
+    pool: Pool | None = None,
+    budget: Budget | None = None,
+    version: str | None = None,
+    depends_on: Dependency | Iterable[Dependency] = (),
+    secrets: Mapping[str, SecretRef] | None = None,
+    run_if: RunIf = "all_succeeded",
+    verify: Iterable[Verifier] = (),
+    on_reject: OnReject | None = None,
+    spawned_by: Task | str | Iterable[Task | str] = (),
+    item: str | None = None,
+    tolerate: int = 0,
+    labels: str | Iterable[str] = (),
+    removes: str | Iterable[str] = (),
+    sends_to: str | Iterable[str] | None = None,
+    runner: Runner | None = None,
+) -> Callable[[Callable[..., Any]], Task]: ...
+
+
+# The first form leaves its options unchecked, to not list them a third time.
+def task(  # type: ignore[misc]
     fn: Callable[..., Any] | None = None,
     *,
     name: str | None = None,
@@ -503,7 +535,7 @@ def task(
     removes: str | Iterable[str] = (),
     sends_to: str | Iterable[str] | None = None,
     runner: Runner | None = None,
-) -> Any:
+) -> Task | Callable[[Callable[..., Any]], Task]:
     """Turns a function into a task, with ``@vf.task`` or ``@vf.task(...)``.
 
     ``cache`` reuses a stored output when the code, the inputs and the run
@@ -674,7 +706,7 @@ def _hook_caller(hook: Hook | None) -> Callable[..., Any] | None:
 
         def work() -> None:
             try:
-                result = hook(_report(ended))  # type: ignore[arg-type]
+                result = hook(_report(ended))
                 if inspect.isawaitable(result):
 
                     async def wait() -> None:

@@ -92,6 +92,9 @@ CHECKS = {
         ["uv", "sync", "--locked"],
         ["uv", "run", "--locked", "ruff", "check"],
         ["uv", "run", "--locked", "ruff", "format", "--check"],
+        ["uv", "run", "--locked", "mypy"],
+        # The hints of the Rust module are written by hand.
+        ["uv", "run", "--locked", "python", "-m", "mypy.stubtest", "vetflow._core"],
         [
             "uv",
             "run",

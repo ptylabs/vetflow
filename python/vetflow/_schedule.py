@@ -47,9 +47,10 @@ def after(
         )
     if not isinstance(count, int) or count < 1:
         raise ValueError(f"count must be at least 1, not {count!r}")
+    name = flow if isinstance(flow, str) else flow.name
     if not isinstance(flow, str):
-        flow, project = flow.name, project or flow.project
-    return After(flow, project, outcome, count, seconds("delay", delay))
+        project = project or flow.project
+    return After(name, project, outcome, count, seconds("delay", delay))
 
 
 def seconds(option: str, time: float | timedelta) -> float:

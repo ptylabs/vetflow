@@ -33,6 +33,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import openai
 import pydantic
@@ -72,9 +73,9 @@ def short_enough(summary: Summary) -> bool:
 
 def write_summary(
     document: Document, objections: list[str], model: str, url: str | None
-) -> dict:
+) -> Any:
     """Asks the model for a summary, telling it what was wrong with the
-    earlier ones."""
+    earlier ones. What comes back is only a `Summary` once `vf.schema` has looked."""
     prompt = (
         "Summarise this rule for someone with no legal background, in at most"
         f" {WORD_LIMIT} words. Say what changes and for whom. Answer in JSON with"

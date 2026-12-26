@@ -18,7 +18,8 @@ def total(extract: list[int]) -> int: ...
 The function is never called, so its body can be `...`. Its parameters say what the
 task reads, as in any task, and its return hint says what the program has to give
 back, so an answer in another shape fails the task or, with
-[`vf.schema`](verification.md), goes back to it.
+[`vf.schema`](verification.md), goes back to it. If you use mypy, disable its
+`empty-body` error in these files.
 
 The program knows nothing about vetflow. It reads one JSON document from stdin, with
 `params`, `inputs`, `secrets`, `failures`, `run_id`, `task` and `attempt`, and what
