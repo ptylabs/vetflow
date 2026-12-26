@@ -700,11 +700,12 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let verdicts = store.verdicts(&run_id)?;
     let step_usage = store.step_usage(&run_id)?;
     let mut budgets = store.budgets(&run_id)?;
+    let pool_waits = store.pool_waits(&run_id)?;
     if json {
         let out = serde_json::json!({
             "id": run_id, "project": info.project, "flow": info.flow, "params": params,
             "content": content, "replay": info.replay, "run": run_row, "tasks": tasks, "verdicts": verdicts,
-            "step_usage": step_usage, "budgets": budgets,
+            "step_usage": step_usage, "budgets": budgets, "pool_waits": pool_waits,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
@@ -810,6 +811,13 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     if hidden > 0 {
         println!(
             "{hidden} that succeeded or have not started are not listed, `vetflow show {run_id} --all` lists them"
+        );
+    }
+    for wait in &pool_waits {
+        let waited = output::duration(now.saturating_sub(wait.since));
+        println!(
+            "\n{} has waited {waited} for a slot of the pool {}",
+            wait.task, wait.pool
         );
     }
     if !step_usage.is_empty() {

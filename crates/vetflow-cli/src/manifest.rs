@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use toml::Spanned;
-use vetflow_core::{Allow, Flow, Overlap, Process, Schedule, Task};
+use vetflow_core::{Allow, Flow, Overlap, Pool, Process, Schedule, Task};
 
 use crate::{Result, parse_age};
 
@@ -60,6 +60,7 @@ struct TaskEntry {
     retries: u32,
     retry_delay: Option<Spanned<String>>,
     timeout: Option<Spanned<String>>,
+    pool: Option<PoolEntry>,
     #[serde(default)]
     cache: bool,
     dir: Option<PathBuf>,
@@ -68,6 +69,13 @@ struct TaskEntry {
     #[serde(default)]
     output: OutputEntry,
     allow: Option<AllowEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PoolEntry {
+    name: String,
+    slots: u32,
 }
 
 #[derive(Deserialize)]
@@ -287,6 +295,9 @@ fn build_task(
     if let Some(limit) = timeout {
         built = built.timeout(limit);
     }
+    if let Some(pool) = &task.pool {
+        built = built.pool(Pool::new(&pool.name, pool.slots));
+    }
     built
 }
 
@@ -360,6 +371,7 @@ cmd = ["pg_dump", "--file", "db.sql"]
 retries = 2
 retry_delay = "30s"
 timeout = "10m"
+pool = { name = "db", slots = 2 }
 env = { PGHOST = "localhost" }
 
 [[task]]
