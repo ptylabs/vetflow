@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
+use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use snow::Builder;
@@ -30,14 +31,23 @@ const VERSIONS: &[u32] = &[1];
 /// Bound to every handshake, so that one of a runner is never taken for this.
 const PROLOGUE: &[u8] = b"vetflow remote";
 
-/// The public half of an [`Identity`], written as 64 hexadecimal digits.
+/// The public half of an [`Identity`], written as 64 hexadecimal digits. It is an
+/// Ed25519 key, which also gives the X25519 key of the handshake.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct PublicKey([u8; 32]);
 
 impl PublicKey {
+    /// Refuses the weak keys, those for which anyone can act as the owner.
     fn from_slice(bytes: &[u8]) -> Option<Self> {
-        bytes.try_into().ok().map(Self)
+        let key = VerifyingKey::try_from(bytes).ok()?;
+        (!key.is_weak()).then(|| Self(key.to_bytes()))
+    }
+
+    /// The key that the handshake uses for the same person.
+    fn for_handshake(&self) -> Result<[u8; 32], ChannelError> {
+        let key = VerifyingKey::from_bytes(&self.0).map_err(|_| refused("not a public key"))?;
+        Ok(key.to_montgomery().to_bytes())
     }
 }
 
@@ -67,26 +77,20 @@ impl FromStr for PublicKey {
     fn from_str(text: &str) -> Result<Self, ChannelError> {
         from_hex(text)
             .and_then(|bytes| Self::from_slice(&bytes))
-            .ok_or_else(|| refused("a public key is 64 hexadecimal digits"))
+            .ok_or_else(|| refused("that is not a public key, which is 64 hexadecimal digits"))
     }
 }
 
 /// The key pair that says who a user of this machine is to other machines.
 #[derive(Clone)]
-pub struct Identity {
-    private: Zeroizing<Vec<u8>>,
-    public: PublicKey,
-}
+pub struct Identity(SigningKey);
 
 impl Identity {
     pub fn generate() -> Result<Self, ChannelError> {
-        let pair = Builder::new(params()).generate_keypair()?;
-        let public = PublicKey::from_slice(&pair.public)
-            .ok_or_else(|| refused("a new key has another length"))?;
-        Ok(Self {
-            private: Zeroizing::new(pair.private),
-            public,
-        })
+        let mut secret = Zeroizing::new([0; 32]);
+        getrandom::fill(secret.as_mut_slice())
+            .map_err(|err| refused(&format!("the system gives no random bytes: {err}")))?;
+        Ok(Self(SigningKey::from_bytes(&secret)))
     }
 
     /// The identity kept in `file`, which is made the first time and readable
@@ -98,27 +102,32 @@ impl Identity {
             return Ok(new);
         }
         let text = Zeroizing::new(std::fs::read_to_string(file)?);
-        let mut keys = text.split_whitespace();
-        let private = keys.next().and_then(from_hex).map(Zeroizing::new);
-        let public = keys.next().and_then(|key| key.parse().ok());
-        match (private, public) {
-            (Some(private), Some(public)) if private.len() == 32 => Ok(Self { private, public }),
-            _ => Err(refused(&format!(
-                "{} is not the identity of a vetflow user",
-                file.display()
-            ))),
-        }
+        let secret = from_hex(text.trim()).map(Zeroizing::new);
+        secret
+            .and_then(|secret| SigningKey::try_from(secret.as_slice()).ok())
+            .map(Self)
+            .ok_or_else(|| {
+                refused(&format!(
+                    "{} is not the identity of a vetflow user",
+                    file.display()
+                ))
+            })
     }
 
     fn write(&self, file: &Path) -> std::io::Result<()> {
-        let text = Zeroizing::new(format!("{}\n{}\n", to_hex(&self.private), self.public));
+        let secret = Zeroizing::new(to_hex(self.0.as_bytes()));
         let mut out = keys::new_private_file(file)?;
-        out.write_all(text.as_bytes())?;
+        writeln!(out, "{}", *secret)?;
         out.sync_all()
     }
 
+    /// The private key that the handshake uses for this identity.
+    fn for_handshake(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.0.to_scalar_bytes())
+    }
+
     pub fn public_key(&self) -> PublicKey {
-        self.public
+        PublicKey(self.0.verifying_key().to_bytes())
     }
 }
 
@@ -250,6 +259,8 @@ impl Known {
 #[derive(Serialize, Deserialize)]
 struct Hello {
     versions: Vec<u32>,
+    /// Who connects. The handshake proves it, since its own key comes from this one.
+    key: PublicKey,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -289,11 +300,12 @@ where
 {
     let mut noise = Builder::new(params())
         .prologue(PROLOGUE)?
-        .local_private_key(&identity.private)?
-        .remote_public_key(&other.0)?
+        .local_private_key(identity.for_handshake().as_slice())?
+        .remote_public_key(&other.for_handshake()?)?
         .build_initiator()?;
     let hello = serde_json::to_vec(&Hello {
         versions: VERSIONS.to_vec(),
+        key: identity.public_key(),
     })?;
     let mut frame = vec![0; MAX_FRAME];
     let len = noise.write_message(&hello, &mut frame)?;
@@ -326,19 +338,18 @@ where
 {
     let mut noise = Builder::new(params())
         .prologue(PROLOGUE)?
-        .local_private_key(&identity.private)?
+        .local_private_key(identity.for_handshake().as_slice())?
         .build_responder()?;
     let frame = read_frame(&mut stream)
         .await?
         .ok_or_else(|| refused("it closed the connection before saying hello"))?;
-    let hello = read_handshake(&mut noise, &frame)?;
-    let key = noise
-        .get_remote_static()
-        .and_then(PublicKey::from_slice)
-        .ok_or_else(|| refused("it gave no key"))?;
+    let hello: Hello = serde_json::from_slice(&read_handshake(&mut noise, &frame)?)?;
+    let key = hello.key;
+    if noise.get_remote_static() != Some(key.for_handshake()?.as_slice()) {
+        return Err(refused("it gave the key of someone else"));
+    }
     let who = known(&key).ok_or_else(|| refused(&format!("the key {key} is not known")))?;
 
-    let hello: Hello = serde_json::from_slice(&hello)?;
     let version = VERSIONS
         .iter()
         .rev()
@@ -446,6 +457,43 @@ mod tests {
             accept(far, &impostor, known)
         );
         assert!(client.is_err() && host.is_err());
+    }
+
+    #[tokio::test]
+    async fn nobody_connects_with_the_public_key_of_someone_else() {
+        let (thief, laptop) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let server = Identity::generate().unwrap();
+        let (mut near, far) = duplex(1 << 16);
+        let mut noise = Builder::new(params())
+            .prologue(PROLOGUE)
+            .unwrap()
+            .local_private_key(thief.for_handshake().as_slice())
+            .unwrap()
+            .remote_public_key(&server.public_key().for_handshake().unwrap())
+            .unwrap()
+            .build_initiator()
+            .unwrap();
+        let hello = Hello {
+            versions: VERSIONS.to_vec(),
+            key: laptop.public_key(),
+        };
+        let mut frame = vec![0; MAX_FRAME];
+        let len = noise
+            .write_message(&serde_json::to_vec(&hello).unwrap(), &mut frame)
+            .unwrap();
+        write_frame(&mut near, &frame[..len]).await.unwrap();
+        let answer = accept(far, &server, only(laptop.public_key())).await;
+        let why = answer.err().unwrap().to_string();
+        assert!(why.contains("the key of someone else"), "{why}");
+    }
+
+    #[test]
+    fn a_weak_key_is_not_a_public_key() {
+        // The neutral point, for which a signature of anything can be made up.
+        let neutral = format!("01{}", "00".repeat(31));
+        assert!(neutral.parse::<PublicKey>().is_err());
+        assert!("ab".repeat(31).parse::<PublicKey>().is_err());
+        assert!("not a key".parse::<PublicKey>().is_err());
     }
 
     /// A recorded hello is accepted again, since it is a good one, but nothing the
