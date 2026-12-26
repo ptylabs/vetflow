@@ -1,4 +1,4 @@
-"""Telling another service that a run ended."""
+"""Telling another service that a run ended or waits for someone."""
 
 from __future__ import annotations
 
@@ -24,13 +24,14 @@ _WAITS = (1.0, 3.0)
 def webhook(
     url: SecretRef, *, body: Callable[[Report], Any] | None = None
 ) -> Callable[[Report], None]:
-    """A hook for ``on_failure`` or ``on_success`` that posts to ``url``, which
-    is a secret since most webhook addresses let anyone write to them.
+    """A hook for ``on_failure``, ``on_success`` or ``on_waiting`` that posts to
+    ``url``, which is a secret since most webhook addresses let anyone write to
+    them.
 
     ``body`` takes the report and returns what to send. Text is sent as it is
     and anything else as JSON. Without it, the JSON has the id of the run, its
-    state and the names of the tasks that failed, and nothing that a task
-    returned or read.
+    state, the names of the tasks that failed and those that wait for a person,
+    with who has to decide, and nothing that a task returned or read.
 
     It is tried three times when the service does not answer or says that the
     problem is its own.
@@ -66,7 +67,8 @@ def webhook(
 
 def _summary(report: Report) -> dict[str, Any]:
     failed = [name for name, state in report.tasks.items() if state == "failed"]
-    return {"run": report.run_id, "state": report.state, "failed": failed}
+    summary = {"run": report.run_id, "state": report.state, "failed": failed}
+    return summary | {"asked": report.asked} if report.asked else summary
 
 
 def _send(request: urllib.request.Request) -> tuple[str | None, bool]:

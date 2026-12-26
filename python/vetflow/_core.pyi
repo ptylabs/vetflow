@@ -224,14 +224,14 @@ def run(
     params: str,
     store: str | PathLike[str] | None,
     run_id: str | None = None,
-) -> tuple[str, str, list[tuple[str, str]], str]: ...
+) -> tuple[str, str, list[tuple[str, str]], str, dict[str, str | None]]: ...
 def replay(
     flow: _FlowSpec,
     run_id: str,
     start: str | None,
     live: bool,
     store: str | PathLike[str] | None,
-) -> tuple[str, str, list[tuple[str, str]], str]: ...
+) -> tuple[str, str, list[tuple[str, str]], str, dict[str, str | None]]: ...
 def backfill(
     flow: _FlowSpec, spec: _BackfillSpec, store: str | PathLike[str] | None
 ) -> list[tuple[str, str, str, str]]: ...

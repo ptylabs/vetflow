@@ -1,6 +1,7 @@
 //! Python bindings. Values cross as JSON text, except secrets, which reach a
 //! task body as `Secret` objects and never become JSON.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -46,6 +47,8 @@ struct FlowSpec {
     on_success: Option<Py<PyAny>>,
     #[pyo3(attribute("_on_failure"))]
     on_failure: Option<Py<PyAny>>,
+    #[pyo3(attribute("_on_waiting"))]
+    on_waiting: Option<Py<PyAny>>,
 }
 
 /// A task as declared in Python. `call` takes inputs and parameters as JSON
@@ -408,7 +411,13 @@ fn step_is_over() -> PyErr {
 
 /// What a run returns to Python: run id, run state, the state of every task
 /// and the outputs of the finished tasks as one JSON object in text.
-type Report = (String, String, Vec<(String, String)>, String);
+type Report = (
+    String,
+    String,
+    Vec<(String, String)>,
+    String,
+    BTreeMap<String, Option<String>>,
+);
 
 /// Starts a run, or continues `run_id`, and blocks until it ends. Ctrl-C stops
 /// waiting and leaves the run to be resumed.
@@ -550,7 +559,8 @@ fn ended(report: RunReport) -> PyResult<Report> {
         .iter()
         .map(|(name, state)| (name.clone(), state.to_string()))
         .collect();
-    Ok((report.run_id, report.state.to_string(), tasks, outputs))
+    let state = report.state.to_string();
+    Ok((report.run_id, state, tasks, outputs, report.asked))
 }
 
 /// Runs the flows until a Python signal handler raises, usually
@@ -688,6 +698,9 @@ fn build_flow(spec: FlowSpec) -> PyResult<Flow> {
     }
     if let Some(hook) = spec.on_failure {
         flow = flow.on_failure(call_hook(hook));
+    }
+    if let Some(hook) = spec.on_waiting {
+        flow = flow.on_waiting(call_hook(hook));
     }
     Ok(flow)
 }

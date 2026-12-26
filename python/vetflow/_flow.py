@@ -25,7 +25,7 @@ from collections.abc import (
     Iterator,
     Mapping,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypeVar, overload
@@ -549,12 +549,15 @@ def task(
 @dataclass(frozen=True)
 class Report:
     """How a run ended. ``outputs`` holds the JSON output of each finished task.
-    The instances of a mapped or spawned task are in it too, as ``fetch[0]``."""
+    The instances of a mapped or spawned task are in it too, as ``fetch[0]``.
+    ``asked`` has the tasks that wait for a person, with who is expected to
+    decide, or None when a verifier escalated the output to nobody by name."""
 
     run_id: str
     state: str
     tasks: dict[str, str]
     outputs: dict[str, Any]
+    asked: dict[str, str | None] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -680,6 +683,8 @@ class Flow:
     ``vf.serve``. ``vf.webhook`` makes one that posts to a service. The run has
     ended by then, so one that raises, or takes more than a minute, changes
     nothing. A run that was cancelled calls none, and neither does a replay.
+    ``on_waiting`` is called like them when all that a run has left waits for a
+    person, and ``report.asked`` says which tasks and for whom.
     """
 
     def __init__(
@@ -694,6 +699,7 @@ class Flow:
         policies: Iterable[Policy] = (),
         on_success: Hook | None = None,
         on_failure: Hook | None = None,
+        on_waiting: Hook | None = None,
     ) -> None:
         if not isinstance(max_parallel, int) or max_parallel < 1:
             raise ValueError(f"max_parallel must be at least 1, not {max_parallel!r}")
@@ -719,6 +725,7 @@ class Flow:
         self._schedules: list[ScheduleSpec] = []
         self._on_success = _hook_caller(on_success)
         self._on_failure = _hook_caller(on_failure)
+        self._on_waiting = _hook_caller(on_waiting)
 
     def schedule(
         self,
@@ -1140,9 +1147,11 @@ def _run(flow: Flow, store: Any, params: str, run_id: str | None) -> Report:
     return _report(_core.run(flow, params, store, run_id))
 
 
-def _report(ended: tuple[str, str, list[tuple[str, str]], str]) -> Report:
-    run_id, state, tasks, outputs = ended
-    return Report(run_id, state, dict(tasks), json.loads(outputs))
+def _report(
+    ended: tuple[str, str, list[tuple[str, str]], str, dict[str, str | None]],
+) -> Report:
+    run_id, state, tasks, outputs, asked = ended
+    return Report(run_id, state, dict(tasks), json.loads(outputs), asked)
 
 
 def send_event(
