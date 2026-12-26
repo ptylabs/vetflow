@@ -493,6 +493,29 @@ The slots are shared by every run, flow and process that uses the same store,
 and what identifies a pool is its name. A task goes by the number of slots its
 own code gives, so keep the pool in one place and import it.
 
+A service that limits how often it is called needs `starts` in place of `slots`,
+or both. No more than that many attempts start in any minute, or in any `per`
+seconds.
+
+```python
+openai = vf.pool("openai", slots=4, starts=50)
+```
+
+```rust
+Pool::new("openai", 4).and_rate(50, Duration::from_secs(60))
+```
+
+When a service answers that it was called too often and says how long to wait,
+pass that on. The next attempt waits that long in place of the `retry_delay` of
+the task, which needs `retries` left.
+
+```python
+if answer.status_code == 429:
+    raise vf.RetryAfter(float(answer.headers["Retry-After"]))
+```
+
+In Rust it is `TaskError::retry_after(message, delay)`.
+
 A task that finds no free slot stays `pending`, and `vetflow show` says which
 pool it waits for. That wait does not count against its `timeout`. Runs take
 turns, so one with a thousand tasks in a pool does not hold back another one
@@ -599,7 +622,7 @@ closure can take a clone of `ctx.cancel` and stop early when
 | `name` | The task's name, the function's name unless set. |
 | `cache` | Reuse a stored result when the cache key matches. |
 | `retries`, `retry_delay`, `timeout` | Retry on error, waiting `retry_delay` seconds before the first retry (0.2 unless set) and twice as long after each further failure, and fail after a time limit. |
-| `pool` | A slot that the task takes while it runs, see [Limits shared between runs](#limits-shared-between-runs). |
+| `pool` | A slot that the task takes while it runs, or a limit on how often it starts, see [Limits shared between runs](#limits-shared-between-runs). |
 | `budget` | What all its attempts may use together, see [Limiting what a run spends](budgets.md). |
 | `version` | Replaces the hash of the code in the cache key. |
 | `secrets` | Keys and passwords the task receives, see [Secrets](secrets.md). |

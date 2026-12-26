@@ -67,7 +67,7 @@ optional.
 | `retries` | How many times to try again after a failure, 0 by default. |
 | `retry_delay` | Wait before the first retry, such as `30s`, doubling after each one. |
 | `timeout` | Longest time an attempt may take, such as `10m`. |
-| `pool` | A slot shared with other runs, as `{ name = "db", slots = 2 }`, see [Limits shared between runs](tasks.md#limits-shared-between-runs). |
+| `pool` | A limit shared with other runs, as `{ name = "db", slots = 2 }` or `{ name = "api", starts = 50, every = "1m" }`, see [Limits shared between runs](tasks.md#limits-shared-between-runs). |
 | `cache` | Answer from the cache when the command and its inputs are the same. |
 | `dir` | Folder to run in, relative to the manifest's folder, which is the default. |
 | `env` | Variables for the command, whose environment is otherwise empty. |
