@@ -16,6 +16,7 @@ mod stats;
 mod supervise;
 mod task;
 mod timeline;
+mod top;
 mod verify;
 mod view;
 mod watch;
@@ -178,6 +179,9 @@ enum Command {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Go through the runs and their tasks on the whole terminal, and pause,
+    /// cancel, retry, approve or reject them with a key.
+    Top,
     /// Follow a run live until it ends. Without a run, the newest one. It
     /// exits with an error when the run fails or is cancelled.
     Watch {
@@ -546,6 +550,7 @@ fn run(cli: &Cli) -> Result {
             dry_run,
         } => prune(&mut store, *older_than, *dry_run, cli.json),
         Command::Shred { run } => shred(&mut store, run, cli.json),
+        Command::Top => top::top(store),
         Command::Watch { run } => watch::watch(&store, run.as_deref(), cli.json),
         Command::Task { target } => task::task(&store, target, cli.json),
         Command::Logs {
