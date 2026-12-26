@@ -9,8 +9,10 @@ use std::time::Duration;
 use common::TempStore;
 use rusqlite::Connection;
 use serde_json::json;
+use vetflow_core::remote::Identity;
 use vetflow_core::{
-    Break, Control, Engine, Error, Flow, OnReject, RunState, Store, Task, TaskError, Verdict,
+    Break, Control, Doubt, Engine, Error, Flow, OnReject, RunState, Signers, Store, Task,
+    TaskError, Verdict,
 };
 
 /// A finished run with a rejected and a passed verdict, and a second task
@@ -278,4 +280,120 @@ fn an_unknown_run_is_an_error() {
     let store = TempStore::new();
     let err = Store::open(&store.0).unwrap().verify("nope").unwrap_err();
     assert!(matches!(err, Error::RunNotFound(_)), "{err}");
+}
+
+/// What a person asked for is part of the history of what came of it.
+#[tokio::test]
+async fn changing_the_request_of_a_person_breaks_the_chain_where_it_was_applied() {
+    let changes = [
+        "UPDATE controls SET action = 'cancel'",
+        "UPDATE controls SET task = 'draft'",
+        "UPDATE controls SET output = '0000'",
+        "UPDATE controls SET actor = 'mallory'",
+        "UPDATE controls SET reason = x'00'",
+        "UPDATE controls SET requested_at = requested_at + 1",
+        "DELETE FROM controls",
+        "UPDATE transitions SET request = NULL WHERE actor = 'user:ana'",
+    ];
+    for change in changes {
+        let store = TempStore::new();
+        let run = recorded_run(&store).await;
+        let history = Store::open(&store.0).unwrap().history(&run).unwrap();
+        let asked = history.iter().find(|h| h.actor == "user:ana").unwrap().seq;
+        tamper(&store).execute(change, []).unwrap();
+        assert_eq!(
+            verify(&store, &run),
+            Some(Break::Transition(asked)),
+            "{change}"
+        );
+    }
+}
+
+/// What is wrong with the signatures of a run whose chain is right.
+fn unproven(store: &TempStore, run: &str, known: &Signers) -> Option<Doubt> {
+    let store = Store::open(&store.0).unwrap();
+    assert_eq!(store.verify(run).unwrap(), None);
+    let found = store.check_signatures(run, known).unwrap()?;
+    Some(found.why)
+}
+
+/// A run that waits for ana to decide, which she did with the key of `ana`.
+async fn decided_run(store: &TempStore, flow: &Flow, ana: &Identity) -> String {
+    let report = Engine::new(&store.0).run(flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Waiting);
+    Store::open(&store.0)
+        .unwrap()
+        .signed_by(ana.clone())
+        .request(
+            &report.run_id,
+            Control::Reject,
+            Some("draft"),
+            "ana",
+            Some("too short"),
+        )
+        .unwrap();
+    report.run_id
+}
+
+fn draft_for_ana() -> Flow {
+    let draft = Task::new("draft", |_| async { Ok(json!("text")) });
+    Flow::new("f").task(draft.approve("ana"))
+}
+
+#[tokio::test]
+async fn what_people_did_and_the_end_of_a_run_are_signed() {
+    let store = TempStore::new();
+    let run = recorded_run(&store).await;
+    let of_user = Signers::of_user().unwrap();
+    assert_eq!(unproven(&store, &run, &of_user), None);
+    let nobody = unproven(&store, &run, &Signers::default());
+    assert!(matches!(nobody, Some(Doubt::UnknownKey(_))), "{nobody:?}");
+
+    let conn = tamper(&store);
+    conn.execute("UPDATE runs SET signature = NULL", [])
+        .unwrap();
+    assert_eq!(unproven(&store, &run, &of_user), Some(Doubt::Unsigned));
+}
+
+#[tokio::test]
+async fn a_key_counts_for_its_owner_also_after_they_get_another() {
+    let (store, flow) = (TempStore::new(), draft_for_ana());
+    let (old, new) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+    let run = decided_run(&store, &flow, &old).await;
+    Engine::new(&store.0).resume(&flow, &run).await.unwrap();
+
+    let of_user = || {
+        Signers::of_user()
+            .unwrap()
+            .with(new.public_key(), Some("ana"))
+    };
+    let unknown = Some(Doubt::UnknownKey(old.public_key()));
+    assert_eq!(unproven(&store, &run, &of_user()), unknown);
+    let of_eva = of_user().with(old.public_key(), Some("eva"));
+    assert_eq!(unproven(&store, &run, &of_eva), unknown);
+    let of_ana = of_user().with(old.public_key(), Some("ana"));
+    assert_eq!(unproven(&store, &run, &of_ana), None);
+}
+
+/// Somebody changes the request before the engine sees it, so the chain has it right.
+#[tokio::test]
+async fn a_request_changed_before_it_was_applied_is_a_forgery() {
+    for change in [
+        "UPDATE controls SET action = 'approve'",
+        "UPDATE controls SET actor = 'eva'",
+        "UPDATE controls SET requested_at = requested_at + 1",
+        "UPDATE controls SET reason_id = NULL",
+    ] {
+        let (store, flow) = (TempStore::new(), draft_for_ana());
+        let ana = Identity::generate().unwrap();
+        let run = decided_run(&store, &flow, &ana).await;
+        tamper(&store).execute(change, []).unwrap();
+        Engine::new(&store.0).resume(&flow, &run).await.unwrap();
+        let known = Signers::of_user().unwrap().with(ana.public_key(), None);
+        assert_eq!(
+            unproven(&store, &run, &known),
+            Some(Doubt::Forged),
+            "{change}"
+        );
+    }
 }

@@ -151,10 +151,33 @@ async fn each_one_does_on_the_other_machine_what_they_were_allowed() {
         error(&retry)
     );
     let controls = rusqlite::Connection::open(&store).unwrap();
-    let who: String = controls
-        .query_row("SELECT actor FROM controls", [], |row| row.get(0))
+    let (who, signer): (String, String) = controls
+        .query_row("SELECT actor, signer FROM controls", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .unwrap();
-    assert!(who.contains("ann"), "{who}");
+    assert_eq!(who, "ann");
+    assert_eq!(signer, key, "she signs it herself and not the server");
+
+    // What cannot be asked for is not signed either, and says why.
+    let again = guest.run(&[
+        "--host",
+        "work",
+        "reject",
+        &format!("{run}/read"),
+        "--reason",
+        "no",
+    ]);
+    assert_eq!(again.status.code(), Some(1));
+    assert!(error(&again).contains("only waiting tasks"), "{again:?}");
+    guest.ok(&[
+        "--host",
+        "work",
+        "reject",
+        &answer,
+        "--reason",
+        "too \"short\"",
+    ]);
 
     owner.ok(&["remote", "deny", "ann"]);
     assert!(!guest.run(&["--host", "work", "runs"]).status.success());
@@ -216,4 +239,31 @@ fn a_name_and_a_key_are_checked_before_they_are_kept() {
     user.ok(&["remote", "allow", "ann", &key]);
     let twice = user.run(&["remote", "allow", "bob", &key]);
     assert!(error(&twice).contains("ann already has that key"));
+}
+
+/// Someone who gets a copy of a store sees whose signatures it has, once they know them.
+#[tokio::test]
+async fn a_signature_counts_for_whoever_knows_the_key_also_after_a_denial() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = folder.path().join("store.db");
+    let flow = Flow::new("f").task(Task::new("t", |_| async { Ok(json!(1)) }));
+    Engine::new(&store).run(&flow, json!({})).await.unwrap();
+
+    let auditor = User::new();
+    let verify = || {
+        let store = store.to_str().unwrap();
+        auditor.run(&["--store", store, "verify", "--all", "--json"])
+    };
+    let seen = verify();
+    assert!(!seen.status.success());
+    assert!(error(&seen).contains("1 run has a signature"), "{seen:?}");
+    let seen: Value = serde_json::from_slice(&seen.stdout).unwrap();
+    assert_eq!(seen[0]["intact"], true);
+    assert_eq!(seen[0]["unproven"]["why"], "unknown_key");
+
+    let key = seen[0]["unproven"]["key"].as_str().unwrap();
+    auditor.ok(&["remote", "allow", "ana", key, "--role", "viewer"]);
+    assert!(verify().status.success());
+    auditor.ok(&["remote", "deny", "ana"]);
+    assert!(verify().status.success(), "what ana signed is still hers");
 }

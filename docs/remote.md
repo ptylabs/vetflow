@@ -64,7 +64,8 @@ that destroy something or that manage the machine, such as `prune`, `shred`, `ke
 `register` and `remote`, and the interactive ones, `top` and `ui`.
 
 The history shows the name you gave them for each thing they do, and not one that they
-choose. The server also prints who asked for which command, without its arguments.
+choose. An approval, a rejection, a cancellation and the like are also signed with your
+key, on your machine and not on the server. The server also prints who asked for which command, without its arguments.
 
 ## Taking it back
 
@@ -80,7 +81,8 @@ The server prints the key it refused, which helps when you are the one who knock
 
 If a machine is lost, deny it on every server that knew it. To give a user a new key,
 delete the file `identity` in the folder of vetflow, which is
-`~/.local/share/vetflow` on Linux, and allow the new key where it is needed.
+`~/.local/share/vetflow` on Linux, and allow the new key where it is needed. What the
+old one [signed](cli.md#checking-that-a-history-was-not-changed) still counts.
 
 ## Limits
 

@@ -125,26 +125,42 @@ master key is designed but not built.
 - The history of each run is a hash chain. A run starts it with the BLAKE3 hash
   of its own record, its project, flow, parameters and creation time. Every
   transition then stores the hash of the one before it together with its own
-  columns, the verdicts written with it, people's decisions included, and the
-  steps stored since the one before. The run keeps the newest hash as its head.
-  `vetflow verify <run>` or `vetflow verify --all` walks the chain again, reads
+  columns, the verdicts written with it, people's decisions included, what a
+  person asked for when it comes from that, and the steps stored since the one
+  before. An approval names the output it is about and counts for no other. The run
+  keeps the newest hash as its head. `vetflow verify <run>` or `vetflow verify --all` walks the chain again, reads
   every output back against its id, and names the first transition, verdict,
   step or output that no longer matches. A step stored after the newest
   transition is covered once the next one is written. The chain covers the
   sealed bytes, so it checks without the key, and only the outputs are left
   out.
-- Approvals and manual actions are signed (Ed25519) with the actor's key, so
-  "who approved this" can be proven, not just read.
+- What a person asks for, such as an approval, a rejection or a cancellation, is
+  signed (Ed25519) with the key of the user who asks. The signature covers the run,
+  the task, the output that was approved, the reason and the time. The end of a run
+  is signed with the key of the user whose process ended it. `vetflow verify` checks
+  both against the keys that this user knows, which are outside the store.
 
 The chain proves less than it may seem. Changing a transition or a verdict,
 removing or reordering rows, or deleting the newest transitions of a run is
 caught, unless whoever did it also recomputed every hash after the change
-and the run's head. That takes knowing how vetflow builds them, but no
-secret, so the chain catches mistakes, careless edits and tools that write
-to the store directly, not a determined person with write access to the
-file. Signing the head with a key that person does not hold closes the gap
-and comes with identities in milestone 5. Task logs, control requests and
-the cache are outside the chain, and a pruned run leaves no trace at all.
+and the run's head. That takes knowing how vetflow builds them, but no secret. For
+a run that ended the signature closes that gap, since the new head needs a
+signature with a key that is known. A forged approval is caught in any run.
+
+A signature proves that somebody with that key made it, and nothing about who was at
+the keyboard. Whoever can read the files of a user can sign as them, so it protects
+the history from those who can write to the store and not from the user who runs the
+flows. A run that has not ended has no signature of its end, so someone who removes
+the end of a run and what came before it can make it look unfinished. Who started a
+run by hand is a name and is not signed.
+
+With `--host` it is the person who asks that signs, on their own machine. The server
+sends what it is about to store, the client checks that it is the same command, run,
+task and reason that were asked for, and only then signs it. It cannot check that the id
+of an output belongs to what the server showed, so an approval trusts the server that far.
+
+Task logs, control requests that led to nothing and the cache are outside the chain,
+and a pruned run leaves no trace at all.
 
 ### 5. Isolation and egress
 
@@ -269,7 +285,7 @@ Control plane on top of it:
   by a process that never reads the master key.
 - The key of a user is an Ed25519 key, and the X25519 key of the handshake comes from
   it. So one public key is enough to know someone, both to talk to them and to check
-  what they sign once approvals are signed.
+  what they sign.
 - An unknown or revoked key gets no answer. Someone who recorded the first message of
   a known one can send it again and get an answer, but cannot read it, and nothing
   runs until the next message, which needs the key.

@@ -6,7 +6,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use serde_json::Value;
+use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::budget::{self, AttemptUse, Budget, BudgetEntry, CallsOf, Declared, Spent};
@@ -15,7 +15,9 @@ use crate::flow::is_instance;
 use crate::journal::{Call, NewStep, StepEntry};
 use crate::keys::{self, Key, KeyLocation};
 use crate::logs::{LogEntry, LogLine};
+use crate::remote::{Identity, PublicKey};
 use crate::schedule::{Anchor, Ends, Next};
+use crate::sign::{self, Doubt, ReasonKey, Request, SignedRequest, Signers, Unproven};
 use crate::verify::{NewVerdict, Usage, Verdict, VerdictEntry};
 use crate::{
     Error, Overlap, Replay, ReplayInfo, RunState, Schedule, TaskState, events, files, pool, schema,
@@ -160,8 +162,11 @@ impl FromStr for Control {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ControlRequest {
+    pub id: i64,
     pub action: Control,
     pub task: Option<String>,
+    /// What a person approved or rejected.
+    pub output: Option<String>,
     pub actor: String,
     pub reason: Option<String>,
 }
@@ -294,6 +299,23 @@ pub struct HistoryEntry {
     pub at: i64,
 }
 
+/// Who caused a transition.
+#[derive(Clone, Copy)]
+pub(crate) struct Actor<'a> {
+    pub name: &'a str,
+    /// The request of a person that it comes from.
+    pub request: Option<i64>,
+}
+
+impl<'a> Actor<'a> {
+    pub const fn named(name: &'a str) -> Self {
+        Self {
+            name,
+            request: None,
+        }
+    }
+}
+
 pub(crate) struct Transition<'a> {
     pub run_id: &'a str,
     /// `None` for run-level transitions.
@@ -301,7 +323,7 @@ pub(crate) struct Transition<'a> {
     pub attempt: u32,
     pub state: &'a str,
     pub reason: Option<&'a str>,
-    pub actor: &'a str,
+    pub actor: Actor<'a>,
     pub output: Option<&'a str>,
     pub labels: &'a [String],
 }
@@ -310,6 +332,8 @@ pub struct Store {
     pub(crate) conn: Connection,
     /// The store file, `None` for a store in memory.
     path: Option<PathBuf>,
+    /// Who signs, read once something needs it.
+    signer: std::cell::OnceCell<Identity>,
     /// The master key once read or created, see `keys.rs`.
     master: std::cell::OnceCell<Key>,
     /// See [`Store::without_key`].
@@ -342,7 +366,26 @@ impl Store {
             master: std::cell::OnceCell::new(),
             keyless: false,
             id_key: std::cell::OnceCell::new(),
+            signer: std::cell::OnceCell::new(),
         })
+    }
+
+    /// Makes `identity` the one that signs what is asked for and the runs that end
+    /// through this store, instead of the one of the user.
+    pub fn signed_by(self, identity: Identity) -> Self {
+        Self {
+            signer: identity.into(),
+            ..self
+        }
+    }
+
+    fn signer(&self) -> Result<&Identity, Error> {
+        if self.signer.get().is_none() {
+            let _ = self.signer.set(Identity::of_user()?);
+        }
+        self.signer
+            .get()
+            .ok_or_else(|| Error::Remote("there is no key to sign with".into()))
     }
 
     /// The store without its master key, as someone who does not have it sees it.
@@ -1113,7 +1156,7 @@ impl Store {
     /// neither. False when `owner` no longer holds the run.
     pub(crate) fn finish_run(&mut self, last: &Transition<'_>, owner: &str) -> Result<bool, Error> {
         let key = self.run_key(last.run_id)?;
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.unchecked_transaction()?;
         if last.state == RunState::Succeeded.as_str() {
             count_success(&tx, last.run_id, owner)?;
         }
@@ -1125,6 +1168,11 @@ impl Store {
             return Ok(false);
         }
         append(&tx, &key, last, &[])?;
+        // A run that ended has ended, also where there is no key to sign with.
+        match self.signer() {
+            Ok(signer) => sign_end(&tx, last.run_id, signer)?,
+            Err(err) => tracing::warn!(run = last.run_id, "its end is not signed: {err}"),
+        }
         tx.commit()?;
         Ok(true)
     }
@@ -2025,12 +2073,17 @@ impl Store {
         let (mut steps, uncovered) = steps_by_transition(&tx, run_id)?;
 
         let mut stmt = tx.prepare(
-            "SELECT seq, task, attempt, state, reason, actor, output, labels, at, hash
+            "SELECT seq, task, attempt, state, reason, actor, output, labels, at, hash, request
              FROM transitions WHERE run_id = ?1 ORDER BY seq",
         )?;
+        let requests = requests(&tx, run_id, "")?;
         let mut rows = stmt.query([run_id])?;
         while let Some(r) = rows.next()? {
             let seq: i64 = r.get(0)?;
+            let request: Option<i64> = r.get(10)?;
+            let request = request
+                .and_then(|id| requests.get(&id))
+                .map(StoredRequest::content);
             let task: Option<String> = r.get(1)?;
             let state: String = r.get(3)?;
             let reason = stored_bytes(r, 4)?;
@@ -2051,6 +2104,7 @@ impl Store {
                 state: &state,
                 reason: reason.as_deref(),
                 actor: &actor,
+                request: request.as_ref(),
                 output: output.as_deref(),
                 labels: labels.as_deref(),
                 at: r.get(8)?,
@@ -2088,6 +2142,97 @@ impl Store {
             return Ok(Some(Break::Head));
         }
         Ok(None)
+    }
+
+    /// The first thing a person did in a run that they did not sign, or the end of the
+    /// run when that is what is wrong, or `None`. It trusts the history, so it only
+    /// says something of one for which [`Store::verify`] finds no break. Who started a
+    /// run by hand is not signed.
+    pub fn check_signatures(
+        &self,
+        run_id: &str,
+        known: &Signers,
+    ) -> Result<Option<Unproven>, Error> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
+        let requests = requests(&tx, run_id, "")?;
+        let mut stmt = tx.prepare(
+            "SELECT seq, task, state, actor, output, request,
+                    EXISTS (SELECT 1 FROM verdicts v
+                            WHERE v.transition = t.seq AND v.verifier LIKE 'user:%')
+             FROM transitions t WHERE run_id = ?1 ORDER BY seq",
+        )?;
+        let mut rows = stmt.query([run_id])?;
+        // The first one is the start of the run.
+        rows.next()?;
+        while let Some(r) = rows.next()? {
+            let (task, output): (Option<String>, Option<String>) = (r.get(1)?, r.get(4)?);
+            let (state, actor): (String, String) = (r.get(2)?, r.get(3)?);
+            let (request, decided): (Option<i64>, bool) = (r.get(5)?, r.get(6)?);
+            let person = actor.strip_prefix("user:");
+            if person.is_none() && !decided && request.is_none() {
+                continue;
+            }
+            let why = match request.and_then(|id| requests.get(&id)) {
+                None => Some(Doubt::Unsigned),
+                Some(request)
+                    if person.is_some_and(|person| person != request.request.actor)
+                        || !request.allows(task.as_deref(), &state, output.as_deref())
+                        || !self.has_its_reason(request)? =>
+                {
+                    Some(Doubt::Forged)
+                }
+                Some(request) => doubt(
+                    sign::REQUEST,
+                    &request.request.to_sign(),
+                    &request.signer,
+                    &request.signature,
+                    |key| known.accept(key, &request.request.actor),
+                ),
+            };
+            if let Some(why) = why {
+                let transition = Some(r.get(0)?);
+                return Ok(Some(Unproven { transition, why }));
+            }
+        }
+        if !run_state(&tx, run_id)?.is_some_and(RunState::is_terminal) {
+            return Ok(None);
+        }
+        let (head, signer, signature): (String, Option<String>, Option<String>) = tx.query_row(
+            "SELECT head, signer, signature FROM runs WHERE id = ?1",
+            [run_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let why = match (signer, signature) {
+            (Some(signer), Some(signature)) => doubt(
+                sign::END,
+                &end_to_sign(run_id, &head),
+                &signer,
+                &signature,
+                |key| known.know(key),
+            ),
+            _ => Some(Doubt::Unsigned),
+        };
+        Ok(why.map(|why| Unproven {
+            transition: None,
+            why,
+        }))
+    }
+
+    /// Whether the reason stored with a request is the one that was signed, which only
+    /// the key of the run can tell.
+    fn has_its_reason(&self, stored: &StoredRequest) -> Result<bool, Error> {
+        let request = &stored.request;
+        if stored.reason.is_none() || self.content(&request.run)? != Content::Readable {
+            return Ok(true);
+        }
+        let mut opener = TextOpener::new(self, &request.run);
+        let reason = match opener.open(stored.reason.as_deref(), CONTROL_CONTEXT) {
+            Ok(reason) => reason.unwrap_or_default(),
+            Err(Error::Decrypt) => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        let key = self.reason_key(&request.run, request.requested_at)?;
+        Ok(request.reason_id == Some(key.id_of(&reason)))
     }
 
     /// Whether output `hash` of `run_id` is there, opens with the run's key
@@ -2289,9 +2434,9 @@ impl Store {
         run_state(&self.conn, run_id)
     }
 
-    /// Queues a control request. A retry of a finished run also reopens it, so a
-    /// daemon or [`crate::Engine::resume`] applies it. `reason` is only read
-    /// for a rejection.
+    /// Queues a control request, signed by [`Store::signed_by`] or this user. A retry of
+    /// a finished run also reopens it, so a daemon or [`crate::Engine::resume`] applies
+    /// it. `reason` is only read for a rejection.
     pub fn request(
         &mut self,
         run_id: &str,
@@ -2300,7 +2445,70 @@ impl Store {
         actor: &str,
         reason: Option<&str>,
     ) -> Result<(), Error> {
+        let request = self.draft(run_id, action, task, actor, reason)?;
+        let signed = request.sign(self.signer()?);
+        self.send(&signed, reason)
+    }
+
+    /// A request for someone to sign, maybe on another machine. Nothing is stored yet.
+    pub fn draft(
+        &self,
+        run_id: &str,
+        action: Control,
+        task: Option<&str>,
+        actor: &str,
+        reason: Option<&str>,
+    ) -> Result<Request, Error> {
         self.run_info(run_id)?;
+        let requested_at = now_ms();
+        let reason_id = match reason {
+            Some(reason) => Some(self.reason_key(run_id, requested_at)?.id_of(reason)),
+            None => None,
+        };
+        let output = match (action, task) {
+            (Control::Approve | Control::Reject, Some(task)) => {
+                waiting_output(&self.conn, run_id, task)?
+            }
+            _ => None,
+        };
+        Ok(Request {
+            run: run_id.into(),
+            action: action.as_str().into(),
+            task: task.map(Into::into),
+            output,
+            actor: actor.into(),
+            reason_id,
+            requested_at,
+        })
+    }
+
+    /// What names the reason of a request of that moment, see [`Request::reason_id`].
+    pub fn reason_key(&self, run_id: &str, requested_at: i64) -> Result<ReasonKey, Error> {
+        let key = self.run_key(run_id)?;
+        Ok(ReasonKey::new(key.as_bytes(), requested_at))
+    }
+
+    /// Queues a request that someone signed, with the `reason` it has.
+    pub fn send(&mut self, signed: &SignedRequest, reason: Option<&str>) -> Result<(), Error> {
+        let request = &signed.request;
+        let run_id = request.run.as_str();
+        let action: Control = parse(&request.action)?;
+        self.run_info(run_id)?;
+        let reason_id = match reason {
+            Some(reason) => {
+                let key = self.reason_key(run_id, request.requested_at)?;
+                Some(key.id_of(reason))
+            }
+            None => None,
+        };
+        let message = request.to_sign();
+        if reason_id != request.reason_id
+            || !signed
+                .signer
+                .signed(sign::REQUEST, &message, &signed.signature)
+        {
+            return Err(Error::Remote("the signature is not of this request".into()));
+        }
         // Only a reason and a retry, which reopens the run, need the run's
         // key, so a pause or a cancel also works where the key is not.
         let reason = match reason {
@@ -2318,15 +2526,28 @@ impl Store {
         // cannot both see it finished and reopen it twice.
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO controls (run_id, action, task, actor, reason, requested_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![run_id, action.as_str(), task, actor, reason, now_ms()],
+            "INSERT INTO controls (run_id, action, task, output, actor, reason, reason_id,
+                                   requested_at, signer, signature)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                run_id,
+                request.action,
+                request.task,
+                request.output,
+                request.actor,
+                reason,
+                request.reason_id,
+                request.requested_at,
+                signed.signer.to_string(),
+                signed.signature.to_string(),
+            ],
         )?;
+        let id = tx.last_insert_rowid();
         if let Some(key) = &retry_key
             && run_state(&tx, run_id)?.is_some_and(RunState::is_terminal)
         {
             tx.execute("INSERT INTO active_runs (run_id) VALUES (?1)", [run_id])?;
-            let actor = format!("user:{actor}");
+            let name = format!("user:{}", request.actor);
             append(
                 &tx,
                 key,
@@ -2336,7 +2557,10 @@ impl Store {
                     attempt: 0,
                     state: RunState::Running.as_str(),
                     reason: Some("reopened to retry a task"),
-                    actor: &actor,
+                    actor: Actor {
+                        name: &name,
+                        request: Some(id),
+                    },
                     output: None,
                     labels: &[],
                 },
@@ -2369,31 +2593,23 @@ impl Store {
         // and the update.
         let tx = self.conn.transaction()?;
         ensure_owner(&tx, run_id, owner)?;
-        // action, task, actor and the sealed reason of each request.
-        type Row = (String, Option<String>, String, Option<Vec<u8>>);
-        let rows: Vec<Row> = {
-            let mut stmt = tx.prepare(
-                "SELECT action, task, actor, reason FROM controls
-                 WHERE run_id = ?1 AND applied_at IS NULL ORDER BY id",
-            )?;
-            let rows = stmt.query_map([run_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?;
-            rows.collect::<Result<_, _>>()?
-        };
+        let requests = requests(&tx, run_id, "AND applied_at IS NULL")?;
         tx.execute(
             "UPDATE controls SET applied_at = ?2 WHERE run_id = ?1 AND applied_at IS NULL",
             params![run_id, now_ms()],
         )?;
         tx.commit()?;
         let mut opener = TextOpener::new(self, run_id);
-        rows.into_iter()
-            .map(|(action, task, actor, reason)| {
+        requests
+            .into_iter()
+            .map(|(id, stored)| {
                 Ok(ControlRequest {
-                    action: parse(&action)?,
-                    task,
-                    actor,
-                    reason: opener.open(reason.as_deref(), CONTROL_CONTEXT)?,
+                    id,
+                    action: parse(&stored.request.action)?,
+                    task: stored.request.task,
+                    output: stored.request.output,
+                    actor: stored.request.actor,
+                    reason: opener.open(stored.reason.as_deref(), CONTROL_CONTEXT)?,
                 })
             })
             .collect()
@@ -2636,7 +2852,7 @@ fn insert_run(conn: &Connection, master: &Key, run: &NewRun<'_>) -> Result<Strin
             attempt: 0,
             state: RunState::Running.as_str(),
             reason: cause,
-            actor,
+            actor: Actor::named(actor),
             output: None,
             labels: &[],
         },
@@ -2771,6 +2987,126 @@ fn steps_by_transition(
     Ok((covered, uncovered))
 }
 
+/// Signs the head that the run has now.
+fn sign_end(conn: &Connection, run_id: &str, signer: &Identity) -> Result<(), Error> {
+    let head: String = conn.query_row("SELECT head FROM runs WHERE id = ?1", [run_id], |r| {
+        r.get(0)
+    })?;
+    let signature = signer.sign(sign::END, &end_to_sign(run_id, &head));
+    conn.execute(
+        "UPDATE runs SET signer = ?2, signature = ?3 WHERE id = ?1",
+        params![
+            run_id,
+            signer.public_key().to_string(),
+            signature.to_string()
+        ],
+    )?;
+    Ok(())
+}
+
+fn end_to_sign(run_id: &str, head: &str) -> Vec<u8> {
+    json!([run_id, head]).to_string().into_bytes()
+}
+
+/// Why a signature does not count, if so. `may_sign` says whose do.
+fn doubt(
+    purpose: &str,
+    message: &[u8],
+    signer: &str,
+    signature: &str,
+    may_sign: impl FnOnce(&PublicKey) -> bool,
+) -> Option<Doubt> {
+    let (Ok(key), Ok(signature)) = (signer.parse::<PublicKey>(), signature.parse()) else {
+        return Some(Doubt::Forged);
+    };
+    if !key.signed(purpose, message, &signature) {
+        return Some(Doubt::Forged);
+    }
+    (!may_sign(&key)).then_some(Doubt::UnknownKey(key))
+}
+
+/// The output that waits for a person to decide on `task`, if it does.
+fn waiting_output(conn: &Connection, run_id: &str, task: &str) -> Result<Option<String>, Error> {
+    let last: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT state, output FROM transitions WHERE run_id = ?1 AND task = ?2
+             ORDER BY seq DESC LIMIT 1",
+            [run_id, task],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(last.and_then(|(state, output)| {
+        let waits = state == TaskState::Waiting.as_str();
+        output.filter(|_| waits)
+    }))
+}
+
+/// A request of a person as stored, with its reason sealed.
+struct StoredRequest {
+    request: Request,
+    reason: Option<Vec<u8>>,
+    signer: String,
+    signature: String,
+}
+
+impl StoredRequest {
+    /// Whether it can have led to `state` of `task`. Only an approval verifies an
+    /// output, and only the one it is about.
+    fn allows(&self, task: Option<&str>, state: &str, output: Option<&str>) -> bool {
+        state != TaskState::Verified.as_str()
+            || (self.request.action == Control::Approve.as_str()
+                && self.request.task.as_deref() == task
+                && self.request.output.as_deref() == output)
+    }
+
+    /// What the hash chain covers of it.
+    fn content(&self) -> Value {
+        chain::RequestRecord {
+            action: &self.request.action,
+            task: self.request.task.as_deref(),
+            output: self.request.output.as_deref(),
+            actor: &self.request.actor,
+            reason: self.reason.as_deref(),
+            reason_id: self.request.reason_id.as_deref(),
+            requested_at: self.request.requested_at,
+            signer: &self.signer,
+            signature: &self.signature,
+        }
+        .content()
+    }
+}
+
+/// The requests of a run by their id, only those that match `filter`, a piece of SQL.
+fn requests(
+    conn: &Connection,
+    run_id: &str,
+    filter: &str,
+) -> Result<BTreeMap<i64, StoredRequest>, Error> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, action, task, output, actor, reason, requested_at, reason_id, signer,
+                signature
+         FROM controls WHERE run_id = ?1 {filter}"
+    ))?;
+    let rows = stmt.query_map([run_id], |r| {
+        let request = StoredRequest {
+            request: Request {
+                run: run_id.into(),
+                action: r.get(1)?,
+                task: r.get(2)?,
+                output: r.get(3)?,
+                actor: r.get(4)?,
+                reason_id: r.get(7)?,
+                requested_at: r.get(6)?,
+            },
+            reason: stored_bytes(r, 5)?,
+            signer: r.get(8)?,
+            signature: r.get(9)?,
+        };
+        Ok((r.get(0)?, request))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Adds a transition, the verdicts that lead to it and the steps stored since
 /// the one before it at the end of the run's hash chain, and moves the run's
 /// head to it. Meant for a transaction that already took the write lock, so
@@ -2814,13 +3150,20 @@ fn append(
         .collect();
     let contents: Vec<Value> = records.iter().map(chain::VerdictRecord::content).collect();
     let labels = (!t.labels.is_empty()).then(|| Value::from(t.labels).to_string());
+    let request = match t.actor.request {
+        Some(id) => requests(conn, t.run_id, &format!("AND id = {id}"))?
+            .get(&id)
+            .map(StoredRequest::content),
+        None => None,
+    };
     let link = chain::Link {
         run_id: t.run_id,
         task: t.task,
         attempt: t.attempt,
         state: t.state,
         reason: reason.as_deref(),
-        actor: t.actor,
+        actor: t.actor.name,
+        request: request.as_ref(),
         output: t.output,
         labels: labels.as_deref(),
         at,
@@ -2828,11 +3171,21 @@ fn append(
     let covered = uncovered_steps(conn, t.run_id)?;
     let hash = chain::link(&prev, &link, &contents, &covered);
     conn.execute(
-        "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, output, labels, at,
-                                  hash)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, request, output,
+                                  labels, at, hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
-            t.run_id, t.task, t.attempt, t.state, reason, t.actor, t.output, labels, at, hash
+            t.run_id,
+            t.task,
+            t.attempt,
+            t.state,
+            reason,
+            t.actor.name,
+            t.actor.request,
+            t.output,
+            labels,
+            at,
+            hash
         ],
     )?;
     let seq = conn.last_insert_rowid();
@@ -3074,7 +3427,7 @@ mod tests {
             attempt: 0,
             state: RunState::Succeeded.as_str(),
             reason: None,
-            actor: "scheduler",
+            actor: Actor::named("scheduler"),
             output: None,
             labels: &[],
         };
@@ -3279,7 +3632,7 @@ mod tests {
             attempt: 0,
             state: "waiting",
             reason: None,
-            actor: "scheduler",
+            actor: Actor::named("scheduler"),
             output: None,
             labels: &[],
         };
@@ -3307,7 +3660,7 @@ mod tests {
                 attempt: 0,
                 state,
                 reason: None,
-                actor: "scheduler",
+                actor: Actor::named("scheduler"),
                 output: None,
                 labels: &[],
             };
@@ -3332,6 +3685,7 @@ mod tests {
                 state: "cancelled",
                 reason: None,
                 actor: "scheduler",
+                request: None,
                 output: None,
                 labels: None,
                 at: edited.at,
@@ -3362,7 +3716,7 @@ mod tests {
             attempt: 0,
             state: "paused",
             reason: None,
-            actor: "user:ops",
+            actor: Actor::named("user:ops"),
             output: None,
             labels: &[],
         };
@@ -3545,7 +3899,7 @@ mod tests {
             attempt: 0,
             state: "succeeded",
             reason: None,
-            actor: "scheduler",
+            actor: Actor::named("scheduler"),
             output: None,
             labels: &[],
         };
@@ -3567,7 +3921,7 @@ mod tests {
             attempt: 1,
             state: "running",
             reason: None,
-            actor: "scheduler",
+            actor: Actor::named("scheduler"),
             output: None,
             labels: &[],
         };
@@ -3611,7 +3965,7 @@ mod tests {
             attempt: 0,
             state: "succeeded",
             reason: None,
-            actor: "scheduler",
+            actor: Actor::named("scheduler"),
             output: None,
             labels: &[],
         };
@@ -3621,5 +3975,88 @@ mod tests {
         assert!(store.finish_run(&last, "a").unwrap());
         assert_eq!(store.run_state(&run).unwrap(), Some(RunState::Succeeded));
         assert!(!store.claim_run(&run, "b", TTL).unwrap());
+    }
+
+    /// Somebody who knows how the chain is built, which these write as the engine does.
+    #[test]
+    fn what_a_forger_adds_with_a_right_chain_is_not_signed() {
+        let me = Identity::generate().unwrap();
+        let known = Signers::default().with(me.public_key(), None);
+        let verified = |run, request| Transition {
+            run_id: run,
+            task: Some("draft"),
+            attempt: 1,
+            state: TaskState::Verified.as_str(),
+            reason: None,
+            actor: Actor {
+                name: "user:ana",
+                request,
+            },
+            output: None,
+            labels: &[],
+        };
+        let add = |store: &Store, t: &Transition<'_>| {
+            append(&store.conn, &store.run_key(t.run_id).unwrap(), t, &[]).unwrap();
+            assert_eq!(store.verify(t.run_id).unwrap(), None);
+        };
+        let doubt = |store: &Store, run: &str| {
+            let found = store.check_signatures(run, &known).unwrap();
+            found.map(|found| found.why)
+        };
+
+        let (invented, run) = store_with_run();
+        add(&invented, &verified(&run, None));
+        assert_eq!(doubt(&invented, &run), Some(Doubt::Unsigned));
+
+        // Ana did sign something, but it was not an approval.
+        let (reused, run) = store_with_run();
+        let mut reused = reused.signed_by(me.clone());
+        reused
+            .request(&run, Control::Pause, None, "ana", None)
+            .unwrap();
+        add(&reused, &verified(&run, Some(1)));
+        assert_eq!(doubt(&reused, &run), Some(Doubt::Forged));
+
+        // What ana asked for, as if eva had.
+        let (renamed, run) = store_with_run();
+        let mut renamed = renamed.signed_by(me.clone());
+        renamed
+            .request(&run, Control::Pause, None, "ana", None)
+            .unwrap();
+        let paused = |name| Transition {
+            task: None,
+            state: RunState::Paused.as_str(),
+            actor: Actor {
+                name,
+                request: Some(1),
+            },
+            ..verified(&run, None)
+        };
+        add(&renamed, &paused("user:ana"));
+        assert_eq!(doubt(&renamed, &run), None);
+        add(&renamed, &paused("user:eva"));
+        assert_eq!(doubt(&renamed, &run), Some(Doubt::Forged));
+
+        // An end that somebody else signed.
+        let stranger = Identity::generate().unwrap();
+        let (theirs, run) = store_with_run();
+        let mut theirs = theirs.signed_by(stranger.clone());
+        succeed(&mut theirs, &run);
+        let unknown = Doubt::UnknownKey(stranger.public_key());
+        assert_eq!(doubt(&theirs, &run), Some(unknown));
+
+        // A run that ended, with something else after its end.
+        let (ended, run) = store_with_run();
+        let mut ended = ended.signed_by(me.clone());
+        succeed(&mut ended, &run);
+        assert_eq!(doubt(&ended, &run), None);
+        add(
+            &ended,
+            &Transition {
+                actor: Actor::named("scheduler"),
+                ..verified(&run, None)
+            },
+        );
+        assert_eq!(doubt(&ended, &run), Some(Doubt::Forged));
     }
 }

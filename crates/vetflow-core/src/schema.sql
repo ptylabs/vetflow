@@ -15,7 +15,11 @@ CREATE TABLE runs (
     replay_live INTEGER NOT NULL DEFAULT 0,
     -- The hash of the newest transition, or of this row's own columns before
     -- the first one. See the hash chain in chain.rs.
-    head        TEXT NOT NULL
+    head        TEXT NOT NULL,
+    -- Who ended the run, their public key, and their signature of the head it
+    -- had then. See sign.rs.
+    signer      TEXT,
+    signature   TEXT
 );
 
 -- The outputs of each run, sealed with its data key. hash is the BLAKE3 of
@@ -31,8 +35,8 @@ CREATE TABLE blobs (
 
 -- Append-only history. The current state of a task (or of the run, when
 -- task IS NULL) is its last row; rows are never updated. Each row's hash
--- covers its columns, its verdicts, the steps stored since the one before it
--- and the hash before it in the run.
+-- covers its columns, its verdicts, the request it comes from, the steps stored
+-- since the one before it and the hash before it in the run.
 CREATE TABLE transitions (
     seq      INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id   TEXT NOT NULL REFERENCES runs(id),
@@ -41,6 +45,7 @@ CREATE TABLE transitions (
     state    TEXT NOT NULL,
     reason   BLOB,                          -- text, sealed with the run's key
     actor    TEXT NOT NULL,                 -- scheduler | policy | user:<name>
+    request  INTEGER REFERENCES controls(id), -- what a person asked for that led to it
     output   TEXT,
     -- The labels of the data the task handles, or of its output once that
     -- counts, as a JSON array. NULL when it has none.
@@ -162,9 +167,13 @@ CREATE TABLE controls (
     run_id        TEXT NOT NULL REFERENCES runs(id),
     action        TEXT NOT NULL,
     task          TEXT,
+    output        TEXT,                     -- what a person approved or rejected
     actor         TEXT NOT NULL,
     reason        BLOB,                     -- why a person rejected an output, sealed
+    reason_id     TEXT,                     -- a keyed hash of it, which is what is signed
     requested_at  INTEGER NOT NULL,
+    signer        TEXT NOT NULL,            -- the public key of who asked
+    signature     TEXT NOT NULL,            -- of everything above, see sign.rs
     applied_at    INTEGER
 );
 CREATE INDEX controls_pending ON controls(run_id) WHERE applied_at IS NULL;

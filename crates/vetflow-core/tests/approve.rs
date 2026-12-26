@@ -348,3 +348,29 @@ async fn a_shutdown_while_a_task_waits_leaves_the_run_waiting() {
     let draft = states.iter().find(|t| t.task == "draft").unwrap();
     assert_eq!(draft.state, TaskState::Waiting);
 }
+
+#[tokio::test]
+async fn a_decision_counts_only_for_the_output_it_is_about() {
+    let store = TempStore::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let flow = Flow::new("f").task(draft(&seen).approve("ops"));
+    let run = engine(&store).run(&flow, json!({})).await.unwrap().run_id;
+
+    decide(&store, &run, Control::Approve, "ana", None);
+    let conn = rusqlite::Connection::open(&store.0).unwrap();
+    let about = |output: &str| {
+        let change = format!("UPDATE controls SET applied_at = NULL, output = {output}");
+        conn.execute(&change, []).unwrap();
+    };
+    let right: String = conn
+        .query_row("SELECT output FROM controls", [], |r| r.get(0))
+        .unwrap();
+    for other in ["'another'", "NULL"] {
+        about(other);
+        let report = engine(&store).resume(&flow, &run).await.unwrap();
+        assert_eq!(report.state, RunState::Waiting, "{other}");
+    }
+    about(&format!("'{right}'"));
+    let report = engine(&store).resume(&flow, &run).await.unwrap();
+    assert_eq!(report.tasks["draft"], TaskState::Verified);
+}

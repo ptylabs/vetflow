@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use snow::Builder;
@@ -24,10 +24,10 @@ use crate::channel::{
     self, ChannelError, MAX_FRAME, from_hex, params, read_frame, read_handshake, refused, to_hex,
     write_frame,
 };
-use crate::{Error, keys, user_folder};
+use crate::{Error, Signers, user_folder};
 
 /// The versions of the conversation this build speaks, oldest first.
-const VERSIONS: &[u32] = &[1];
+const VERSIONS: &[u32] = &[2];
 /// Bound to every handshake, so that one of a runner is never taken for this.
 const PROLOGUE: &[u8] = b"vetflow remote";
 
@@ -42,6 +42,16 @@ impl PublicKey {
     fn from_slice(bytes: &[u8]) -> Option<Self> {
         let key = VerifyingKey::try_from(bytes).ok()?;
         (!key.is_weak()).then(|| Self(key.to_bytes()))
+    }
+
+    /// Whether the owner of this key signed `message` for `purpose`.
+    pub fn signed(&self, purpose: &str, message: &[u8], signature: &Signature) -> bool {
+        let Ok(key) = VerifyingKey::from_bytes(&self.0) else {
+            return false;
+        };
+        let signature = ed25519_dalek::Signature::from_bytes(&signature.0);
+        key.verify_strict(&to_sign(purpose, message), &signature)
+            .is_ok()
     }
 
     /// The key that the handshake uses for the same person.
@@ -81,6 +91,49 @@ impl FromStr for PublicKey {
     }
 }
 
+/// What only the owner of an [`Identity`] can make, written as 128 hexadecimal digits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Signature([u8; 64]);
+
+impl From<Signature> for String {
+    fn from(signature: Signature) -> Self {
+        signature.to_string()
+    }
+}
+
+impl TryFrom<String> for Signature {
+    type Error = ChannelError;
+
+    fn try_from(text: String) -> Result<Self, ChannelError> {
+        text.parse()
+    }
+}
+
+impl fmt::Display for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&to_hex(&self.0))
+    }
+}
+
+impl FromStr for Signature {
+    type Err = ChannelError;
+
+    fn from_str(text: &str) -> Result<Self, ChannelError> {
+        from_hex(text)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(Self)
+            .ok_or_else(|| refused("a signature is 128 hexadecimal digits"))
+    }
+}
+
+/// The purpose goes with its length, so that what is signed for one is never valid
+/// for another.
+fn to_sign(purpose: &str, message: &[u8]) -> Vec<u8> {
+    let start = format!("vetflow {} {purpose} ", purpose.len());
+    [start.as_bytes(), message].concat()
+}
+
 /// The key pair that says who a user of this machine is to other machines.
 #[derive(Clone)]
 pub struct Identity(SigningKey);
@@ -97,9 +150,7 @@ impl Identity {
     /// only by its owner.
     pub fn at(file: &Path) -> Result<Self, ChannelError> {
         if !file.exists() {
-            let new = Self::generate()?;
-            new.write(file)?;
-            return Ok(new);
+            Self::generate()?.write(file)?;
         }
         let text = Zeroizing::new(std::fs::read_to_string(file)?);
         let secret = from_hex(text.trim()).map(Zeroizing::new);
@@ -114,11 +165,23 @@ impl Identity {
             })
     }
 
+    /// Leaves the file as it is when another process has just made it, and
+    /// nobody ever reads half of one.
     fn write(&self, file: &Path) -> std::io::Result<()> {
         let secret = Zeroizing::new(to_hex(self.0.as_bytes()));
-        let mut out = keys::new_private_file(file)?;
-        writeln!(out, "{}", *secret)?;
-        out.sync_all()
+        // Only its owner can read a temporary file.
+        let mut draft = tempfile::NamedTempFile::new_in(file.parent().unwrap_or(Path::new(".")))?;
+        writeln!(draft, "{}", *secret)?;
+        draft.as_file().sync_all()?;
+        match draft.persist_noclobber(file) {
+            Err(err) if err.error.kind() != std::io::ErrorKind::AlreadyExists => Err(err.error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Signs `message` for `purpose`, a fixed text that says what it is.
+    pub fn sign(&self, purpose: &str, message: &[u8]) -> Signature {
+        Signature(self.0.sign(&to_sign(purpose, message)).to_bytes())
     }
 
     /// The private key that the handshake uses for this identity.
@@ -135,7 +198,10 @@ impl Identity {
     /// The one of the user, in their folder of vetflow.
     pub fn of_user() -> Result<Self, Error> {
         let file = user_folder()?.join("identity");
-        Self::at(&file).map_err(|err| Error::Remote(format!("your key: {err}")))
+        let own = Self::at(&file).map_err(|err| Error::Remote(format!("your key: {err}")))?;
+        // What it signs has to count here also once it is replaced.
+        Signers::remember(own.public_key(), None)?;
+        Ok(own)
     }
 }
 
@@ -485,6 +551,26 @@ mod tests {
         let answer = accept(far, &server, only(laptop.public_key())).await;
         let why = answer.err().unwrap().to_string();
         assert!(why.contains("the key of someone else"), "{why}");
+    }
+
+    #[test]
+    fn a_signature_is_of_one_person_one_message_and_one_purpose() {
+        let (ana, eva) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let key = ana.public_key();
+        let signature = ana.sign("request", b"approve");
+        assert!(key.signed("request", b"approve", &signature));
+        assert!(!key.signed("request", b"reject", &signature));
+        assert!(!key.signed("head", b"approve", &signature));
+        assert!(!eva.public_key().signed("request", b"approve", &signature));
+        // The same letters, with the purpose ending somewhere else.
+        let shifted = ana.sign("request a", b"b");
+        assert!(!key.signed("request", b"a b", &shifted));
+
+        assert_eq!(
+            signature.to_string().parse::<Signature>().unwrap(),
+            signature
+        );
+        assert!("ab".repeat(63).parse::<Signature>().is_err());
     }
 
     #[test]
