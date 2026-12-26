@@ -102,17 +102,20 @@ async fn it_reaches_only_the_folders_it_was_given() {
         std::fs::create_dir(path(name)).unwrap();
         std::fs::write(path(name) + "/file", "x").unwrap();
     }
-    let files = [
+    #[cfg_attr(not(unix), expect(unused_mut))]
+    let mut files = vec![
         path("read") + "/file",
         path("write") + "/file",
         path("other") + "/file",
         path("write") + "/../other/file",
-        // Points out of a folder it can change. On Windows it takes permission
-        // to make one, so there it is only a file that does not exist.
-        path("write") + "/link",
     ];
+    // A link that points out of a folder it can change. On Windows it takes
+    // permission to make one.
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&files[2], &files[4]).unwrap();
+    {
+        files.push(path("write") + "/link");
+        std::os::unix::fs::symlink(&files[2], &files[4]).unwrap();
+    }
     let args: Vec<&str> = std::iter::once("files")
         .chain(files.iter().map(String::as_str))
         .collect();

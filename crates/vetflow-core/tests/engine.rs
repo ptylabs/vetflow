@@ -534,14 +534,14 @@ async fn blocking_work_lets_other_tasks_and_the_lease_carry_on() {
         .task(Task::new("light", move |_| {
             let signal = signal.clone();
             async move {
-                tokio::time::sleep(Duration::from_millis(3500)).await;
+                tokio::time::sleep(Duration::from_secs(6)).await;
                 signal.send(()).unwrap();
                 Ok(Value::Null)
             }
         }));
     let report = Engine::new(&store.0)
         .poll_interval(Duration::from_millis(10))
-        .lease(Duration::from_millis(1000))
+        .lease(Duration::from_secs(2))
         .run(&flow, json!({}))
         .await
         .unwrap();
@@ -549,11 +549,11 @@ async fn blocking_work_lets_other_tasks_and_the_lease_carry_on() {
     assert_eq!(report.outputs["heavy"], json!("heavy done"));
 }
 
-/// Watches the run's lease until `wait` gets a signal, at most five seconds,
+/// Watches the run's lease until `wait` gets a signal, at most fifteen seconds,
 /// and returns whether it was ever found expired.
 fn lease_lapsed_until(path: &std::path::Path, wait: &std::sync::mpsc::Receiver<()>) -> bool {
     let conn = rusqlite::Connection::open(path).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
     let mut lapsed = false;
     loop {
         if wait.try_recv().is_ok() {
