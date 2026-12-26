@@ -7,7 +7,9 @@ __all__ = [
     "Attempt",
     "BudgetExceeded",
     "OpenStep",
+    "RunBusy",
     "Secret",
+    "StoreError",
     "TaskLog",
     "__version__",
     "backfill",
@@ -24,6 +26,8 @@ __all__ = [
 __version__: str
 
 class BudgetExceeded(Exception): ...
+class RunBusy(RuntimeError): ...
+class StoreError(RuntimeError): ...
 
 @final
 class Secret:

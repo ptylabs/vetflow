@@ -31,6 +31,20 @@ create_exception!(
     "A budget of the task or of the run is used up, so the call was not made."
 );
 
+create_exception!(
+    vetflow,
+    StoreError,
+    PyRuntimeError,
+    "The store cannot be reached, read or written, or its key is not here."
+);
+
+create_exception!(
+    vetflow,
+    RunBusy,
+    PyRuntimeError,
+    "Another process is executing the run, or one of the same flow."
+);
+
 /// A flow as declared in Python, read from the attributes of `vetflow.Flow`.
 #[derive(FromPyObject)]
 struct FlowSpec {
@@ -1310,6 +1324,16 @@ fn to_py_err(err: Error) -> PyErr {
         | Error::InvalidBackfill(_)
         | Error::TooDeep(_) => PyValueError::new_err(err.to_string()),
         Error::RunNotFound(_) | Error::AmbiguousRun(_) => PyLookupError::new_err(err.to_string()),
+        Error::RunBusy(_) | Error::FlowBusy { .. } | Error::LeaseLost(_) => {
+            RunBusy::new_err(err.to_string())
+        }
+        Error::Store(_)
+        | Error::Corrupt(_)
+        | Error::StoreFormat { .. }
+        | Error::StoreLocation(_)
+        | Error::Key(_)
+        | Error::Decrypt
+        | Error::RunKeyGone(_) => StoreError::new_err(err.to_string()),
         _ => PyRuntimeError::new_err(err.to_string()),
     }
 }
@@ -1326,6 +1350,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(to_mermaid, m)?)?;
     m.add_function(wrap_pyfunction!(read_secret, m)?)?;
     m.add("BudgetExceeded", m.py().get_type::<BudgetExceeded>())?;
+    m.add("RunBusy", m.py().get_type::<RunBusy>())?;
+    m.add("StoreError", m.py().get_type::<StoreError>())?;
     m.add_class::<PySecret>()?;
     m.add_class::<TaskLog>()?;
     m.add_class::<Attempt>()?;
