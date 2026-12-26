@@ -627,3 +627,60 @@ async fn without_workers_the_task_says_what_it_needs() {
     let reason = reason_of(&Store::open(&store.0).unwrap(), &report.run_id, "train");
     assert!(reason.contains("a worker with `gpu`"), "{reason}");
 }
+
+#[tokio::test]
+async fn the_store_says_which_workers_there_are_and_a_retired_one_gets_nothing_new() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let slow = Task::new("train", move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            Ok(json!("trained"))
+        }
+    });
+    let flow = project(Flow::new("models").task(slow.on("gpu")));
+    let shop = Shop::open(flow.clone());
+    assert_eq!(shop.see().workers().unwrap(), []);
+    let of = |s: &Store, name: &str| {
+        let workers = s.workers().unwrap();
+        workers.into_iter().find(|worker| worker.name == name)
+    };
+    let here = |s: &Store, name: &str| of(s, name).is_some_and(|worker| worker.slots == 1);
+
+    let ann = shop.hire(&shop.ann, flow.clone());
+    shop.until("ann", |s| here(s, "ann")).await;
+    let first = shop.start(json!({})).await;
+    let task = format!("{first}/train");
+    shop.until("ann to be busy", |s| {
+        of(s, "ann").unwrap().running == [task.clone()]
+    })
+    .await;
+
+    // She finishes what she has, and nothing else is for her.
+    assert!(shop.see().retire_worker("ann", "ops").unwrap());
+    assert!(!shop.see().retire_worker("ann", "ops").unwrap());
+    assert_eq!(shop.end(&first).await, RunState::Succeeded);
+    let second = shop.start(json!({})).await;
+    shop.until_logged(&second, "train", "waits for a worker")
+        .await;
+    let retired = of(&shop.see(), "ann").unwrap();
+    assert!(retired.retired && retired.running.is_empty() && retired.slots == 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let bob = shop.hire(&shop.bob, flow);
+    assert_eq!(shop.end(&second).await, RunState::Succeeded);
+    assert_eq!(ran_on(&shop.see(), &second, "train"), ["bob"]);
+
+    // One that is turned off stays on the list, and one that returns works again.
+    bob.abort();
+    shop.until("bob to be gone", |s| of(s, "bob").unwrap().slots == 0)
+        .await;
+    assert!(shop.see().return_worker("ann").unwrap());
+    assert!(!shop.see().return_worker("ann").unwrap());
+    let third = shop.start(json!({})).await;
+    assert_eq!(shop.end(&third).await, RunState::Succeeded);
+    assert_eq!(ran_on(&shop.see(), &third, "train"), ["ann"]);
+    ann.abort();
+    shop.close().await;
+}

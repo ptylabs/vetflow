@@ -69,7 +69,7 @@ pub use state::{RunState, TaskState};
 pub use stats::{FlowStats, Percentiles, TaskStats, UsageStats};
 pub use store::{
     Content, Control, HistoryEntry, ProjectProcess, Pruned, RegisteredProject, RunFilter, RunInfo,
-    RunSummary, ScheduleEntry, ServedFlow, Store, TaskSnapshot,
+    RunSummary, ScheduleEntry, ServedFlow, Store, TaskSnapshot, WorkerEntry,
 };
 #[cfg(feature = "telemetry")]
 pub use telemetry::Collector;

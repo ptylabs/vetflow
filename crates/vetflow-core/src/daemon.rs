@@ -178,11 +178,23 @@ impl Daemon {
         // A daemon that looks at the store less often also says it less often.
         let serving = SERVING.max(self.tick * 3);
         let mut announced: Option<Instant> = None;
+        // The workers that the store was last told of.
+        let mut present = None;
         while !shutdown.is_cancelled() {
             if announced.is_none_or(|at| at.elapsed() >= serving / 3) {
                 let served = flows.keys().map(|(p, f)| (p.as_str(), f.as_str()));
                 store.serve_flows(&owner, served, serving)?;
                 announced = Some(Instant::now());
+                // Said again below.
+                present = None;
+            }
+            if let Some(workers) = &self.engine.workers {
+                let now = Some(workers.present());
+                if present != now {
+                    let list = now.as_deref().unwrap_or_default();
+                    store.has_workers(workers.address(), list, serving)?;
+                    present = now;
+                }
             }
             self.fire_due(&mut store, &mut watches)?;
             for (project, run_id, flow) in free_runs(&store, &projects)? {
@@ -217,6 +229,9 @@ impl Daemon {
         store.stop_serving(&owner)?;
         while let Some(done) = running.join_next().await {
             finished(done, &mut mine, &mut broken);
+        }
+        if let Some(workers) = &self.engine.workers {
+            store.has_workers(workers.address(), &[], serving)?;
         }
         Ok(())
     }

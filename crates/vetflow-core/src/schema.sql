@@ -297,6 +297,25 @@ CREATE TABLE served_flows (
     PRIMARY KEY (project, flow, owner)
 );
 
+-- The machines that have connected to each daemon to run tasks for it. What one is
+-- running is in the transitions, by the actor `worker:<name>`.
+CREATE TABLE workers (
+    name     TEXT NOT NULL,
+    address  TEXT NOT NULL,                 -- where the daemon waits for workers
+    takes    TEXT NOT NULL,                 -- the names of the tasks it takes, a JSON array
+    slots    INTEGER NOT NULL,              -- tasks it can run at once, 0 when it is gone
+    seen_at  INTEGER NOT NULL,              -- unix ms, when the daemon last had it
+    lease_until INTEGER NOT NULL,           -- unix ms, a daemon that died says nothing more
+    PRIMARY KEY (name, address)
+);
+
+-- The workers that get no more tasks, because someone wants to turn them off.
+CREATE TABLE retired_workers (
+    name   TEXT PRIMARY KEY,
+    actor  TEXT NOT NULL,
+    at     INTEGER NOT NULL                 -- unix ms
+);
+
 -- Projects registered with `vetflow register`, so that one supervisor per
 -- machine can start the process of each of them in its own folder.
 CREATE TABLE registered_projects (

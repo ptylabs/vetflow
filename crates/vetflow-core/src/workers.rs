@@ -156,8 +156,29 @@ struct Inner {
     /// Instead of those of the user.
     given: Option<(Arc<Identity>, Known)>,
     idle: Mutex<Vec<Idle>>,
+    /// One for each connection, busy or not.
+    present: Mutex<Vec<Present>>,
     /// Told when a worker becomes free.
     freed: Notify,
+}
+
+/// A connection of a worker, which is one of the tasks it can run at once.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Present {
+    pub name: String,
+    pub takes: Vec<String>,
+}
+
+/// Takes the connection off the list however it ends.
+struct Leaves<'a>(&'a Workers, Present);
+
+impl Drop for Leaves<'_> {
+    fn drop(&mut self) {
+        let mut present = self.0.lock_present();
+        if let Some(position) = present.iter().position(|one| *one == self.1) {
+            present.remove(position);
+        }
+    }
 }
 
 /// A worker with nothing to do.
@@ -235,6 +256,7 @@ impl Workers {
             silence,
             given,
             idle: Mutex::default(),
+            present: Mutex::default(),
             freed: Notify::new(),
         }))
     }
@@ -308,6 +330,12 @@ impl Workers {
             return Err(Error::Remote(format!("{name} did not say what it takes")));
         };
         tracing::info!(worker = name, ?takes, "worker connected");
+        let present = Present {
+            name: name.clone(),
+            takes: takes.clone(),
+        };
+        self.lock_present().push(present.clone());
+        let _leaves = Leaves(self, present);
         let tasks = Arc::new(tasks);
         loop {
             let (ask, asked) = oneshot::channel();
@@ -362,6 +390,16 @@ impl Workers {
         }
     }
 
+    fn lock_present(&self) -> MutexGuard<'_, Vec<Present>> {
+        let present = self.0.present.lock();
+        present.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The connections that there are now.
+    pub(crate) fn present(&self) -> Vec<Present> {
+        self.lock_present().clone()
+    }
+
     fn idle(&self) -> MutexGuard<'_, Vec<Idle>> {
         self.0.idle.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -371,14 +409,21 @@ impl Workers {
         self.0.freed.notify_waiters();
     }
 
-    /// A free worker that takes `label` and has the same task, or why there is none.
-    pub(crate) fn find(&self, label: &str, task: &WantedTask<'_>) -> Result<Placed, String> {
+    /// A free worker that takes `label`, has the same task and is not in `retired`, or
+    /// why there is none.
+    pub(crate) fn find(
+        &self,
+        label: &str,
+        task: &WantedTask<'_>,
+        retired: &[String],
+    ) -> Result<Placed, String> {
         let mut idle = self.idle();
         let mut why = "waits for a worker";
         let mut position = 0;
         while let Some(worker) = idle.get(position) {
             position += 1;
-            if !worker.takes.iter().any(|takes| takes == label) {
+            let takes_it = worker.takes.iter().any(|takes| takes == label);
+            if !takes_it || retired.contains(&worker.name) {
                 continue;
             }
             let Some(id) = worker.tasks.iter().find(|id| task.is(id)).cloned() else {

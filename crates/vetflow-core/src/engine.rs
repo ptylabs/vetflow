@@ -2474,7 +2474,7 @@ impl<'f> Exec<'f> {
             name: &self.nodes[i].name,
             version: &task.version,
         };
-        match workers.find(label, &wanted) {
+        match workers.find(label, &wanted, &self.store.retired_workers()?) {
             Ok(placed) => {
                 self.waits_for_worker.remove(&i);
                 Ok(Some(Place::Worker(placed)))
