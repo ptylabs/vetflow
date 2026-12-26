@@ -1,6 +1,7 @@
 //! A long-lived process that starts flows on schedule and continues unfinished runs.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,6 +10,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::Shutdown;
+use crate::metrics::{self, Metrics};
 use crate::store::{Fired, Occurrence, Trigger, now_ms};
 use crate::{Engine, Error, Flow, RunReport, Schedule, Store};
 
@@ -36,6 +38,7 @@ pub struct Daemon {
     tick: Duration,
     grace: Duration,
     max_runs: Option<usize>,
+    metrics: Option<SocketAddr>,
 }
 
 impl Daemon {
@@ -46,6 +49,7 @@ impl Daemon {
             tick: Duration::from_secs(1),
             grace: Duration::from_secs(10),
             max_runs: None,
+            metrics: None,
         }
     }
 
@@ -72,6 +76,14 @@ impl Daemon {
     /// How many runs execute at once across all flows. Unlimited by default.
     pub fn max_runs(mut self, max_runs: usize) -> Self {
         self.max_runs = Some(max_runs);
+        self
+    }
+
+    /// Serves metrics of its flows for Prometheus at `http://<address>/metrics`,
+    /// with the names of flows and tasks and no content. Anyone who reaches the
+    /// address can read them, so keep it in `127.0.0.1` unless the network is yours.
+    pub fn metrics(mut self, address: SocketAddr) -> Self {
+        self.metrics = Some(address);
         self
     }
 
@@ -119,6 +131,13 @@ impl Daemon {
             .map(|(project, flow)| format!("{project}/{flow}"))
             .collect();
         tracing::info!(flows = ?names, "daemon started");
+        if let Some(address) = self.metrics {
+            let listener = metrics::listen(address).await?;
+            let watched = Store::open(&self.engine.store_path)?;
+            let metrics = Metrics::new(watched, flows.keys().cloned().collect())?;
+            tracing::info!("metrics at http://{address}/metrics");
+            tokio::spawn(metrics.serve(listener, shutdown.clone()));
+        }
 
         let stop = Shutdown {
             token: shutdown.clone(),

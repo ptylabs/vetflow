@@ -16,6 +16,7 @@ mod keys;
 mod labels;
 mod location;
 mod logs;
+mod metrics;
 mod pool;
 mod process;
 #[cfg(target_os = "linux")]
@@ -75,6 +76,8 @@ pub enum Error {
     InvalidBackfill(String),
     #[error("invalid schedule {0}")]
     InvalidSchedule(String),
+    #[error("cannot serve the metrics at {0}")]
+    Metrics(String),
     #[error("no running process serves the flow {flow} of project {project}")]
     NotServed { project: String, flow: String },
     #[error("flow {flow} has a run that has not finished, {run}")]

@@ -3,10 +3,12 @@ be stopped with a signal like a real service."""
 
 import json
 import signal
+import socket
 import subprocess
 import sys
 import textwrap
 import time
+import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -343,3 +345,32 @@ def test_a_schedule_says_when_in_one_way() -> None:
     flow.schedule(after=vf.after(flow))
     with pytest.raises(ValueError, match="which is the flow itself"):
         vf.serve([flow])
+
+
+def test_serve_gives_metrics_to_prometheus(tmp_path: Path) -> None:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    script = tmp_path / "flows.py"
+    script.write_text(
+        FLOWS + f"vf.serve([every_second], store=sys.argv[1], metrics={port})\n"
+    )
+    child = start(script, tmp_path / "runs.db", "quick")
+    line = (
+        'vetflow_runs_ended_total{project="serve-test",flow="greet",state="succeeded"}'
+    )
+
+    def counted() -> bool:
+        try:
+            url = f"http://127.0.0.1:{port}/metrics"
+            with urllib.request.urlopen(url, timeout=5) as answer:
+                return line in answer.read().decode()
+        except OSError:
+            return False
+
+    wait_for(counted, timeout=20)
+    child.send_signal(signal.SIGTERM)
+    _, stderr = child.communicate(timeout=20)
+    assert child.returncode == 0, stderr
+    with pytest.raises(ValueError, match="metrics must be a port or an address"):
+        vf.serve([], metrics="localhost")

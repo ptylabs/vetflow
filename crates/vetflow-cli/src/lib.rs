@@ -20,6 +20,7 @@ mod watch;
 
 use std::error::Error;
 use std::ffi::OsString;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -300,6 +301,10 @@ enum Command {
         /// How many runs execute at the same time, all flows together.
         #[arg(long)]
         max_runs: Option<usize>,
+        /// Serve metrics for Prometheus at this port of this machine, or at an
+        /// address such as `0.0.0.0:9464` for others to reach them.
+        #[arg(long, value_name = "[ADDRESS:]PORT", value_parser = parse_address)]
+        metrics: Option<SocketAddr>,
     },
     /// Run the supervisor as a service of this user, at login and always.
     Service {
@@ -413,7 +418,11 @@ fn run(cli: &Cli) -> Result {
             );
         }
         Command::Supervise => return supervise::supervise(&path),
-        Command::Serve { folder, max_runs } => return serve::serve(&path, folder, *max_runs),
+        Command::Serve {
+            folder,
+            max_runs,
+            metrics,
+        } => return serve::serve(&path, folder, *max_runs, *metrics),
         Command::Service { action } => {
             return match action {
                 ServiceAction::Install { dry_run } => service::install(&path, *dry_run),
@@ -1061,6 +1070,15 @@ fn parse_state(text: &str) -> std::result::Result<RunState, String> {
     })
 }
 
+/// Reads an address with its port, on this machine when it is only a port.
+fn parse_address(text: &str) -> std::result::Result<SocketAddr, String> {
+    if let Ok(port) = text.parse::<u16>() {
+        return Ok(SocketAddr::from(([127, 0, 0, 1], port)));
+    }
+    text.parse()
+        .map_err(|_| format!("`{text}` is not a port or an address such as 127.0.0.1:9464"))
+}
+
 /// Reads an age such as `45s`, `30m`, `6h`, `2d` or `1w`.
 fn parse_age(text: &str) -> std::result::Result<Duration, String> {
     let invalid = || format!("`{text}` is not an age, write it like 30m, 6h, 2d or 1w");
@@ -1120,5 +1138,13 @@ mod tests {
             err.contains("`broken`") && err.contains("succeeded"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_port_alone_is_only_for_this_machine() {
+        assert_eq!(parse_address("9464").unwrap().to_string(), "127.0.0.1:9464");
+        let open = "0.0.0.0:9464";
+        assert_eq!(parse_address(open).unwrap().to_string(), open);
+        assert!(parse_address("localhost").is_err());
     }
 }

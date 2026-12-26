@@ -1061,19 +1061,25 @@ def serve(
     *,
     store: str | os.PathLike[str] | None = None,
     max_runs: int | None = None,
+    metrics: int | str | None = None,
 ) -> None:
     """Keeps the flows going until Ctrl-C or SIGTERM.
 
     It starts runs as schedules come due and continues unfinished runs nobody
     executes. On a stop, running tasks get up to 10 seconds. ``max_runs``
     limits how many runs execute at once, unlimited by default.
+
+    ``metrics`` is a port of this machine where Prometheus can read how the flows
+    do, at ``/metrics``, or an address such as ``"0.0.0.0:9464"`` for others to
+    reach it. They have the names of flows and tasks and no content.
     """
     if max_runs is not None and max_runs < 1:
         raise ValueError(f"max_runs must be at least 1, not {max_runs}")
     flows = list(flows)
+    address = f"127.0.0.1:{metrics}" if isinstance(metrics, int) else metrics
     previous = _raise_on_sigterm()
     try:
-        _core.serve(flows, store, max_runs)
+        _core.serve(flows, store, max_runs, address)
     except (KeyboardInterrupt, _Terminated):
         pass
     finally:

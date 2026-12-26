@@ -17,7 +17,7 @@ use crate::store::{millis, now_ms};
 use crate::{Error, Store, TaskError};
 
 /// How long a run that asked for a slot keeps its turn without asking again.
-const TURN: Duration = Duration::from_secs(2);
+pub(crate) const TURN: Duration = Duration::from_secs(2);
 
 /// How often a call that waits for its turn asks again.
 const ASK_AGAIN: Duration = Duration::from_millis(50);

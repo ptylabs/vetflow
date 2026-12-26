@@ -520,17 +520,26 @@ fn ended(report: RunReport) -> PyResult<Report> {
 /// Runs the flows until a Python signal handler raises, usually
 /// `KeyboardInterrupt`, then stops the daemon and raises that exception.
 #[pyfunction]
-#[pyo3(signature = (flows, store, max_runs))]
+#[pyo3(signature = (flows, store, max_runs, metrics))]
 fn serve(
     py: Python<'_>,
     flows: Vec<FlowSpec>,
     store: Option<PathBuf>,
     max_runs: Option<usize>,
+    metrics: Option<String>,
 ) -> PyResult<()> {
     log_to_stderr();
     let mut daemon = Daemon::new(Engine::new(store_or_default(store)?));
     if let Some(max_runs) = max_runs {
         daemon = daemon.max_runs(max_runs);
+    }
+    if let Some(address) = metrics {
+        let address = address.parse().map_err(|_| {
+            PyValueError::new_err(format!(
+                "metrics must be a port or an address such as '127.0.0.1:9464', not {address:?}"
+            ))
+        })?;
+        daemon = daemon.metrics(address);
     }
     for spec in flows {
         let schedules = spec

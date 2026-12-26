@@ -2,13 +2,19 @@
 //! Ctrl-C or SIGTERM.
 
 use std::io::IsTerminal;
+use std::net::SocketAddr;
 use std::path::Path;
 
 use vetflow_core::{CancellationToken, Daemon, Engine};
 
 use crate::{Result, manifest, projects};
 
-pub fn serve(store: &Path, folder: &Path, max_runs: Option<usize>) -> Result {
+pub fn serve(
+    store: &Path,
+    folder: &Path,
+    max_runs: Option<usize>,
+    metrics: Option<SocketAddr>,
+) -> Result {
     let folder = std::path::absolute(folder)?;
     let project = projects::project_name(&folder)?;
     // From Python, the shim is this interpreter with `-m vetflow`, and these
@@ -32,6 +38,9 @@ pub fn serve(store: &Path, folder: &Path, max_runs: Option<usize>) -> Result {
     }
     if let Some(max_runs) = max_runs {
         daemon = daemon.max_runs(max_runs);
+    }
+    if let Some(address) = metrics {
+        daemon = daemon.metrics(address);
     }
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
