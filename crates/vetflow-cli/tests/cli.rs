@@ -1545,3 +1545,59 @@ async fn run_starts_a_served_flow_and_waits_for_it() {
     shutdown.cancel();
     daemon.await.unwrap().unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn backfill_asks_for_the_intervals_that_are_missing() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-backfill-{}.db", std::process::id())),
+    );
+    drop(Store::open(&store.0).unwrap());
+    let flow = Flow::new("etl").task(Task::new("load", |ctx| async move {
+        let start = ctx.params["interval_start"].as_str().unwrap();
+        if start.starts_with("2026-11-02") && ctx.params.get("shop").is_none() {
+            return Err(TaskError::msg("the source has no such day"));
+        }
+        Ok(Value::Null)
+    }));
+    let shutdown = CancellationToken::new();
+    let daemon = tokio::spawn(
+        Daemon::new(Engine::new(&store.0).poll_interval(Duration::from_millis(10)))
+            .tick(Duration::from_millis(20))
+            .flow(flow, [])
+            .run(shutdown.clone()),
+    );
+    let deadline = Instant::now() + COMMAND_LIMIT;
+    while json_of(&store.0, &["flows"]) == json!([]) {
+        assert!(Instant::now() < deadline, "the daemon serves nothing");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let backfill = |more: &[&str]| {
+        let days = ["backfill", "etl", "--from", "2026-11-01", "--to"];
+        vetflow(&store.0, &[&days[..], more].concat())
+    };
+    let (ok, stdout, stderr) = backfill(&["2026-11-03", "--parallel", "2"]);
+    assert!(!ok && stderr.contains("1 interval did not"), "{stderr}");
+    assert_eq!(stdout.lines().count(), 3, "{stdout}");
+    assert!(
+        stdout.contains("2026-11-02T00:00:00+00:00  failed"),
+        "{stdout}"
+    );
+
+    let (_, stdout, _) = backfill(&["2026-11-03"]);
+    assert!(stdout.contains("2 intervals were already done"), "{stdout}");
+    assert_eq!(stdout.lines().count(), 2, "{stdout}");
+
+    let shop = ["2026-11-02", "--every", "12h", "--param", "shop=north"];
+    let (ok, stdout, stderr) = backfill(&[&shop[..], &["--json"]].concat());
+    assert!(ok, "{stderr}");
+    let rows: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 4);
+    assert_eq!(rows[3]["interval_end"], "2026-11-03T00:00:00+00:00");
+    assert_eq!(rows[3]["state"], "succeeded");
+
+    let (ok, _, stderr) = backfill(&["2026-10-01"]);
+    assert!(!ok && stderr.contains("before 2026-11-01"), "{stderr}");
+    shutdown.cancel();
+    daemon.await.unwrap().unwrap();
+}

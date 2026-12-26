@@ -1,5 +1,6 @@
 //! The `vetflow` command, kept in a library so the Python package runs it too.
 
+mod backfill;
 mod control;
 mod key;
 mod logs;
@@ -22,7 +23,8 @@ use std::time::Duration;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use vetflow_core::{
-    Content, Control, HistoryEntry, Replay, ReplayInfo, RunFilter, RunState, StepEntry, Store,
+    Backfill, Content, Control, HistoryEntry, Replay, ReplayInfo, RunFilter, RunState, StepEntry,
+    Store,
 };
 
 #[derive(Parser)]
@@ -61,6 +63,41 @@ enum Command {
         /// Follow the run until it ends, and exit with an error when it fails.
         #[arg(long)]
         wait: bool,
+    },
+    /// Start a run of a flow for each interval of a range of days, such as one
+    /// per day of a month, and follow them until they end. Intervals that have
+    /// a succeeded run are left out, so running it again goes on where it
+    /// stopped. A process that serves the flow executes the runs.
+    Backfill {
+        /// Name of the flow, as `vetflow flows` lists it.
+        flow: String,
+        /// The first day, such as 2026-11-01.
+        #[arg(long)]
+        from: String,
+        /// The last day, which is included.
+        #[arg(long)]
+        to: String,
+        /// The length of each interval, such as `1d`, `6h`, `1w` or `1mo`.
+        #[arg(long, default_value = "1d")]
+        every: String,
+        /// Time zone where the days begin and end, such as Europe/Madrid.
+        #[arg(long, default_value = "UTC")]
+        tz: String,
+        /// How many runs execute at the same time.
+        #[arg(long, default_value_t = 1)]
+        parallel: usize,
+        /// Run the intervals that have a succeeded run again.
+        #[arg(long)]
+        force: bool,
+        /// Project of the flow, when several have one with that name.
+        #[arg(long)]
+        project: Option<String>,
+        /// A parameter that every run gets, as text.
+        #[arg(long, value_name = "NAME=TEXT", value_parser = run::parse_param)]
+        param: Vec<(String, String)>,
+        /// The parameters that every run gets, as a JSON object.
+        #[arg(long, value_name = "JSON")]
+        params: Option<String>,
     },
     /// The flows that running processes serve, and when each one runs next.
     Flows,
@@ -381,8 +418,35 @@ fn run(cli: &Cli) -> Result {
             let params = run::params(params.as_deref(), param)?;
             let project = run::project_of(&store, flow, project.as_deref())?;
             run::start(
-                &mut store, &project, flow, &params, *alongside, *wait, cli.json,
+                &mut store,
+                &project,
+                flow,
+                &params.into(),
+                *alongside,
+                *wait,
+                cli.json,
             )
+        }
+        Command::Backfill {
+            flow,
+            from,
+            to,
+            every,
+            tz,
+            parallel,
+            force,
+            project,
+            param,
+            params,
+        } => {
+            let mut backfill = Backfill::new(from, to, every)?
+                .time_zone(tz)?
+                .params(run::params(params.as_deref(), param)?);
+            if *force {
+                backfill = backfill.force();
+            }
+            let project = run::project_of(&store, flow, project.as_deref())?;
+            backfill::backfill(&mut store, &project, flow, &backfill, *parallel, cli.json)
         }
         Command::Flows => run::flows(&store, cli.json),
         Command::Show { run, all } => show(&store, run, *all, cli.json),
