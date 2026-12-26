@@ -235,15 +235,15 @@ impl TaskLog {
 struct Attempt {
     spawner: Spawner,
     earlier: EarlierRuns,
-    turns: Turns,
     calls: Calls,
 }
 
-/// What stores the steps of a body or of a verifier.
+/// What stores the steps of a body or of a verifier, and takes their turns in pools.
 #[pyclass(frozen, module = "vetflow")]
 #[derive(Clone)]
 struct Calls {
     journal: Journal,
+    turns: Turns,
     /// The engine's runtime, to wait on it from a thread of Python.
     runtime: tokio::runtime::Handle,
 }
@@ -292,18 +292,14 @@ impl Attempt {
             .map_err(|err| PyRuntimeError::new_err(err.to_string()))
     }
 
-    /// Waits for a turn on the thread that asks.
     fn take_turn(&self, py: Python<'_>, pool: PoolSpec) -> PyResult<PyTurn> {
-        let pool = self::pool(pool)?;
-        py.detach(|| self.calls.runtime.block_on(self.turns.take(&pool)))
-            .map(PyTurn::from)
-            .map_err(|err| PyRuntimeError::new_err(err.to_string()))
+        self.calls.take_turn(py, pool)
     }
 
     /// Gives the turn to `done`, a future of `concurrent.futures`, once it comes.
     fn take_turn_later(&self, pool: PoolSpec, done: Py<PyAny>) -> PyResult<()> {
         let pool = self::pool(pool)?;
-        let turns = self.turns.clone();
+        let turns = self.calls.turns.clone();
         self.calls.runtime.spawn(async move {
             let turn = turns.take(&pool).await;
             Python::attach(|py| {
@@ -328,6 +324,14 @@ impl Attempt {
 
 #[pymethods]
 impl Calls {
+    /// Waits for a turn on the thread that asks.
+    fn take_turn(&self, py: Python<'_>, pool: PoolSpec) -> PyResult<PyTurn> {
+        let pool = self::pool(pool)?;
+        py.detach(|| self.runtime.block_on(self.turns.take(&pool)))
+            .map(PyTurn::from)
+            .map_err(|err| PyRuntimeError::new_err(err.to_string()))
+    }
+
     /// The answer an earlier attempt stored for this call, or the step to
     /// store it with once the call is made.
     fn begin(&self, py: Python<'_>, name: &str, request: &str) -> PyResult<Py<PyAny>> {
@@ -999,9 +1003,9 @@ async fn call_python(
     let attempt = Attempt {
         spawner: ctx.spawner(),
         earlier: ctx.earlier_runs(),
-        turns: ctx.turns(),
         calls: Calls {
             journal: ctx.journal(),
+            turns: ctx.turns(),
             runtime: tokio::runtime::Handle::current(),
         },
     };
@@ -1028,6 +1032,7 @@ async fn verify_python(
     let inputs = serde_json::to_string(&*check.inputs)?;
     let calls = Calls {
         journal: check.journal(),
+        turns: check.turns(),
         runtime: tokio::runtime::Handle::current(),
     };
     let start = |py: Python<'_>| verify.call1(py, (index, output, inputs, calls));

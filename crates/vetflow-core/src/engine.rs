@@ -2420,12 +2420,17 @@ impl<'f> Exec<'f> {
             self.nodes[i].name.clone(),
             self.params_of(i),
         );
+        // The task has left its own pool by now, so a verifier may take a turn of it.
+        let turns = Turns::new(self.store.path().map(Into::into), &run_id, &name, None);
+        let of_verifiers = turns.clone();
         let cancel = CancellationToken::new();
         let token = cancel.clone();
         let handle = self.running.spawn(async move {
+            let _over = of_verifiers.until_over();
             let mut verdicts = Vec::new();
             for verifier in verifiers {
                 let started = Instant::now();
+                let waited_before = of_verifiers.waited();
                 let check = (verifier.check)(VerifyCtx {
                     run_id: run_id.clone(),
                     task: name.clone(),
@@ -2437,6 +2442,7 @@ impl<'f> Exec<'f> {
                         verifier: Some(verifier.name.clone()),
                         ..journal.clone()
                     },
+                    turns: of_verifiers.clone(),
                 });
                 let result = tokio::select! {
                     biased;
@@ -2452,11 +2458,12 @@ impl<'f> Exec<'f> {
                         };
                     }
                 };
+                let waited = of_verifiers.waited() - waited_before;
                 let rejected = verdict != Verdict::Pass;
                 verdicts.push(NewVerdict {
                     verifier: verifier.name,
                     verdict,
-                    took_ms: millis(started.elapsed()),
+                    took_ms: millis(started.elapsed().saturating_sub(waited)),
                 });
                 if rejected {
                     break;
@@ -2473,7 +2480,7 @@ impl<'f> Exec<'f> {
             stop: None,
             secrets: Arc::default(),
             spawner: None,
-            turns: None,
+            turns: Some(turns),
         };
         Ok(())
     }

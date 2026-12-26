@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 mod common;
 
 use common::TempStore;
-use vetflow_core::{Engine, Error, Flow, Map, Pool, RunFilter, RunState, Store, Task, TaskError};
+use vetflow_core::{
+    Engine, Error, Flow, Map, Pool, RunFilter, RunState, Store, Task, TaskError, Verdict,
+};
 
 const CHILD_STORE: &str = "VETFLOW_POOL_STORE";
 
@@ -295,6 +297,70 @@ async fn a_call_cannot_take_a_turn_of_the_pool_its_task_is_in() {
         reasons[0].contains("the task itself is in the pool `api`"),
         "{reasons:?}"
     );
+}
+
+#[tokio::test]
+async fn verifiers_take_turns_of_the_pool_that_their_tasks_run_in() {
+    let (store, events) = (TempStore::new(), Events::default());
+    let pool = Pool::new("api", 1);
+    let task = |name: &str| {
+        let (of_check, pool_of_check) = (events.clone(), pool.clone());
+        call(&events, name, 100, 1).verify("judge", move |check| {
+            let (events, pool) = (of_check.clone(), pool_of_check.clone());
+            async move {
+                let _turn = check.turn(&pool).await?;
+                events.lock().unwrap().push("start judge".into());
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                events.lock().unwrap().push("end judge".into());
+                Ok(Verdict::Pass)
+            }
+        })
+    };
+    let flow = Flow::new("f")
+        .task(task("a"))
+        .task(task("b"))
+        .task(task("c"));
+    let report = engine(&store.0).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded, "{report:?}");
+    assert_eq!(events.lock().unwrap().len(), 12);
+    assert_eq!(most_at_once(&events), 1);
+}
+
+#[tokio::test]
+async fn the_time_of_a_verdict_leaves_out_what_it_waited() {
+    let store = TempStore::new();
+    let (held, holding) = tokio::sync::oneshot::channel();
+    let held = Arc::new(Mutex::new(Some(held)));
+    let holder = Task::new("holder", move |ctx| {
+        let held = held.clone();
+        async move {
+            let _turn = ctx.turn(&Pool::new("api", 1)).await?;
+            let _ = held.lock().unwrap().take().unwrap().send(());
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+            Ok(Value::Null)
+        }
+    });
+    let holding = Arc::new(Mutex::new(Some(holding)));
+    let checked = Task::new("checked", move |_| {
+        let holding = holding.lock().unwrap().take().unwrap();
+        async move {
+            holding.await.unwrap();
+            Ok(Value::Null)
+        }
+    })
+    .verify("judge", |check| async move {
+        let _turn = check.turn(&Pool::new("api", 1)).await?;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        Ok(Verdict::Pass)
+    });
+    let started = Instant::now();
+    let flow = Flow::new("f").task(holder).task(checked);
+    let report = engine(&store.0).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded, "{report:?}");
+    assert!(started.elapsed() >= Duration::from_millis(1_500));
+    let s = Store::open(&store.0).unwrap();
+    let took = s.verdicts(&report.run_id).unwrap()[0].took_ms;
+    assert!((50..1_000).contains(&took), "{took} ms");
 }
 
 #[test]

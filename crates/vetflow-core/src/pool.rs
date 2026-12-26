@@ -329,7 +329,8 @@ impl Turns {
         self.0.over.clone().drop_guard()
     }
 
-    fn waited(&self) -> Duration {
+    /// How long the calls have waited so far.
+    pub(crate) fn waited(&self) -> Duration {
         let waited = lock(&self.0.waited);
         waited.before + waited.since.map_or(Duration::ZERO, |since| since.elapsed())
     }

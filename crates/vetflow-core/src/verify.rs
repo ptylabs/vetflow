@@ -13,6 +13,7 @@ use serde_json::Value;
 use crate::TaskError;
 use crate::budget::Accounts;
 use crate::journal::{Journal, StepCtx};
+use crate::pool::{Pool, Turn, Turns};
 
 /// What a verifier says about an output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +33,7 @@ pub struct VerifyCtx {
     pub inputs: Arc<BTreeMap<String, Value>>,
     pub params: Arc<Value>,
     pub(crate) journal: Journal,
+    pub(crate) turns: Turns,
 }
 
 impl VerifyCtx {
@@ -53,6 +55,19 @@ impl VerifyCtx {
         Fut: Future<Output = Result<T, TaskError>>,
     {
         self.journal.step(name, request, call).await
+    }
+
+    /// Waits for a slot of `pool` for one call, like [`TaskCtx::turn`]. It can be
+    /// the pool of the task itself, which has left its slot by then.
+    ///
+    /// [`TaskCtx::turn`]: crate::TaskCtx::turn
+    pub async fn turn(&self, pool: &Pool) -> Result<Turn, TaskError> {
+        self.turns.take(pool).await
+    }
+
+    /// A copy of what takes turns, for code that runs apart from the verifier.
+    pub fn turns(&self) -> Turns {
+        self.turns.clone()
     }
 
     /// A copy of the journal, for code that runs apart from the verifier.
