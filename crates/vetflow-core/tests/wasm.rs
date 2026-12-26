@@ -102,26 +102,31 @@ async fn it_reaches_only_the_folders_it_was_given() {
         std::fs::create_dir(path(name)).unwrap();
         std::fs::write(path(name) + "/file", "x").unwrap();
     }
-    // One that points out of a folder it can change.
-    let link = path("write") + "/link";
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(path("other") + "/file", &link).unwrap();
-    let files = [
+    let mut files = vec![
         path("read") + "/file",
         path("write") + "/file",
         path("other") + "/file",
         path("write") + "/../other/file",
-        link,
     ];
+    // One that points out of a folder it can change. On Windows it takes
+    // permission to make one.
+    #[cfg(unix)]
+    {
+        let link = path("write") + "/link";
+        std::os::unix::fs::symlink(path("other") + "/file", &link).unwrap();
+        files.push(link);
+    }
     let args: Vec<&str> = std::iter::once("files")
         .chain(files.iter().map(String::as_str))
         .collect();
 
     let allow = Allow::new().read(path("read")).write(path("write"));
     let denied = json!([false, false]);
-    let reached = json!([[true, false], [true, true], denied, denied, denied]);
-    assert_eq!(run(wasm(&args).allow(allow)).await, Ok(reached));
-    assert_eq!(run(wasm(&args)).await, Ok(json!(vec![denied; 5])));
+    let mut reached = vec![denied.clone(); files.len()];
+    reached[0] = json!([true, false]);
+    reached[1] = json!([true, true]);
+    assert_eq!(run(wasm(&args).allow(allow)).await, Ok(json!(reached)));
+    assert_eq!(run(wasm(&args)).await, Ok(json!(vec![denied; files.len()])));
     let other = std::fs::read_to_string(path("other") + "/file").unwrap();
     assert_eq!(other, "x");
 }

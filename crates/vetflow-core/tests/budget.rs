@@ -524,7 +524,9 @@ async fn tasks_that_run_together_use_the_time_of_a_run_once() {
         .after(["long"])
         .run_if(vetflow_core::RunIf::AllDone),
     );
+    let clock = std::time::Instant::now();
     let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    let elapsed = i64::try_from(clock.elapsed().as_millis()).unwrap();
     for name in names {
         assert_eq!(report.tasks[name], TaskState::Done);
     }
@@ -537,7 +539,7 @@ async fn tasks_that_run_together_use_the_time_of_a_run_once() {
     }
     assert_eq!(bodies.load(Ordering::SeqCst), 0);
     let used = budgets(&store, &report.run_id)[0].used.time_ms;
-    assert!((590..1_000).contains(&used), "{used}");
+    assert!((590..=elapsed).contains(&used), "{used} of {elapsed}");
 }
 
 #[test]

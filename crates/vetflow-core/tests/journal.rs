@@ -548,19 +548,26 @@ async fn a_rejected_output_makes_the_verifiers_ask_again() {
 #[tokio::test]
 async fn a_process_that_died_while_verifying_does_not_ask_again() {
     let (store, world) = (TempStore::new(), World::default());
+    let at_second = Arc::new(tokio::sync::Notify::new());
     let checked = |slow: bool| {
+        let at_second = Arc::clone(&at_second);
         let task = agent(&world, |_, _| async { Ok(json!("text")) });
         let task = asks_about(task, "first", &world, 1);
-        Flow::new("f").task(task.verify("second", move |_| async move {
-            if slow {
-                std::future::pending::<()>().await;
+        Flow::new("f").task(task.verify("second", move |_| {
+            at_second.notify_one();
+            async move {
+                if slow {
+                    std::future::pending::<()>().await;
+                }
+                Ok(Verdict::Pass)
             }
-            Ok(Verdict::Pass)
         }))
     };
     let (e, flow) = (engine(&store), checked(true));
-    let died = tokio::time::timeout(Duration::from_millis(300), e.run(&flow, json!({})));
-    assert!(died.await.is_err());
+    tokio::select! {
+        _ = e.run(&flow, json!({})) => panic!("the second verifier never ends"),
+        () = at_second.notified() => {}
+    }
     assert_eq!(world.asked(), ["first"]);
 
     let run = open(&store).runs(1, Default::default()).unwrap().remove(0);
