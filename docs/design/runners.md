@@ -1,6 +1,6 @@
 # Runners
 
-> `inline` and `process` work today, `process` from Rust only so far.
+> `inline`, `process` and `wasm` work today, the last two from Rust only so far.
 
 A runner decides where the body of a task executes. Most tasks are `inline`,
 a Python function or a Rust closure in the same process as the flow. That is
@@ -11,7 +11,7 @@ everything the process can.
 | --- | --- | --- |
 | `inline` | The Python or Rust function, in process | Most tasks |
 | `process` | Any executable, talking JSON over an authenticated channel | Shell, Node, Go, legacy scripts |
-| `wasm` (later) | A WebAssembly component, sandboxed | Untrusted or agent-generated code |
+| `wasm` | A WebAssembly component, sandboxed | Untrusted or agent-generated code |
 | `container` (later) | An OCI image | Heavy or isolated environments |
 
 ## Process tasks
@@ -161,3 +161,51 @@ no way to make a step yet.
 Limit: the socket is passed as a file descriptor, so `process` tasks run on
 Linux and macOS only for now. A message on the channel, such as the inputs or
 the output, can be up to 64 MiB.
+
+## WebAssembly components
+
+A `wasm` task runs a WebAssembly component. It reaches no files, no network
+and no other program unless you say so, and that is the same on Linux, macOS
+and Windows. This is the runner for code you do not trust, such as what a
+language model wrote.
+
+```sh
+cargo add vetflow --features wasm
+```
+
+```rust
+use vetflow::{Allow, Task, Wasm};
+
+let total = Task::wasm(
+    "total",
+    Wasm::new("total.wasm")
+        .allow(Allow::new().read("data"))
+        .max_memory(64 << 20),
+)
+.after(["extract"]);
+```
+
+The feature is off by default because the runtime brings about a hundred
+crates and makes the build longer.
+
+The component is an ordinary command for WASI 0.2, so nothing in it has to
+know about vetflow. It gets the same JSON document on stdin as a program
+behind `vetflow shim`, and what it prints to stdout, as JSON, is the output of
+the task. Its stderr goes to the log, and an exit status other than 0 fails the
+attempt. In Rust that is a normal `main`, built with
+`cargo build --release --target wasm32-wasip2`.
+
+`.allow()` takes the same list as a process, with two differences. The paths
+have to be folders, and a list of hosts is not possible yet, only the whole
+network with `network`. The component finds each folder under the path you
+wrote, and a relative one starts at the current folder of the program that
+runs the flow.
+
+It may use 512 MiB of memory unless `max_memory` says otherwise, and the
+`timeout` of the task stops it even in the middle of a computation. The first
+attempt also compiles the component, which counts towards that time. The
+component is read when the task is made and its contents are part of the
+version of the task, so a new build is not answered from the cache.
+
+Limit: a component cannot make [steps](../steps.md) yet, and manifests and
+Python cannot declare these tasks.

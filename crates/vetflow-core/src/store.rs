@@ -203,6 +203,15 @@ pub struct RegisteredProject {
     pub registered_at: i64,
 }
 
+/// A flow that some running daemon has.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ServedFlow {
+    pub project: String,
+    pub flow: String,
+    /// When its next schedule fires, in Unix milliseconds.
+    pub next_run: Option<i64>,
+}
+
 /// What the supervisor last recorded about the process of a project.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ProjectProcess {
@@ -532,9 +541,121 @@ impl Store {
     ) -> Result<String, Error> {
         let master = self.master()?.clone();
         let tx = self.conn.transaction()?;
-        let id = insert_run(&tx, &master, project, flow, params, cause, None)?;
+        let id = insert_run(
+            &tx,
+            &master,
+            &NewRun {
+                project,
+                flow,
+                params,
+                cause,
+                actor: "scheduler",
+                replay: None,
+            },
+        )?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// Asks for a run of a flow that some running daemon serves, and returns its
+    /// id. The run is created here, with its params sealed, and the daemon
+    /// executes it at its next look at the store. `actor` is who asks.
+    ///
+    /// It is [`Error::NotServed`] when no daemon has the flow, and
+    /// [`Error::FlowBusy`] when the flow has an unfinished run, unless
+    /// `alongside` allows both at the same time.
+    pub fn start(
+        &mut self,
+        project: &str,
+        flow: &str,
+        params: &Value,
+        actor: &str,
+        alongside: bool,
+    ) -> Result<String, Error> {
+        let master = self.master()?.clone();
+        // Immediate, so two requests cannot both see that the flow is free.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let served: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM served_flows
+                            WHERE project = ?1 AND flow = ?2 AND lease_until > ?3)",
+            params![project, flow, now_ms()],
+            |r| r.get(0),
+        )?;
+        if !served {
+            return Err(Error::NotServed {
+                project: project.into(),
+                flow: flow.into(),
+            });
+        }
+        if !alongside && let Some(run) = unfinished_run(&tx, project, flow)? {
+            return Err(Error::FlowBusy {
+                flow: flow.into(),
+                run,
+            });
+        }
+        let actor = format!("user:{actor}");
+        let id = insert_run(
+            &tx,
+            &master,
+            &NewRun {
+                project,
+                flow,
+                params,
+                cause: Some("started by hand"),
+                actor: &actor,
+                replay: None,
+            },
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Says until `ttl` from now that the daemon `owner` has these flows, given
+    /// as project and name.
+    pub(crate) fn serve_flows<'f>(
+        &mut self,
+        owner: &str,
+        flows: impl Iterator<Item = (&'f str, &'f str)>,
+        ttl: Duration,
+    ) -> Result<(), Error> {
+        let now = now_ms();
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM served_flows WHERE lease_until <= ?1", [now])?;
+        for (project, flow) in flows {
+            tx.execute(
+                "INSERT OR REPLACE INTO served_flows (project, flow, owner, lease_until)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![project, flow, owner, now.saturating_add(millis(ttl))],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn stop_serving(&self, owner: &str) -> Result<(), Error> {
+        self.conn
+            .execute("DELETE FROM served_flows WHERE owner = ?1", [owner])?;
+        Ok(())
+    }
+
+    /// The flows that running daemons have, by project and name.
+    pub fn served_flows(&self) -> Result<Vec<ServedFlow>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT s.project, s.flow,
+                    (SELECT MIN(t.due_at) FROM triggers t
+                     WHERE t.project = s.project AND t.flow = s.flow)
+             FROM served_flows s WHERE s.lease_until > ?1 ORDER BY s.project, s.flow",
+        )?;
+        let rows = stmt.query_map([now_ms()], |r| {
+            Ok(ServedFlow {
+                project: r.get(0)?,
+                flow: r.get(1)?,
+                next_run: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Creates the run that replays the finished run `run_id`, with the same
@@ -564,11 +685,14 @@ impl Store {
         let id = insert_run(
             &tx,
             &master,
-            &info.project,
-            &info.flow,
-            &params,
-            Some(&cause),
-            Some(&of),
+            &NewRun {
+                project: &info.project,
+                flow: &info.flow,
+                params: &params,
+                cause: Some(&cause),
+                actor: "scheduler",
+                replay: Some(&of),
+            },
         )?;
         tx.commit()?;
         Ok(id)
@@ -672,7 +796,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let busy = overlap != Overlap::Allow && has_unfinished_run(&tx, project, flow)?;
+        let busy = overlap != Overlap::Allow && unfinished_run(&tx, project, flow)?.is_some();
         if busy && overlap == Overlap::Wait {
             return Ok(Fired::Waiting);
         }
@@ -695,7 +819,18 @@ impl Store {
             tx.commit()?;
             return Ok(Fired::Skipped);
         }
-        let id = insert_run(&tx, &master, project, flow, params, Some(name), None)?;
+        let id = insert_run(
+            &tx,
+            &master,
+            &NewRun {
+                project,
+                flow,
+                params,
+                cause: Some(name),
+                actor: "scheduler",
+                replay: None,
+            },
+        )?;
         tx.commit()?;
         Ok(Fired::Started(id))
     }
@@ -1964,24 +2099,35 @@ pub(crate) enum Fired {
     Taken,
 }
 
-fn has_unfinished_run(conn: &Connection, project: &str, flow: &str) -> Result<bool, Error> {
+/// The oldest run of a flow that has not finished, replays aside.
+fn unfinished_run(conn: &Connection, project: &str, flow: &str) -> Result<Option<String>, Error> {
     Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM active_runs a JOIN runs r ON r.id = a.run_id
-                        WHERE r.project = ?1 AND r.flow = ?2 AND r.replay_of IS NULL)",
+        "SELECT MIN(a.run_id) FROM active_runs a JOIN runs r ON r.id = a.run_id
+         WHERE r.project = ?1 AND r.flow = ?2 AND r.replay_of IS NULL",
         [project, flow],
         |r| r.get(0),
     )?)
 }
 
-fn insert_run(
-    conn: &Connection,
-    master: &Key,
-    project: &str,
-    flow: &str,
-    params: &Value,
-    cause: Option<&str>,
-    replay: Option<&ReplayInfo>,
-) -> Result<String, Error> {
+struct NewRun<'a> {
+    project: &'a str,
+    flow: &'a str,
+    params: &'a Value,
+    /// What started it, the reason of its first transition.
+    cause: Option<&'a str>,
+    actor: &'a str,
+    replay: Option<&'a ReplayInfo>,
+}
+
+fn insert_run(conn: &Connection, master: &Key, run: &NewRun<'_>) -> Result<String, Error> {
+    let NewRun {
+        project,
+        flow,
+        params,
+        cause,
+        actor,
+        replay,
+    } = *run;
     if too_deep(params) {
         return Err(Error::TooDeep("the params".into()));
     }
@@ -2030,7 +2176,7 @@ fn insert_run(
             attempt: 0,
             state: RunState::Running.as_str(),
             reason: cause,
-            actor: "scheduler",
+            actor,
             output: None,
             labels: &[],
         },
@@ -2440,6 +2586,32 @@ mod tests {
             "a lapsed lease supervises nothing"
         );
         assert!(store.claim_supervisor("b", TTL).unwrap());
+    }
+
+    #[test]
+    fn a_daemon_that_died_stops_serving_once_its_lease_lapses() {
+        let mut store = Store::open(":memory:").unwrap();
+        let minute = Duration::from_secs(60);
+        let flows = |names: &'static [&'static str]| names.iter().map(|flow| ("p", *flow));
+        store.serve_flows("alive", flows(&["b"]), minute).unwrap();
+        store.serve_flows("another", flows(&["b"]), minute).unwrap();
+        store
+            .serve_flows("dead", flows(&["a", "b"]), Duration::ZERO)
+            .unwrap();
+        let due = [("later".to_owned(), 90), ("soon".to_owned(), 30)];
+        store.sync_triggers("p", "b", &due).unwrap();
+        let served = ServedFlow {
+            project: "p".into(),
+            flow: "b".into(),
+            next_run: Some(30),
+        };
+        assert_eq!(store.served_flows().unwrap(), [served]);
+
+        store.stop_serving("alive").unwrap();
+        assert!(store.start("p", "b", &Value::Null, "ana", false).is_ok());
+        store.stop_serving("another").unwrap();
+        let refused = store.start("p", "b", &Value::Null, "ana", true);
+        assert!(matches!(refused, Err(Error::NotServed { .. })));
     }
 
     #[test]

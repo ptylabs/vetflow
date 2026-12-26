@@ -12,6 +12,33 @@ process applies at once. On Linux and macOS the command wakes that process,
 which takes a few milliseconds, and on Windows, or if the wake-up is lost, the
 process finds the request within a quarter of a second.
 
+## Starting a run
+
+```sh
+vetflow flows
+vetflow run report --param day=2026-12-01 --wait
+vetflow run report --params '{"day": "2026-12-01", "top": 10}'
+```
+
+`flows` lists the flows that some running process serves, with `vf.serve`, a
+Rust daemon or `vetflow serve`, and when the next schedule of each one fires.
+`run` starts one of them now. The command only writes the run to the store, and
+the process that serves the flow executes it, within a second unless it is
+already at its limit of runs. When no process serves the flow the command says
+so and starts nothing.
+
+`--param` gives one parameter as text and can be repeated. `--params` takes them
+all as a JSON object, for numbers, lists and the like. With both, the ones given
+on their own win.
+
+A flow that has a run that has not finished does not get another one, and the
+command names the one that is in the way. `--alongside` starts it anyway. A
+schedule sees a run started this way like any other, so what its `on_overlap`
+says applies to it too.
+
+With `--wait` the command follows the run as `watch` does and exits with an error
+when the run fails, so a script or a CI job can depend on it.
+
 ## Finding a run
 
 ```sh
@@ -344,6 +371,8 @@ to the profile that `$PROFILE` names.
 ## All the commands
 
 ```sh
+vetflow run <flow> [--param name=text] [--params JSON] [--alongside] [--wait]  # start a run now
+vetflow flows                               # flows that running processes serve
 vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # list runs, newest first
 vetflow show <run>                          # tasks of a run with states and times
 vetflow watch [<run>]                       # follow a run live until it ends

@@ -22,11 +22,14 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | [Budgets](budgets.md) for tokens, cost, time and steps | `Task::budget` and `Flow::budget` | `budget` on the task and the flow, with `vf.budget` |
 | [Running a run again](replay.md) with its recorded answers | `Engine::replay` | `vf.replay` |
 | Daemon with cron schedules | Yes | Yes, `vf.serve` |
+| Starting a run of a served flow | `Store::start` or `vetflow run` | `vetflow run`, which comes with the package |
+| [Hooks](hooks.md) when a run ends | `Flow::on_success` and `Flow::on_failure` | The same options on the flow, and `vf.webhook` |
 | Secrets from the environment, a file or the OS keyring | Yes | Yes |
 | [Labels on data](labels.md) and policies on where it may go | `labels`, `removes`, `sends_to`, `Flow::policy` | The same options on the task, `policies` with `vf.deny` |
 | Task logs | `ctx.log` | `vf.log` |
 | Programs as tasks, with the `process` runner | `Task::process` | Not yet |
 | Limits on the files and the network of a program | `Process::allow` | Not yet |
+| WebAssembly components as tasks | `Task::wasm`, with the `wasm` feature | Not yet |
 | Cooperative cancellation (`ctx.cancel`) | Yes | Not yet |
 | Verifiers and reject policies | Yes | Yes, with `vf.check`, `vf.schema` and `vf.judge` |
 | Approval by a person, and escalation of rejections | `.approve(by)`, `OnReject::Escalate` | `vf.approve`, `vf.escalate` |

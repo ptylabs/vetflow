@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::io::IsTerminal;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -39,6 +40,11 @@ struct FlowSpec {
     tasks: Vec<TaskSpec>,
     #[pyo3(attribute("_schedules"))]
     schedules: Vec<ScheduleSpec>,
+    /// Each takes how a run ended, like `Report`, and returns a future.
+    #[pyo3(attribute("_on_success"))]
+    on_success: Option<Py<PyAny>>,
+    #[pyo3(attribute("_on_failure"))]
+    on_failure: Option<Py<PyAny>>,
 }
 
 /// A task as declared in Python. `call` takes inputs and parameters as JSON
@@ -350,7 +356,11 @@ fn execute(
             interrupt = interrupted() => Err(interrupt),
         }
     })?;
-    let report = outcome.map_err(to_py_err)?;
+    ended(outcome.map_err(to_py_err)?)
+}
+
+/// How a run ended, for Python.
+fn ended(report: RunReport) -> PyResult<Report> {
     let outputs = serde_json::to_string(&report.outputs)
         .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
     let tasks = report
@@ -482,7 +492,27 @@ fn build_flow(spec: FlowSpec) -> PyResult<Flow> {
     for task_spec in spec.tasks {
         flow = flow.task(task(task_spec)?);
     }
+    if let Some(hook) = spec.on_success {
+        flow = flow.on_success(call_hook(hook));
+    }
+    if let Some(hook) = spec.on_failure {
+        flow = flow.on_failure(call_hook(hook));
+    }
     Ok(flow)
+}
+
+/// A hook of a flow that calls the Python one, on a thread of its own.
+fn call_hook(
+    hook: Py<PyAny>,
+) -> impl Fn(RunReport) -> Pin<Box<dyn Future<Output = Result<(), TaskError>> + Send>> {
+    let hook = Arc::new(hook);
+    move |report| {
+        let hook = Arc::clone(&hook);
+        Box::pin(wait_for(
+            move |py| hook.call1(py, ended(report)?),
+            |_| Ok(()),
+        ))
+    }
 }
 
 fn budget(spec: BudgetSpec) -> PyResult<Budget> {

@@ -150,14 +150,14 @@ the cache are outside the chain, and a pruned run leaves no trace at all.
 
 A `process` task can list the files and the hosts it may use, and Linux denies
 it the rest. [Runners](design/runners.md#limiting-what-a-program-can-reach)
-says what each system enforces. The `wasm` and `container` runners and the
-Python side shown below are not built yet.
+says what each system enforces. The `container` runner and the Python side
+shown below are not built yet.
 
 | Runner | Isolation |
 | --- | --- |
 | `inline` | None: same process |
 | `process` | Empty environment and own working directory. With `.allow()`, on Linux, only the files and hosts listed |
-| `wasm` | WASI capabilities: no network or files unless granted |
+| `wasm` | On every system, no files and no network unless given, and a limit on its memory |
 | `container` | Rootless, no network unless granted |
 
 ```python

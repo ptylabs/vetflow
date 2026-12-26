@@ -12,7 +12,7 @@ categories.workspace = true
 rust-version.workspace = true
 
 [package.metadata.docs.rs]
-features = ["schema"]
+features = ["schema", "wasm"]
 
 [lints]
 workspace = true
@@ -33,6 +33,9 @@ schema = ["dep:jsonschema"]
 # read with SecretRef::keyring. Without it the key is always kept in a file
 # next to the store, and such a secret fails its task.
 keyring = ["dep:keyring"]
+# Task::wasm, which runs WebAssembly components. Off by default, since the
+# runtime brings about a hundred crates and a compiler.
+wasm = ["dep:wasmtime", "dep:wasmtime-wasi"]
 default = ["keyring"]
 
 [dependencies]
@@ -55,6 +58,8 @@ tokio-util.workspace = true
 tracing.workspace = true
 ulid.workspace = true
 zeroize.workspace = true
+wasmtime = { workspace = true, optional = true }
+wasmtime-wasi = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 command-fds.workspace = true

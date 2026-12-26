@@ -8,6 +8,7 @@ mod daemon;
 mod divert;
 mod engine;
 mod flow;
+mod hooks;
 mod journal;
 mod keys;
 mod labels;
@@ -28,6 +29,8 @@ mod state;
 mod store;
 mod verify;
 mod wake;
+#[cfg(feature = "wasm")]
+mod wasm;
 
 pub use budget::{Budget, BudgetEntry, Spent};
 pub use chain::Break;
@@ -48,10 +51,12 @@ pub use spawn::Spawner;
 pub use state::{RunState, TaskState};
 pub use store::{
     Content, Control, HistoryEntry, ProjectProcess, Pruned, RegisteredProject, RunFilter, RunInfo,
-    RunSummary, Store, TaskSnapshot,
+    RunSummary, ServedFlow, Store, TaskSnapshot,
 };
 pub use tokio_util::sync::CancellationToken;
 pub use verify::{OnReject, Usage, Verdict, VerdictEntry, VerifyCtx};
+#[cfg(feature = "wasm")]
+pub use wasm::Wasm;
 
 /// Errors of the engine and the store. A failed task is a task state, not an error.
 #[derive(Debug, thiserror::Error)]
@@ -60,6 +65,10 @@ pub enum Error {
     InvalidFlow(String),
     #[error("invalid schedule {0}")]
     InvalidSchedule(String),
+    #[error("no running process serves the flow {flow} of project {project}")]
+    NotServed { project: String, flow: String },
+    #[error("flow {flow} has a run that has not finished, {run}")]
+    FlowBusy { flow: String, run: String },
     #[error("run {0} not found")]
     RunNotFound(String),
     #[error("run prefix {0} matches several runs")]

@@ -1472,3 +1472,76 @@ async fn replay_creates_a_run_that_says_which_one_it_replays() {
         "{stderr}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_starts_a_served_flow_and_waits_for_it() {
+    let store =
+        TempStore(std::env::temp_dir().join(format!("vetflow-cli-run-{}.db", std::process::id())));
+    drop(Store::open(&store.0).unwrap());
+    let flow = |project: &str, name: &str| {
+        Flow::new(name)
+            .in_project(project)
+            .task(Task::new("load", |ctx| async move {
+                match ctx.params["day"].as_str() {
+                    Some("never") => Err(TaskError::msg("there is no such day")),
+                    _ => Ok((*ctx.params).clone()),
+                }
+            }))
+    };
+    let run = |args: &[&str]| vetflow(&store.0, &[&["run"], args].concat());
+    let (ok, _, stderr) = run(&["etl"]);
+    assert!(!ok && stderr.contains("no running process"), "{stderr}");
+
+    let shutdown = CancellationToken::new();
+    let daemon = tokio::spawn(
+        Daemon::new(Engine::new(&store.0).poll_interval(Duration::from_millis(10)))
+            .tick(Duration::from_millis(20))
+            .flow(flow("shop", "etl"), [])
+            .flow(flow("shop", "report"), [])
+            .flow(flow("lab", "report"), [])
+            .run(shutdown.clone()),
+    );
+    let deadline = Instant::now() + COMMAND_LIMIT;
+    let served = loop {
+        let served = json_of(&store.0, &["flows"]);
+        if served.as_array().unwrap().len() == 3 {
+            break served;
+        }
+        assert!(Instant::now() < deadline, "the daemon serves nothing");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        served[0],
+        json!({ "project": "lab", "flow": "report", "next_run": null })
+    );
+
+    let given = ["--param", "day=2026-12-01", "--param", "note=a=b"];
+    let more = ["--params", r#"{"day": "replaced", "top": 3}"#, "--wait"];
+    let (ok, stdout, stderr) = run(&[&["etl"], &given[..], &more[..]].concat());
+    assert!(ok && stdout.contains("load  done"), "{stdout}{stderr}");
+    let s = Store::open(&store.0).unwrap();
+    let newest = s.runs(1, RunFilter::default()).unwrap().remove(0);
+    assert_eq!(
+        s.params(&newest.id).unwrap(),
+        json!({ "day": "2026-12-01", "note": "a=b", "top": 3 })
+    );
+    let started = s.history(&newest.id).unwrap().remove(0);
+    assert_eq!(started.actor, "user:tester");
+
+    let (ok, _, stderr) = run(&["etl", "--param", "day=never", "--wait"]);
+    assert!(!ok && stderr.contains("failed"), "{stderr}");
+    let (ok, _, stderr) = run(&["report"]);
+    assert!(!ok && stderr.contains("--project: lab, shop"), "{stderr}");
+    let asked = json_of(&store.0, &["run", "report", "--project", "lab"]);
+    let id = asked["id"].as_str().unwrap();
+    assert_eq!(s.run_info(id).unwrap().project, "lab");
+    let (ok, _, stderr) = run(&["etl", "--params", "[1]"]);
+    assert!(
+        !ok && stderr.contains("has to be a JSON object"),
+        "{stderr}"
+    );
+    let (ok, _, stderr) = run(&["etl", "--param", "day"]);
+    assert!(!ok && stderr.contains("name=text"), "{stderr}");
+    shutdown.cancel();
+    daemon.await.unwrap().unwrap();
+}

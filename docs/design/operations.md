@@ -69,9 +69,3 @@ the timeline, `l` the logs, `/` filters and `q` quits. A
 read-only web page is tracked in
 [#65](https://github.com/ptylabs/vetflow/issues/65), and Prometheus metrics in
 [#64](https://github.com/ptylabs/vetflow/issues/64).
-
-## Run hooks
-
-A command or a webhook called when a run ends, so that a failure can page
-someone and a downstream system can pick up the result without polling the
-store ([#59](https://github.com/ptylabs/vetflow/issues/59)).

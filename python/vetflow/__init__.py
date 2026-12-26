@@ -24,6 +24,7 @@ from vetflow._flow import (
     serve,
     task,
 )
+from vetflow._hooks import webhook
 from vetflow._judge import JudgeModel, anthropic, judge, openai
 from vetflow._labels import Policy, deny
 from vetflow._verify import (
@@ -78,5 +79,6 @@ __all__ = [
     "serve",
     "task",
     "verified",
+    "webhook",
     "when",
 ]

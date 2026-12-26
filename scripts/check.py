@@ -35,7 +35,7 @@ CHECKS = {
             "--all-targets",
             "--locked",
             "--features",
-            "vetflow-core/schema",
+            "vetflow-core/schema,vetflow-core/wasm",
             "--",
             "-D",
             "warnings",
@@ -74,7 +74,7 @@ CHECKS = {
             "--exclude",
             "vetflow-py",
             "--features",
-            "vetflow-core/schema",
+            "vetflow-core/schema,vetflow-core/wasm",
             "--locked",
             # Tests kill processes at any moment, even while one writes its
             # coverage, so a damaged profile is left out instead of failing.

@@ -41,6 +41,10 @@ same store, so a flow can be developed embedded and scheduled by a daemon
 without changes, and a run started by hand is continued by the daemon if its
 program dies.
 
+A daemon also starts the runs that are asked for from a terminal with
+[`vetflow run`](cli.md#starting-a-run), or from Rust with `Store::start`, so a
+flow without schedules can be served just to be run on demand.
+
 ## Schedules
 
 A schedule is a cron expression, a time zone and the parameters of the runs

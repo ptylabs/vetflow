@@ -2,20 +2,22 @@
 
 Durable, verifiable task orchestration for Rust and Python, with no server.
 
-> **Status:** early, version 0.5. The core works from Rust and from Python,
-> with the cache, retries, resume after a crash, pause and cancel, task logs,
-> cron schedules with the daemon, and `vetflow supervise` to keep the projects
-> of a machine running. Any program can be a task through the `process`
-> runner, and flows made only of commands are TOML manifests that
-> `vetflow serve` runs. Outputs can be checked by verifiers and approved by
-> people, tasks can run under a condition or be created at runtime, and a retry
-> does not repeat the calls that were already answered. The history shows if it
-> was changed, and everything in it is encrypted. Budgets on what a task or a
-> run may spend are on `main` and come with the next version.
+[![CI](https://github.com/ptylabs/vetflow/actions/workflows/ci.yml/badge.svg)](https://github.com/ptylabs/vetflow/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/vetflow)](https://pypi.org/project/vetflow/)
+[![crates.io](https://img.shields.io/crates/v/vetflow)](https://crates.io/crates/vetflow)
+[![MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/ptylabs/vetflow/blob/main/LICENSE)
+
+Write a pipeline as plain functions. vetflow remembers what every step returned,
+checks it before the next step uses it, and carries on where it stopped after a
+crash. It is a library, and its state is one SQLite file.
+
+```sh
+pip install vetflow
+```
 
 ## See it work
 
-[examples/summaries.py](examples/summaries.py) summarises a hundred public
+[examples/summaries.py](https://github.com/ptylabs/vetflow/blob/main/examples/summaries.py) summarises a hundred public
 documents with a language model and checks every summary. A schema, a length
 limit and a judge that compares it with its source all have to pass, and a
 rejected summary goes back to the model with the reason. The answers of a real
@@ -31,8 +33,18 @@ uv run vetflow show <run>
 ```
 
 The second attempt keeps every summary that had finished and asks the model
-only for the rest. `vetflow show` then tells which summaries were rejected,
-why, and what checking each one cost.
+only for the rest.
+
+```text
+the process dies here
+
+01MAQT941A1VR3RNXJJ7XHSC4P  summaries-example  summaries  running
+
+Report(01MAQT941A1VR3RNXJJ7XHSC4P succeeded, 100 done, 100 verified)
+```
+
+`vetflow show` then tells which summaries were rejected, why, and what checking
+each one cost.
 
 ## Quick start
 
@@ -60,11 +72,22 @@ folder and shared by every vetflow program on the machine, so nothing is
 written into the repository. Run it again and `extract` comes from the cache,
 and if the process dies halfway, `vf.resume(flow, run_id)` carries on where it
 stopped. `vetflow runs` and `vetflow show <run>` show what happened, from any
-folder, much like `docker ps`. A full example is in [examples/etl.py](examples/etl.py).
+folder, much like `docker ps`. A full example is in [examples/etl.py](https://github.com/ptylabs/vetflow/blob/main/examples/etl.py).
 
-Install it with `pip install vetflow`, which brings the `vetflow` command
-too, or with `cargo add vetflow` in a Rust project and
-`cargo install vetflow-cli` for the command.
+`pip install vetflow` brings the `vetflow` command too. In a Rust project it is
+`cargo add vetflow`, and `cargo install vetflow-cli` for the command.
+
+To run a flow every night, give it a schedule and leave `vf.serve` running. It
+finishes the runs that a crash left halfway, and it can tell someone when one
+fails.
+
+```python
+flow = vf.Flow("etl", [extract, total], on_failure=vf.webhook(vf.secret.env("ALERT_URL")))
+flow.schedule("0 3 * * *", tz="Europe/Madrid", params={"source": "sensors.csv"})
+vf.serve([flow])
+```
+
+`vetflow run etl --param source=other.csv --wait` starts one more from a terminal.
 
 ## Why
 
@@ -89,8 +112,9 @@ not solve well:
   escalate or abort.
 - **Expressive dependencies.** Depend on a task, on its output changing, on a
   condition, or on a task being *verified*. Tasks can spawn subtasks at runtime.
-- **Bounded agents.** Budgets for tokens, cost, time and steps; sandboxed
-  runners; a recorded journal to replay any run exactly.
+- **Bounded agents.** Budgets for tokens, cost, time and steps. Programs and
+  WebAssembly components that only reach the files and hosts they were given. A
+  recorded journal, so a run can be repeated without calling anyone.
 - **Private by default.** Secrets never reach logs or the store, data is
   encrypted at rest with per-run keys, and a flow does not start when
   one of its tasks says it would send labelled data where it must not go.
@@ -118,25 +142,37 @@ def summarize(extract: list[Doc], feedback: vf.Feedback) -> Summary:
 - Not tied to Python. The same core is a Rust crate, and tasks can run any
   executable.
 
+## Status
+
+vetflow is young, and its API and store format can still change between versions
+until 1.0. Everything described here works today, and the
+[roadmap](https://github.com/ptylabs/vetflow/milestones) says what is missing for
+1.0. The engine is checked against a [formal model](https://github.com/ptylabs/vetflow/tree/main/spec) and by tests that kill
+it at random moments, and [every change](https://github.com/ptylabs/vetflow/blob/main/CONTRIBUTING.md) has to pass them.
+
+If you try it, tell us what got in your way in an
+[issue](https://github.com/ptylabs/vetflow/issues). That helps more than anything
+else right now.
+
 ## Documentation
 
 The guides are published at
 [ptylabs.github.io/vetflow](https://ptylabs.github.io/vetflow/), built from
-the [docs](docs/) folder. Start with the
-[Python quick start](docs/quickstart-python.md) or the
-[Rust quick start](docs/quickstart-rust.md).
+the [docs](https://github.com/ptylabs/vetflow/tree/main/docs) folder. Start with the
+[Python quick start](https://ptylabs.github.io/vetflow/quickstart-python.html) or the
+[Rust quick start](https://ptylabs.github.io/vetflow/quickstart-rust.html).
 
-- [Tasks](docs/tasks.md): what a task is and what it can run.
-- [Scheduler](docs/scheduler.md): how flows are ordered, triggered and resumed.
-- [CLI](docs/cli.md): inspecting, evaluating, pausing and cancelling runs.
-- [Security](docs/security.md): secrets, encryption, isolation and audit.
-- [Architecture](docs/architecture.md): how the core is built, and the roadmap.
+- [Tasks](https://ptylabs.github.io/vetflow/tasks.html): what a task is and what it can run.
+- [Scheduler](https://ptylabs.github.io/vetflow/scheduler.html): how flows are ordered, triggered and resumed.
+- [CLI](https://ptylabs.github.io/vetflow/cli.html): inspecting, evaluating, pausing and cancelling runs.
+- [Security](https://ptylabs.github.io/vetflow/security.html): secrets, encryption, isolation and audit.
+- [Architecture](https://ptylabs.github.io/vetflow/architecture.html): how the core is built, and the roadmap.
 
 ## Contributing
 
 Branches, pull requests, commits and versions: see
-[CONTRIBUTING.md](CONTRIBUTING.md).
+[CONTRIBUTING.md](https://github.com/ptylabs/vetflow/blob/main/CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/ptylabs/vetflow/blob/main/LICENSE)

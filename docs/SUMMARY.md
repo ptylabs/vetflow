@@ -26,6 +26,7 @@
 - [Secrets](secrets.md)
 - [Where data may go](labels.md)
 - [Schedules and the daemon](scheduler.md)
+- [Hearing about a run that ended](hooks.md)
 - [Flows of commands](manifests.md)
 - [The supervisor](supervisor.md)
 - [Watching and steering runs](cli.md)
