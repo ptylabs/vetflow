@@ -1783,3 +1783,15 @@ async fn event_starts_the_flows_that_wait_for_it() {
     shutdown.cancel();
     daemon.await.unwrap().unwrap();
 }
+
+/// Such as the main thread on Windows, which has 1 MB.
+#[cfg(target_os = "linux")]
+#[test]
+fn starts_with_little_stack() {
+    let out = Command::new("sh")
+        .args(["-c", "ulimit -s 512 && exec \"$0\" --help"])
+        .arg(env!("CARGO_BIN_EXE_vetflow"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}

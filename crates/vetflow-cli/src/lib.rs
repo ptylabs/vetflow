@@ -29,6 +29,7 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::control::Order;
@@ -428,6 +429,9 @@ enum KeyAction {
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
+/// As much as a main thread has on Linux.
+const STACK: usize = 8 * 1024 * 1024;
+
 /// Runs the command with `args` and returns the exit code, after printing any
 /// help, version or usage error.
 pub fn main_with_args<I, T>(args: I) -> u8
@@ -436,7 +440,24 @@ where
     T: Into<OsString> + Clone,
 {
     let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
-    let cli = match Cli::try_parse_from(&args) {
+    // The main thread of a program has 1 MB of stack on Windows, and describing this
+    // many commands takes more than that in a build without optimisations.
+    let thread = std::thread::Builder::new().stack_size(STACK);
+    match thread
+        .spawn(move || main_with_room(&args))
+        .map(JoinHandle::join)
+    {
+        Ok(Ok(code)) => code,
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(err) => {
+            eprintln!("error: cannot start: {err}");
+            1
+        }
+    }
+}
+
+fn main_with_room(args: &[OsString]) -> u8 {
+    let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(err) => {
             // `--help` and `--version` also arrive here, with exit code 0.
@@ -446,7 +467,7 @@ where
         }
     };
     let ended = match &cli.host {
-        Some(host) => remote::call(host, &cli, &args),
+        Some(host) => remote::call(host, &cli, args),
         None => run(&cli).map(|()| 0),
     };
     match ended {
