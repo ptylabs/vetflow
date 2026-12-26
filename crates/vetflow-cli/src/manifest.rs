@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use toml::Spanned;
-use vetflow_core::{Allow, Flow, Overlap, Pool, Process, Schedule, Task};
+use vetflow_core::{After, Allow, Flow, Outcome, Overlap, Pool, Process, Schedule, Task};
 
 use crate::{Result, parse_age};
 
@@ -25,13 +25,16 @@ struct Manifest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScheduleEntry {
-    cron: String,
+    cron: Option<String>,
+    at: Option<String>,
+    every: Option<String>,
+    since: Option<SinceEntry>,
+    after: Option<AfterEntry>,
     #[serde(default = "utc")]
     tz: String,
     #[serde(default)]
     params: toml::Table,
-    #[serde(default)]
-    on_overlap: OverlapEntry,
+    on_overlap: Option<OverlapEntry>,
     #[serde(default)]
     interval: bool,
     until: Option<String>,
@@ -43,10 +46,37 @@ fn utc() -> String {
     "UTC".into()
 }
 
+/// Where the time of `every` counts from.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SinceEntry {
+    Start,
+    End,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AfterEntry {
+    flow: String,
+    project: Option<String>,
+    #[serde(default)]
+    outcome: OutcomeEntry,
+    count: Option<u32>,
+    delay: Option<String>,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-enum OverlapEntry {
+enum OutcomeEntry {
     #[default]
+    Succeeded,
+    Failed,
+    Ended,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OverlapEntry {
     Skip,
     Wait,
     Allow,
@@ -254,31 +284,9 @@ fn load(
                 continue;
             }
         };
-        let overlap = match schedule.on_overlap {
-            OverlapEntry::Skip => Overlap::Skip,
-            OverlapEntry::Wait => Overlap::Wait,
-            OverlapEntry::Allow => Overlap::Allow,
-        };
-        let cron = Schedule::cron(&schedule.cron, &schedule.tz);
-        let cron = match &schedule.until {
-            Some(last) => cron.and_then(|cron| cron.until(last)),
-            None => cron,
-        };
-        match cron {
-            Ok(cron) => {
-                let mut cron = cron.params(params).on_overlap(overlap);
-                if schedule.interval {
-                    cron = cron.interval();
-                }
-                if let Some(runs) = schedule.max_runs {
-                    cron = cron.max_runs(runs);
-                }
-                if let Some(times) = schedule.until_succeeded {
-                    cron = cron.until_succeeded(times);
-                }
-                schedules.push(cron);
-            }
-            Err(err) => problems.push(at(Some(entry.span()), &err.to_string())),
+        match build_schedule(schedule, params) {
+            Ok(schedule) => schedules.push(schedule),
+            Err(err) => problems.push(at(Some(entry.span()), &err)),
         }
     }
     // Cycles and the like, which have no single line to point at.
@@ -295,6 +303,73 @@ fn load(
 }
 
 const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn build_schedule(
+    entry: &ScheduleEntry,
+    params: serde_json::Value,
+) -> std::result::Result<Schedule, String> {
+    let error = |err: vetflow_core::Error| err.to_string();
+    if entry.since.is_some() && entry.every.is_none() {
+        return Err("`since` only goes with `every`".into());
+    }
+    let schedule = match (&entry.cron, &entry.at, &entry.every, &entry.after) {
+        (Some(cron), None, None, None) => Schedule::cron(cron, &entry.tz).map_err(error)?,
+        (None, Some(time), None, None) => Schedule::at(time, &entry.tz).map_err(error)?,
+        (None, None, Some(every), None) => {
+            let every = parse_age(every)?;
+            let schedule = match entry.since {
+                Some(SinceEntry::End) => Schedule::every_after_end(every),
+                _ => Schedule::every(every),
+            };
+            schedule.in_tz(&entry.tz).map_err(error)?
+        }
+        (None, None, None, Some(after)) => {
+            let schedule = Schedule::after(build_after(after)?);
+            schedule.in_tz(&entry.tz).map_err(error)?
+        }
+        _ => return Err("a schedule needs one of `cron`, `at`, `every` and `after`".into()),
+    };
+    let mut schedule = schedule.params(params);
+    if let Some(overlap) = &entry.on_overlap {
+        schedule = schedule.on_overlap(match overlap {
+            OverlapEntry::Skip => Overlap::Skip,
+            OverlapEntry::Wait => Overlap::Wait,
+            OverlapEntry::Allow => Overlap::Allow,
+        });
+    }
+    if entry.interval {
+        schedule = schedule.interval();
+    }
+    if let Some(last) = &entry.until {
+        schedule = schedule.until(last).map_err(error)?;
+    }
+    if let Some(runs) = entry.max_runs {
+        schedule = schedule.max_runs(runs);
+    }
+    if let Some(times) = entry.until_succeeded {
+        schedule = schedule.until_succeeded(times);
+    }
+    Ok(schedule)
+}
+
+fn build_after(entry: &AfterEntry) -> std::result::Result<After, String> {
+    let outcome = match entry.outcome {
+        OutcomeEntry::Succeeded => Outcome::Succeeded,
+        OutcomeEntry::Failed => Outcome::Failed,
+        OutcomeEntry::Ended => Outcome::Ended,
+    };
+    let mut after = After::new(&entry.flow, outcome);
+    if let Some(project) = &entry.project {
+        after = after.in_project(project);
+    }
+    if let Some(count) = entry.count {
+        after = after.count(count);
+    }
+    if let Some(delay) = &entry.delay {
+        after = after.delay(parse_age(delay)?);
+    }
+    Ok(after)
+}
 
 fn build_task(
     task: &TaskEntry,
@@ -405,6 +480,16 @@ until = "2027-03-31"
 max_runs = 40
 until_succeeded = 30
 
+[[schedule]]
+at = "2099-12-24T09:00"
+
+[[schedule]]
+every = "6h"
+since = "end"
+
+[[schedule]]
+after = { flow = "export", project = "shop", outcome = "ended", count = 4, delay = "30m" }
+
 [[task]]
 name = "dump"
 cmd = ["pg_dump", "--file", "db.sql"]
@@ -494,6 +579,36 @@ after = ["a", "ghost"]
             found[3].starts_with("2: invalid schedule `every day`"),
             "{found:?}"
         );
+    }
+
+    #[test]
+    fn a_schedule_says_when_in_one_way() {
+        for (entry, why) in [
+            (
+                "tz = \"UTC\"",
+                "needs one of `cron`, `at`, `every` and `after`",
+            ),
+            ("cron = \"0 3 * * *\"\nevery = \"6h\"", "needs one of"),
+            (
+                "cron = \"0 3 * * *\"\nsince = \"end\"",
+                "`since` only goes with",
+            ),
+            ("at = \"tomorrow\"", "it is not a time such as"),
+            ("every = \"often\"", "`often` is not an age"),
+            (
+                "every = \"6h\"\ntz = \"Mars\"",
+                "invalid schedule every 6h in Mars",
+            ),
+        ] {
+            let text =
+                format!("\n[[schedule]]\n{entry}\n\n[[task]]\nname = \"a\"\ncmd = [\"true\"]\n");
+            let found = problems("when.toml", &text);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(
+                found[0].starts_with("2: ") && found[0].contains(why),
+                "{found:?}"
+            );
+        }
     }
 
     #[test]

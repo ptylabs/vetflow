@@ -197,12 +197,19 @@ async fn a_schedule_repeats_after_its_last_run_ends_and_keeps_count_over_a_resta
         );
         (shutdown, task)
     };
-    for runs in [1, 3] {
-        let (shutdown, task) = serve();
-        wait_for(&store, "the runs", |s| finished_runs(s).len() >= runs).await;
-        shutdown.cancel();
-        task.await.unwrap().unwrap();
-    }
+    // The first daemon stops in the middle of a run, which the second finishes.
+    let (shutdown, task) = serve();
+    wait_for(&store, "the first run", |s| {
+        let schedules = s.schedules().unwrap();
+        schedules.first().is_some_and(|entry| entry.started == 1)
+    })
+    .await;
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
+    let (shutdown, task) = serve();
+    wait_for(&store, "the runs", |s| finished_runs(s).len() >= 3).await;
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
     let s = Store::open(&store.0).unwrap();
     let mut runs = finished_runs(&s);
     runs.reverse();

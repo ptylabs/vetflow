@@ -266,13 +266,21 @@ impl Schedule {
         self
     }
 
-    /// For a cron, gives each run the params `interval_start` and `interval_end`, which are the
+    /// Gives each run of a cron the params `interval_start` and `interval_end`, the
     /// occurrence before the one that starts it and that one. They have the form
     /// of a [`Backfill`](crate::Backfill), so the runs of a schedule at midnight
     /// count as the days of a backfill in the same time zone.
     pub fn interval(mut self) -> Self {
         self.interval = true;
         self
+    }
+
+    /// The IANA time zone that a later [`Schedule::until`] is in, for a schedule
+    /// that was made without one. It is UTC otherwise.
+    pub fn in_tz(mut self, tz: &str) -> Result<Self, Error> {
+        self.tz = TimeZone::get(tz)
+            .map_err(|err| Error::InvalidSchedule(format!("{} in {tz}, {err}", self.name)))?;
+        Ok(self)
     }
 
     /// Ends the schedule after `last`, which is a day such as `2027-03-31`, itself

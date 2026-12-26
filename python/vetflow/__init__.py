@@ -30,6 +30,7 @@ from vetflow._hooks import webhook
 from vetflow._judge import JudgeModel, anthropic, judge, openai
 from vetflow._labels import Policy, deny
 from vetflow._pool import Pool, RetryAfter, pool
+from vetflow._schedule import After, after
 from vetflow._verify import (
     Feedback,
     OnReject,
@@ -44,6 +45,7 @@ from vetflow._verify import (
 )
 
 __all__ = [
+    "After",
     "Budget",
     "BudgetExceeded",
     "Condition",
@@ -64,6 +66,7 @@ __all__ = [
     "Verifier",
     "__version__",
     "abort",
+    "after",
     "anthropic",
     "any_of",
     "approve",

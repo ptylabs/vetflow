@@ -19,7 +19,7 @@ import traceback
 import typing
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypeVar, overload
 
@@ -31,6 +31,7 @@ from vetflow._budget import Budget
 from vetflow._conditions import Condition
 from vetflow._labels import Policy, names
 from vetflow._pool import Pool
+from vetflow._schedule import After, ScheduleSpec, moment, seconds
 from vetflow._verify import Feedback, OnReject, Verifier, _Check, _code_hash
 from vetflow.secret import SecretRef
 
@@ -104,6 +105,22 @@ class Context:
         started has nothing to end.
         """
         self._attempt.end_schedule()
+
+    @overload
+    def output_of(self, run_id: str, task: Task | str) -> Any: ...
+
+    @overload
+    def output_of(self, run_id: str, task: Task | str, *, returns: type[T]) -> T: ...
+
+    def output_of(self, run_id: str, task: Task | str, *, returns: Any = None) -> Any:
+        """What ``task`` returned in another run, such as one of ``after_runs``.
+
+        With ``returns`` the output is read into that type. It fails when the task
+        did not succeed there, and when its output has a data label that this task
+        neither declares nor reads.
+        """
+        name = task.name if isinstance(task, Task) else task
+        return _answer(self._attempt.output_of(run_id, name), _adapter(returns))
 
     @overload
     def step(
@@ -606,6 +623,8 @@ def _some(names: list[str]) -> str:
 
 # The run params that say which interval a run covers.
 _INTERVAL = ("interval_start", "interval_end")
+# The one with the runs that a run comes after.
+_AFTER = "after_runs"
 
 
 class Flow:
@@ -665,33 +684,49 @@ class Flow:
                 raise TypeError(f"{t!r} is not a task, decorate it with @vf.task")
         names = {t.name for t in self.tasks}
         self._specs = [_Spec(t, names) for t in self.tasks]
-        self._schedules: list[_Schedule] = []
+        self._schedules: list[ScheduleSpec] = []
         self._on_success = _hook_caller(on_success)
         self._on_failure = _hook_caller(on_failure)
 
     def schedule(
         self,
-        cron: str,
+        cron: str | None = None,
         *,
+        at: datetime | str | None = None,
+        every: float | timedelta | None = None,
+        since: Literal["start", "end"] = "start",
+        after: After | None = None,
         tz: str = "UTC",
         params: dict[str, Any] | None = None,
-        on_overlap: Literal["skip", "wait", "allow"] = "skip",
+        on_overlap: Literal["skip", "wait", "allow"] | None = None,
         interval: bool = False,
         until: date | str | None = None,
         max_runs: int | None = None,
         until_succeeded: int | None = None,
     ) -> Flow:
-        """Starts a run whenever ``cron`` comes due in the time zone ``tz``,
-        while ``vf.serve`` runs the flow. ``params`` are the run parameters.
+        """Starts runs while ``vf.serve`` runs the flow, when one of these says.
+
+        ``cron`` is an expression of five fields, or six when the first one is
+        seconds. ``at`` is a single time, such as ``"2026-12-24T09:00"``.
+        ``every`` starts a run now and then again so many seconds, or a
+        ``timedelta``, after the last one started, or after the last run of the
+        flow ended with ``since="end"``. ``after``, made with ``vf.after``, starts
+        one when runs of another flow end. The run can read their ids in the param
+        ``after_runs``, a list, and what they returned with
+        ``vf.Context.output_of``.
+
+        ``tz`` is the time zone of all the times, and ``params`` are the run
+        parameters.
 
         ``on_overlap`` says what happens when the schedule comes due while
         the flow still has an unfinished run. ``"skip"`` lets that occurrence
         go, ``"wait"`` starts one run as soon as the flow is free, and
-        ``"allow"`` starts a run anyway.
+        ``"allow"`` starts a run anyway. A ``cron`` and an ``every`` from the start
+        skip unless told otherwise, and the others wait.
 
-        With ``interval`` each run also gets the params ``interval_start`` and
-        ``interval_end``, the time the schedule came due before and this time,
-        in the form that ``vf.backfill`` gives them.
+        With ``interval`` each run of a ``cron`` also gets the params
+        ``interval_start`` and ``interval_end``, the time the schedule came due
+        before and this time, in the form that ``vf.backfill`` gives them.
 
         A schedule goes on for ever unless something ends it, whichever comes
         first. ``until`` is its last day, or a time with a ``datetime``.
@@ -699,16 +734,25 @@ class Flow:
         ``until_succeeded`` once that many of them succeeded. A task can end it too
         with ``vf.Context.end_schedule``.
 
-        The cron expression has five fields, or six when the first one is
-        seconds. Returns the flow, so calls can be chained.
+        Returns the flow, so calls can be chained.
         """
-        if on_overlap not in ("skip", "wait", "allow"):
+        if sum(when is not None for when in (cron, at, every, after)) != 1:
+            raise TypeError("schedule takes one of cron, at, every and after")
+        if since not in ("start", "end"):
+            raise ValueError(f"since must be 'start' or 'end', not {since!r}")
+        if since == "end" and every is None:
+            raise TypeError("since only goes with every")
+        if after is not None and not isinstance(after, After):
+            raise TypeError(f"after takes vf.after(...), not {after!r}")
+        if on_overlap not in (None, "skip", "wait", "allow"):
             raise ValueError(
                 f"on_overlap must be 'skip', 'wait' or 'allow', not {on_overlap!r}"
             )
         params = params or {}
         if interval:
             self._check_interval_params(params)
+        elif after is not None:
+            self._check_params_after(params)
         else:
             self._check_params(params)
         text = _json_text(params, "run parameters")
@@ -718,10 +762,20 @@ class Flow:
         ):
             if limit is not None and limit < 1:
                 raise ValueError(f"{option} must be at least 1, not {limit}")
-        last = until.isoformat() if isinstance(until, date) else until
         self._schedules.append(
-            _Schedule(
-                cron, tz, text, on_overlap, interval, last, max_runs, until_succeeded
+            ScheduleSpec(
+                cron=cron,
+                at=moment(at),
+                every=None if every is None else seconds("every", every),
+                since=since,
+                after=after,
+                tz=tz,
+                params=text,
+                overlap=on_overlap,
+                interval=interval,
+                until=until.isoformat() if isinstance(until, date) else until,
+                max_runs=max_runs,
+                until_succeeded=until_succeeded,
             )
         )
         return self
@@ -767,6 +821,15 @@ class Flow:
                 " so every run would do the same"
             )
         self._check_params(params | dict.fromkeys(ends))
+
+    def _check_params_after(self, params: dict[str, Any]) -> None:
+        """Like ``_check_params`` for a run that also gets the runs it comes after,
+        which no task has to read.
+        """
+        if _AFTER in params:
+            raise TypeError(f"{_AFTER} is given by vetflow, leave it out")
+        read = any(_AFTER in spec.from_params for spec in self._specs)
+        self._check_params(params | {_AFTER: None} if read else params)
 
     def _check_params(self, params: dict[str, Any]) -> None:
         """Raises ``TypeError`` unless ``params`` gives every run parameter a
@@ -1019,20 +1082,6 @@ def _default_project(start: Path) -> str:
                 name = tomllib.load(f).get("project", {}).get("name")
             return name or folder.name
     return start.name or "default"
-
-
-@dataclass(frozen=True)
-class _Schedule:
-    """What the Rust side reads from a schedule, with parameters in JSON."""
-
-    cron: str
-    tz: str
-    params: str
-    overlap: str
-    interval: bool
-    until: str | None
-    max_runs: int | None
-    until_succeeded: int | None
 
 
 @dataclass(frozen=True)

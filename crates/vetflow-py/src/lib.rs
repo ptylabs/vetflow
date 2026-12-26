@@ -15,9 +15,10 @@ use pyo3::types::{PyCFunction, PyDict, PyString, PyTuple};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
-    Backfill, Budget, CancellationToken, Daemon, Engine, Error, Flow, Journal, Logger, Map,
-    OnReject, OpenStep, Overlap, Policy, Pool, Replay, RunIf, RunReport, Schedule, SecretRef,
-    Spawned, Spawner, Step, Task, TaskCtx, TaskError, Usage, Verdict, VerifyCtx,
+    After, Backfill, Budget, CancellationToken, Daemon, EarlierRuns, Engine, Error, Flow, Journal,
+    Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Replay, RunIf, RunReport,
+    Schedule, SecretRef, Spawned, Spawner, Step, Task, TaskCtx, TaskError, Usage, Verdict,
+    VerifyCtx,
 };
 
 create_exception!(
@@ -151,17 +152,32 @@ struct PolicySpec {
     to: Option<Vec<String>>,
 }
 
-/// A cron schedule added with `Flow.schedule`, its parameters in JSON text.
+/// A schedule added with `Flow.schedule`, its parameters in JSON text. One of
+/// `cron`, `at`, `every` and `after` is set.
 #[derive(FromPyObject)]
 struct ScheduleSpec {
-    cron: String,
+    cron: Option<String>,
+    at: Option<String>,
+    every: Option<f64>,
+    since: String,
+    after: Option<AfterSpec>,
     tz: String,
     params: String,
-    overlap: String,
+    overlap: Option<String>,
     interval: bool,
     until: Option<String>,
     max_runs: Option<u32>,
     until_succeeded: Option<u32>,
+}
+
+/// `vf.after`.
+#[derive(FromPyObject)]
+struct AfterSpec {
+    flow: String,
+    project: Option<String>,
+    outcome: String,
+    count: u32,
+    delay: f64,
 }
 
 /// A secret value for a task body. Its `repr` and `str` are redacted and it
@@ -203,6 +219,7 @@ impl TaskLog {
 #[pyclass(frozen, module = "vetflow")]
 struct Attempt {
     spawner: Spawner,
+    earlier: EarlierRuns,
     calls: Calls,
 }
 
@@ -227,6 +244,12 @@ impl Attempt {
 
     fn end_schedule(&self) {
         self.spawner.end_schedule();
+    }
+
+    fn output_of(&self, py: Python<'_>, run_id: &str, task: &str) -> PyResult<String> {
+        py.detach(|| self.earlier.output_of(run_id, task))
+            .map(|output| output.to_string())
+            .map_err(|err| PyRuntimeError::new_err(err.to_string()))
     }
 
     fn begin(&self, py: Python<'_>, name: &str, request: &str) -> PyResult<Py<PyAny>> {
@@ -614,21 +637,51 @@ fn budget(spec: BudgetSpec) -> PyResult<Budget> {
     Ok(budget)
 }
 
+fn duration(option: &str, seconds: f64) -> PyResult<Duration> {
+    Duration::try_from_secs_f64(seconds)
+        .map_err(|err| PyValueError::new_err(format!("{option} of {seconds} seconds, {err}")))
+}
+
 fn schedule(spec: &ScheduleSpec) -> PyResult<Schedule> {
     let params: Value = serde_json::from_str(&spec.params)
         .map_err(|err| PyValueError::new_err(format!("params are not JSON: {err}")))?;
-    let overlap = match spec.overlap.as_str() {
-        "skip" => Overlap::Skip,
-        "wait" => Overlap::Wait,
-        "allow" => Overlap::Allow,
-        other => {
-            return Err(PyValueError::new_err(format!(
-                "unknown on_overlap {other:?}"
-            )));
+    let unknown = |option, value| Err(PyValueError::new_err(format!("unknown {option} {value:?}")));
+    let schedule = if let Some(cron) = &spec.cron {
+        Schedule::cron(cron, &spec.tz)
+    } else if let Some(time) = &spec.at {
+        Schedule::at(time, &spec.tz)
+    } else if let Some(seconds) = spec.every {
+        let every = duration("every", seconds)?;
+        match spec.since.as_str() {
+            "start" => Schedule::every(every).in_tz(&spec.tz),
+            "end" => Schedule::every_after_end(every).in_tz(&spec.tz),
+            other => return unknown("since", other),
         }
+    } else if let Some(spec_after) = &spec.after {
+        let outcome = match spec_after.outcome.as_str() {
+            "succeeded" => Outcome::Succeeded,
+            "failed" => Outcome::Failed,
+            "ended" => Outcome::Ended,
+            other => return unknown("outcome", other),
+        };
+        let mut after = After::new(&spec_after.flow, outcome)
+            .count(spec_after.count)
+            .delay(duration("delay", spec_after.delay)?);
+        if let Some(project) = &spec_after.project {
+            after = after.in_project(project);
+        }
+        Schedule::after(after).in_tz(&spec.tz)
+    } else {
+        return Err(PyValueError::new_err("the schedule does not say when"));
     };
-    let schedule = Schedule::cron(&spec.cron, &spec.tz).map_err(to_py_err)?;
-    let mut schedule = schedule.params(params).on_overlap(overlap);
+    let mut schedule = schedule.map_err(to_py_err)?.params(params);
+    schedule = match spec.overlap.as_deref() {
+        None => schedule,
+        Some("skip") => schedule.on_overlap(Overlap::Skip),
+        Some("wait") => schedule.on_overlap(Overlap::Wait),
+        Some("allow") => schedule.on_overlap(Overlap::Allow),
+        Some(other) => return unknown("on_overlap", other),
+    };
     if spec.interval {
         schedule = schedule.interval();
     }
@@ -816,6 +869,7 @@ async fn call_python(
     };
     let attempt = Attempt {
         spawner: ctx.spawner(),
+        earlier: ctx.earlier_runs(),
         calls: Calls {
             journal: ctx.journal(),
             runtime: tokio::runtime::Handle::current(),

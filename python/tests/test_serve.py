@@ -7,10 +7,11 @@ import subprocess
 import sys
 import textwrap
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
-from history import vetflow_json
+from history import task, vetflow_json
 
 import vetflow as vf
 
@@ -275,4 +276,70 @@ def test_an_end_that_makes_no_sense_is_refused() -> None:
         flow.schedule("0 3 * * *", max_runs=0)
     flow.schedule("0 3 * * *", until="next spring")
     with pytest.raises(ValueError, match="`next spring` is not a day or a time"):
+        vf.serve([flow])
+
+
+def test_a_flow_runs_after_runs_of_another_and_reads_what_they_returned(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "after.py"
+    script.write_text(
+        textwrap.dedent(
+            """
+            import sys
+            import vetflow as vf
+
+            @vf.task
+            def read() -> int:
+                return 7
+
+            @vf.task
+            def total(ctx: vf.Context, after_runs: list[str]) -> list[int]:
+                return [ctx.output_of(run, read, returns=int) for run in after_runs]
+
+            readings = vf.Flow("readings", [read], project="serve-test")
+            readings.schedule(every=0.3, max_runs=4)
+            report = vf.Flow("report", [total], project="serve-test")
+            report.schedule(after=vf.after(readings, count=2))
+            vf.serve([readings, report], store=sys.argv[1])
+            """
+        )
+    )
+    store = tmp_path / "runs.db"
+    child = start(script, store, "quick")
+
+    def reports() -> list[dict[str, str]]:
+        return [r for r in runs(store) if r["flow"] == "report" and r["state"]]
+
+    wait_for(lambda: [r["state"] for r in reports()] == ["succeeded"] * 2, timeout=30)
+    child.send_signal(signal.SIGTERM)
+    _, stderr = child.communicate(timeout=20)
+    assert child.returncode == 0, stderr
+    for run in reports():
+        assert task(store, run["id"], "total")["output"] == [7, 7]
+
+
+def test_a_schedule_says_when_in_one_way() -> None:
+    @vf.task
+    def collect() -> None: ...
+
+    flow = vf.Flow("study", [collect], project="serve-test")
+    with pytest.raises(TypeError, match="one of cron, at, every and after"):
+        flow.schedule()
+    with pytest.raises(TypeError, match="one of cron, at, every and after"):
+        flow.schedule("0 3 * * *", every=60)
+    with pytest.raises(TypeError, match="since only goes with every"):
+        flow.schedule("0 3 * * *", since="end")
+    with pytest.raises(ValueError, match="every must be 0 or more"):
+        flow.schedule(every=timedelta(hours=-1))
+    with pytest.raises(TypeError, match=r"after takes vf\.after"):
+        flow.schedule(after="other")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="count must be at least 1"):
+        vf.after("other", count=0)
+    with pytest.raises(TypeError, match="after_runs is given by vetflow"):
+        flow.schedule(after=vf.after("other"), params={"after_runs": []})
+    # It is fine that no task reads the runs, so these only fail for being its own.
+    flow.schedule(at=datetime(2999, 12, 24, 9), tz="Europe/Madrid")
+    flow.schedule(after=vf.after(flow))
+    with pytest.raises(ValueError, match="which is the flow itself"):
         vf.serve([flow])
