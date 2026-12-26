@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 
@@ -38,6 +39,10 @@ struct Shop {
 
 impl Shop {
     fn open(flow: Flow) -> Self {
+        Self::with_silence(Duration::from_secs(2), flow)
+    }
+
+    fn with_silence(silence: Duration, flow: Flow) -> Self {
         let store = TempStore::new();
         let free = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = free.local_addr().unwrap();
@@ -57,7 +62,7 @@ impl Shop {
         };
         let identity = Identity::generate().unwrap();
         let key = identity.public_key();
-        let workers = Workers::with_keys(address, identity, known).silence(Duration::from_secs(2));
+        let workers = Workers::with_keys(address, identity, known).silence(silence);
         let engine = Engine::new(&store.0).poll_interval(Duration::from_millis(10));
         let stop = CancellationToken::new();
         let daemon = Daemon::new(engine)
@@ -320,6 +325,56 @@ async fn a_worker_that_goes_quiet_is_taken_for_lost() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_long_message_over_a_slow_line_is_not_silence() {
+    let flow = || {
+        let train = Task::new("train", |_| async { Ok(json!("x".repeat(1 << 20))) });
+        project(Flow::new("models").task(train.on("gpu")))
+    };
+    let shop = Shop::with_silence(Duration::from_millis(600), flow());
+    // A line that takes two seconds for the answer.
+    let line = TcpListener::bind("127.0.0.1:0").unwrap();
+    let slow_address = line.local_addr().unwrap();
+    line.set_nonblocking(true).unwrap();
+    let (line, daemon) = (
+        tokio::net::TcpListener::from_std(line).unwrap(),
+        shop.address,
+    );
+    let relay = tokio::spawn(async move {
+        loop {
+            let (worker, _) = line.accept().await.unwrap();
+            let Ok(daemon) = TcpStream::connect(daemon).await else {
+                continue;
+            };
+            let (mut from_worker, mut to_worker) = worker.into_split();
+            let (mut from_daemon, mut to_daemon) = daemon.into_split();
+            tokio::spawn(async move { tokio::io::copy(&mut from_daemon, &mut to_worker).await });
+            tokio::spawn(async move {
+                let mut bytes = vec![0; 32 << 10];
+                while let Ok(len @ 1..) = from_worker.read(&mut bytes).await {
+                    to_daemon.write_all(&bytes[..len]).await?;
+                    if len > 10_000 {
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                    }
+                }
+                std::io::Result::Ok(())
+            });
+        }
+    });
+    let worker = Worker::new(slow_address.to_string(), shop.key)
+        .identity(shop.ann.clone())
+        .flow(flow())
+        .takes(["gpu"]);
+    let worker = tokio::spawn(worker.run(CancellationToken::new()));
+    let run = shop.start(json!({})).await;
+    assert_eq!(shop.end(&run).await, RunState::Succeeded);
+    let log = log(&shop.see(), &run, "train");
+    assert!(!log.contains("lost"), "{log}");
+    relay.abort();
+    worker.abort();
+    shop.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_body_there_hears_a_cancel_and_the_worker_goes_on() {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let flow = |heard: Arc<Mutex<Vec<String>>>| {
@@ -438,7 +493,7 @@ async fn what_cannot_travel_fails_the_task_and_never_repeats_it() {
                 ),
         )
     };
-    let shop = Shop::open(flow());
+    let shop = Shop::with_silence(Duration::from_secs(30), flow());
     let worker = shop.hire(&shop.ann, flow());
     let run = shop.start(json!({})).await;
     assert_eq!(shop.end(&run).await, RunState::Failed);

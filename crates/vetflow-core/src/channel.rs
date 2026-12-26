@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::time::Instant;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -175,6 +176,8 @@ pub struct Channel<S> {
     /// that is not whole yet, so that a `recv` that is dropped loses nothing.
     arrived: Vec<u8>,
     message: Zeroizing<Vec<u8>>,
+    /// When the last bytes arrived, also those of a message that is not whole yet.
+    pub(crate) heard_at: Instant,
 }
 
 impl<S> Channel<S> {
@@ -185,6 +188,7 @@ impl<S> Channel<S> {
             version,
             arrived: Vec::new(),
             message: Zeroizing::default(),
+            heard_at: Instant::now(),
         }
     }
 }
@@ -454,7 +458,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         while !self.read_arrived_frames()? {
             match self.stream.read_buf(&mut self.arrived).await {
                 Ok(0) => {}
-                Ok(_) => continue,
+                Ok(_) => {
+                    self.heard_at = Instant::now();
+                    continue;
+                }
                 Err(err) if closed(&err) => {}
                 Err(err) => return Err(err.into()),
             }

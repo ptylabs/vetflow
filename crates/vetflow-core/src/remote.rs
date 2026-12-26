@@ -11,6 +11,7 @@ use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -268,6 +269,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     /// The next message, or `None` once the other side has closed.
     pub async fn recv<T: DeserializeOwned>(&mut self) -> Result<Option<T>, ChannelError> {
         self.0.recv_json().await
+    }
+
+    /// How long ago the last bytes arrived.
+    pub(crate) fn quiet_for(&self) -> Duration {
+        self.0.heard_at.elapsed()
     }
 }
 

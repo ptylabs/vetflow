@@ -21,7 +21,7 @@ use serde_json::Value;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinSet;
-use tokio::time::{Instant, interval, sleep, timeout};
+use tokio::time::{interval, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -309,9 +309,10 @@ impl Workers {
         let mut pulse = Pulse::new(self.0.silence);
         loop {
             tokio::select! {
+                biased;
                 lend_to = &mut asked => return lend_to.ok(),
                 word = channel.recv() => match word {
-                    Ok(Some(Word::Alive)) => pulse.heard(),
+                    Ok(Some(Word::Alive)) => {}
                     _ => return None,
                 },
                 () = pulse.beat() => {
@@ -455,13 +456,13 @@ impl Workers {
         let mut pulse = Pulse::new(self.0.silence);
         loop {
             let word = tokio::select! {
+                biased;
                 word = channel.recv() => word.ok()??,
                 () = pulse.beat() => match pulse.send(channel).await {
                     true => continue,
                     false => return None,
                 },
             };
-            pulse.heard();
             match word {
                 Word::Alive => {}
                 Word::Log { line } => ctx.log(line),
@@ -528,7 +529,6 @@ async fn store(ctx: &TaskCtx, step: NewStep) -> Result<(), TaskError> {
 struct Pulse {
     ticks: tokio::time::Interval,
     silence: Duration,
-    last_heard: Instant,
 }
 
 impl Pulse {
@@ -536,21 +536,17 @@ impl Pulse {
         Self {
             ticks: interval(silence / 6),
             silence,
-            last_heard: Instant::now(),
         }
-    }
-
-    fn heard(&mut self) {
-        self.last_heard = Instant::now();
     }
 
     async fn beat(&mut self) {
         self.ticks.tick().await;
     }
 
-    /// Says that this side is there. False when the other one is not.
+    /// Says that this side is there. False when the other one is not. Whoever calls it
+    /// reads first what has arrived, which may have waited while this side was sending.
     async fn send(&self, channel: &mut Channel) -> bool {
-        self.last_heard.elapsed() < self.silence
+        channel.quiet_for() < self.silence
             && matches!(
                 timeout(self.silence, channel.send(&Word::Alive)).await,
                 Ok(Ok(()))
@@ -723,14 +719,14 @@ impl Bench {
         let mut pulse = Pulse::new(SILENCE);
         loop {
             tokio::select! {
+                biased;
                 () = shutdown.cancelled() => return,
                 word = channel.recv() => match word {
-                    Ok(Some(Word::Alive)) => pulse.heard(),
+                    Ok(Some(Word::Alive)) => {}
                     Ok(Some(Word::Start(start))) => {
                         if !self.attempt(channel, *start).await {
                             return;
                         }
-                        pulse.heard();
                     }
                     _ => return,
                 },
@@ -779,9 +775,8 @@ impl Bench {
                 }
                 last = &mut body => break last,
                 word = channel.recv() => match word {
-                    Ok(Some(Word::Alive)) => { pulse.heard(); true }
+                    Ok(Some(Word::Alive)) => true,
                     Ok(Some(Word::Stored { id })) => {
-                        pulse.heard();
                         if let Some(stored) = saving.remove(&id) {
                             let _: Result<(), ()> = stored.send(());
                         }
@@ -883,8 +878,21 @@ async fn run_body(
         },
         run_key: Arc::new(RunKey::generate()),
     };
-    // On a task of its own, so that a panic is an error like any other.
-    let body = AbortOnDropHandle::new(tokio::spawn((task.body)(ctx)));
+    // On a task of its own, so that a panic is an error like any other and a long
+    // answer does not keep this side from saying that it is there.
+    let own = values.clone();
+    let body = AbortOnDropHandle::new(tokio::spawn(async move {
+        let value = (task.body)(ctx).await?;
+        // The daemon does not have these secrets, so only this side can hide them.
+        let hide = |value| redact_value(value, &refs(&own));
+        Ok(Word::Done {
+            value: hide(value),
+            ends_schedule: spawner.ends_schedule(),
+            spawned: (spawner.take().into_iter())
+                .map(|(task, input)| (task, hide(input)))
+                .collect(),
+        })
+    }));
     let result = body.await.unwrap_or_else(|err| match err.try_into_panic() {
         Ok(panic) => Err(TaskError::msg(format!(
             "panicked: {}",
@@ -892,18 +900,7 @@ async fn run_body(
         ))),
         Err(_) => Err(TaskError::msg("the body was stopped")),
     });
-    // The daemon does not have these secrets, so only this side can hide them.
-    let hide = |value| redact_value(value, &refs(&values));
-    match result {
-        Ok(value) => Word::Done {
-            value: hide(value),
-            ends_schedule: spawner.ends_schedule(),
-            spawned: (spawner.take().into_iter())
-                .map(|(task, input)| (task, hide(input)))
-                .collect(),
-        },
-        Err(err) => failed(err, &values),
-    }
+    result.unwrap_or_else(|err| failed(err, &values))
 }
 
 fn refs(secrets: &[Arc<Secret>]) -> Vec<&Secret> {
