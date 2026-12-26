@@ -8,7 +8,10 @@ the engine creates on its own.
 ## Python
 
 vetflow needs Python 3.11 or newer, on Linux, macOS or Windows. The package
-ships compiled wheels, so no Rust toolchain is needed.
+ships compiled wheels, so no Rust toolchain is needed. The free-threaded builds of
+Python, such as `python3.14t`, are not supported yet. The wheel follows the stable
+interface of Python, so that one file works in every version, and those builds cannot
+load it.
 
 ```sh
 pip install vetflow
