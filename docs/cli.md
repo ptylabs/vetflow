@@ -167,6 +167,34 @@ The reason of a retry carries the error of the attempt that failed, as in
 failure carries the last error. States are described in
 [Tasks and flows](tasks.md#task-states).
 
+## The whole terminal
+
+`vetflow top` keeps all of this on the screen and up to date, so that you can go
+from the list of runs to a run, one of its tasks and what it logged.
+
+```text
+01MAQZ7T4N2C  shop  prices  waiting  4.6s
+
+  TASK      STATE    PREV     ATTEMPT  STARTED              DURATION
+  extract   done     running  1        2026-12-26 09:12:03  208ms
+  clean     done     running  1        2026-12-26 09:12:03  12ms
+  enrich    failed   running  3        2026-12-26 09:12:03  1.1s
+> publish   waiting  running  1        2026-12-26 09:12:03  402ms
+
+waiting for approval by the shop team
+enter open  l log  t timeline  c cancel  C with what follows  R retry  a approve  x reject  p pause  r resume
+/ filter  esc back
+```
+
+The arrows move, `enter` opens the selected row and `esc` goes back. The last
+lines say which keys work on each screen, and `/` leaves only the rows with some
+text, such as `failed`. The keys that steer a run write the same requests as the
+commands below. Cancelling asks first, and rejecting asks for the reason, which
+is the feedback of the task.
+
+The list has the newest 500 runs. For older ones use `vetflow runs` with its
+filters.
+
 ## Where the time went
 
 `vetflow timeline` draws the tasks of a run as bars, to see what ran together
@@ -450,6 +478,7 @@ vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # li
 vetflow timeline <run> [--all]              # its tasks as bars over time
 vetflow stats <flow> [--since 30d] [--project P]  # how its tasks do over many runs
 vetflow show <run>                          # tasks of a run with states and times
+vetflow top                                 # runs and tasks on the whole terminal
 vetflow watch [<run>]                       # follow a run live until it ends
 vetflow task <run>/<task>                   # one task: history, steps, verdicts, output
 vetflow logs <run>/<task> [--attempt N] [--follow]  # what the task wrote to its log
@@ -479,6 +508,5 @@ vetflow shim -- <program> [args]            # run a program as a process task, s
 ```
 
 The supervisor commands are explained in [The supervisor](supervisor.md), and
-`serve` in [Flows of commands](manifests.md). A timeline,
-statistics over many runs, approvals and a terminal UI are designed in
+`serve` in [Flows of commands](manifests.md). What is still to come is in
 [Operations](design/operations.md).
