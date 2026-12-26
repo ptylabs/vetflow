@@ -17,14 +17,6 @@ features = ["postgres", "schema", "telemetry", "wasm"]
 [lints]
 workspace = true
 
-[[example]]
-name = "etl"
-path = "../../examples/etl.rs"
-
-[[example]]
-name = "daemon"
-path = "../../examples/daemon.rs"
-
 [features]
 # Task::schema, which checks outputs against a JSON Schema. Off by default,
 # since the validator brings about forty crates of its own.

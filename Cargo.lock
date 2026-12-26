@@ -4294,6 +4294,8 @@ name = "vetflow"
 version = "0.7.1"
 dependencies = [
  "serde_json",
+ "tokio",
+ "tracing-subscriber",
  "vetflow-core",
 ]
 

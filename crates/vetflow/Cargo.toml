@@ -18,6 +18,14 @@ features = ["postgres", "schema", "telemetry", "wasm"]
 [lints]
 workspace = true
 
+[[example]]
+name = "etl"
+path = "../../examples/etl.rs"
+
+[[example]]
+name = "daemon"
+path = "../../examples/daemon.rs"
+
 [features]
 default = ["keyring"]
 # Task::schema, which checks outputs against a JSON Schema.
@@ -39,3 +47,5 @@ vetflow-core.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+tracing-subscriber.workspace = true
