@@ -37,12 +37,15 @@ On the server, let the other machine in as a worker and tell `vf.serve` where to
 wait for it.
 
 ```sh
-vetflow remote allow desktop 5f1c...e2 --role worker
+vetflow remote allow desktop 5f1c...e2 --role worker --takes gpu
 ```
 
 ```python
 vf.serve([flow], workers="0.0.0.0:8402")
 ```
+
+`--takes gpu` keeps that machine to those tasks, whatever it asks for. Without it, it can
+take the ones of any name.
 
 On the machine with the GPU, remember the server and leave `vf.work` running, with the
 same flow.

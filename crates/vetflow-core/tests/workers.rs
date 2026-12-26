@@ -51,6 +51,7 @@ impl Shop {
         let guest = |identity: &Identity, role| Guest {
             key: identity.public_key(),
             roles: vec![role],
+            takes: None,
         };
         let known = Known {
             hosts: BTreeMap::new(),

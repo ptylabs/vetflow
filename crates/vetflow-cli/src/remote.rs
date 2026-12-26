@@ -49,6 +49,10 @@ pub enum RemoteAction {
         /// worker. Give it once per role.
         #[arg(long, default_value = "viewer")]
         role: Vec<Role>,
+        /// The tasks that a worker may take, by the name in their `on`. Give it once
+        /// per name. Without it a worker takes any that it asks for.
+        #[arg(long, value_name = "NAME")]
+        takes: Vec<String>,
     },
     /// Stop letting them in. What they have running ends within seconds.
     Deny { name: String },
@@ -179,7 +183,15 @@ pub fn remote(store: &Path, action: Option<&RemoteAction>, json: bool) -> Result
     match action {
         None => return status(&known, json),
         Some(RemoteAction::Serve { listen }) => return serve(store, *listen),
-        Some(RemoteAction::Allow { name, key, role }) => {
+        Some(RemoteAction::Allow {
+            name,
+            key,
+            role,
+            takes,
+        }) => {
+            if !takes.is_empty() && !role.contains(&Role::Worker) {
+                return Err("--takes is for a worker, so it needs --role worker".into());
+            }
             let same = known.allowed.iter().find(|(_, guest)| guest.key == *key);
             if let Some((other, _)) = same.filter(|(other, _)| *other != name) {
                 return Err(format!("{other} already has that key").into());
@@ -187,7 +199,11 @@ pub fn remote(store: &Path, action: Option<&RemoteAction>, json: bool) -> Result
             let mut roles = role.clone();
             roles.sort();
             roles.dedup();
-            let guest = Guest { key: *key, roles };
+            let guest = Guest {
+                key: *key,
+                roles,
+                takes: (!takes.is_empty()).then(|| takes.clone()),
+            };
             known.allowed.insert(name.clone(), guest);
             // What they sign counts here also after they are denied.
             Signers::remember(*key, Some(name))?;
@@ -233,11 +249,19 @@ fn status(known: &Known, json: bool) -> Result {
             vec![
                 name.clone(),
                 role_names(&guest.roles),
+                match &guest.takes {
+                    Some(takes) => takes.join(", "),
+                    None if guest.roles.contains(&Role::Worker) => "any".into(),
+                    None => "-".into(),
+                },
                 guest.key.to_string(),
             ]
         };
         let rows: Vec<_> = known.allowed.iter().map(row).collect();
-        print!("\n{}", output::table(&["ALLOWED", "ROLES", "KEY"], &rows));
+        print!(
+            "\n{}",
+            output::table(&["ALLOWED", "ROLES", "TAKES", "KEY"], &rows)
+        );
     }
     Ok(())
 }
@@ -589,6 +613,7 @@ mod tests {
         Guest {
             key: Identity::generate().unwrap().public_key(),
             roles: roles.to_vec(),
+            takes: None,
         }
     }
 

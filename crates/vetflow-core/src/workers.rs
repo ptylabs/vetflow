@@ -312,7 +312,14 @@ impl Workers {
 
     /// Whether nobody has taken that right away since it came in.
     fn may_work(&self, key: &PublicKey) -> bool {
-        self.guest(key).is_ok_and(|guest| guest.is_some())
+        self.may_take(key, &[])
+    }
+
+    /// Whether it may still work, on all of these.
+    fn may_take(&self, key: &PublicKey, labels: &[String]) -> bool {
+        self.guest(key).is_ok_and(|guest| {
+            guest.is_some_and(|(_, guest)| labels.iter().all(|label| guest.may_take(label)))
+        })
     }
 
     /// Talks to one worker while it has nothing to do, and lends its connection to
@@ -320,15 +327,22 @@ impl Workers {
     async fn attend(&self, stream: TcpStream, identity: &Identity) -> Result<(), Error> {
         let gone = |err: ChannelError| Error::Remote(err.to_string());
         let late = |_| Error::Remote("it did not say hello in time".into());
-        let known = |key: &PublicKey| Some((*key, self.guest(key).ok()??.0));
-        let (mut channel, (key, name)) = timeout(HELLO, remote::accept(stream, identity, known))
-            .await
-            .map_err(late)?
-            .map_err(gone)?;
+        let known = |key: &PublicKey| Some((*key, self.guest(key).ok()??));
+        let (mut channel, (key, (name, guest))) =
+            timeout(HELLO, remote::accept(stream, identity, known))
+                .await
+                .map_err(late)?
+                .map_err(gone)?;
         let joined = timeout(HELLO, channel.recv()).await.map_err(late)?;
-        let Some(Word::Join { takes, tasks }) = joined.map_err(gone)? else {
+        let Some(Word::Join { mut takes, tasks }) = joined.map_err(gone)? else {
             return Err(Error::Remote(format!("{name} did not say what it takes")));
         };
+        for label in takes.extract_if(.., |label| !guest.may_take(label)) {
+            tracing::warn!(
+                worker = name,
+                "it asks for tasks of `{label}`, which it may not take"
+            );
+        }
         tracing::info!(worker = name, ?takes, "worker connected");
         let present = Present {
             name: name.clone(),
@@ -346,7 +360,9 @@ impl Workers {
                 tasks: Arc::clone(&tasks),
                 ask,
             });
-            let waited = self.idle_until_asked(&mut channel, asked, &key).await;
+            let waited = self
+                .idle_until_asked(&mut channel, asked, &key, &takes)
+                .await;
             let Some(lend_to) = waited else {
                 self.idle().retain(|idle| !idle.ask.is_closed());
                 tracing::info!(worker = name, "worker gone");
@@ -371,6 +387,7 @@ impl Workers {
         channel: &mut Channel,
         mut asked: oneshot::Receiver<oneshot::Sender<Lent>>,
         key: &PublicKey,
+        takes: &[String],
     ) -> Option<oneshot::Sender<Lent>> {
         let mut pulse = Pulse::new(self.0.silence);
         loop {
@@ -382,7 +399,7 @@ impl Workers {
                     _ => return None,
                 },
                 () = pulse.beat() => {
-                    if !self.may_work(key) || !pulse.send(channel).await {
+                    if !self.may_take(key, takes) || !pulse.send(channel).await {
                         return None;
                     }
                 }

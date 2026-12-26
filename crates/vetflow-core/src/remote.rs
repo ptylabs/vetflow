@@ -259,6 +259,18 @@ impl Host {
 pub struct Guest {
     pub key: PublicKey,
     pub roles: Vec<Role>,
+    /// The names of the tasks that a worker may take. Without them it takes any that
+    /// it asks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takes: Option<Vec<String>>,
+}
+
+impl Guest {
+    pub(crate) fn may_take(&self, label: &String) -> bool {
+        self.takes
+            .as_ref()
+            .is_none_or(|takes| takes.contains(label))
+    }
 }
 
 /// What a user knows of other machines, in `remote.json` of their folder of

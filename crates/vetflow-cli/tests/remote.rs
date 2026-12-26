@@ -238,13 +238,18 @@ fn a_name_and_a_key_are_checked_before_they_are_kept() {
         vec!["remote", "allow", "ann", "not a key"],
         vec!["remote", "allow", "an/n", &key],
         vec!["remote", "allow", "ann", &key, "--role", "king"],
+        vec!["remote", "allow", "ann", &key, "--takes", "gpu"],
         vec!["remote", "deny", "nobody"],
         vec!["--host", "nowhere", "runs"],
         vec!["--host", "nowhere", "prune", "--older-than", "1d"],
     ] {
         assert!(!user.run(&bad).status.success(), "{bad:?}");
     }
-    user.ok(&["remote", "allow", "ann", &key]);
+    user.ok(&[
+        "remote", "allow", "ann", &key, "--role", "worker", "--takes", "gpu",
+    ]);
+    let ann = &user.json(&["remote"])["allowed"]["ann"];
+    assert_eq!(ann["takes"], json!(["gpu"]));
     let twice = user.run(&["remote", "allow", "bob", &key]);
     assert!(error(&twice).contains("ann already has that key"));
 }

@@ -64,13 +64,14 @@ async fn a_worker_is_listed_with_its_tasks_and_retired_before_it_is_turned_off()
             Guest {
                 key: ann.public_key(),
                 roles: vec![Role::Worker],
+                takes: Some(vec!["gpu".into()]),
             },
         )]),
     };
     let worker = Worker::new(address.to_string(), daemon_key.public_key())
         .identity(ann)
         .flow(flow.clone())
-        .takes(["gpu"]);
+        .takes(["gpu", "cpu"]);
     let stop = CancellationToken::new();
     let daemon = Daemon::new(Engine::new(&store).poll_interval(Duration::from_millis(10)))
         .tick(Duration::from_millis(20))
@@ -83,6 +84,7 @@ async fn a_worker_is_listed_with_its_tasks_and_retired_before_it_is_turned_off()
 
     let list = until(&store, "free").await;
     assert!(list.contains(&address.to_string()), "{list}");
+    assert!(!list.contains("cpu"), "nobody let it take those: {list}");
     let run = Store::open(&store)
         .unwrap()
         .start("models", "models", &json!({}), "tester", false)
