@@ -163,11 +163,43 @@ async fn an_attempt_that_fails_or_times_out_frees_its_slot() {
     assert_eq!(states, ["done", "failed", "done"]);
 }
 
+#[tokio::test]
+async fn a_rate_holds_for_every_stretch_of_time_and_for_later_runs() {
+    let store = TempStore::new();
+    let started = Arc::new(Mutex::new(Vec::new()));
+    let every = Duration::from_millis(500);
+    let flow = (0..4).fold(Flow::new("ask"), |flow, i| {
+        let started = started.clone();
+        let task = Task::new(format!("ask-{i}"), move |_| {
+            started.lock().unwrap().push(Instant::now());
+            async { Ok(Value::Null) }
+        });
+        flow.task(task.pool(Pool::rate("model", 3, every)))
+    });
+    for _ in 0..2 {
+        // The second run has an engine of its own, as after a restart.
+        let report = engine(&store.0).run(&flow, json!({})).await.unwrap();
+        assert_eq!(report.state, RunState::Succeeded);
+    }
+    let started = started.lock().unwrap();
+    assert_eq!(started.len(), 8);
+    // The body starts a little after the store counted it.
+    let late = Duration::from_millis(100);
+    for four in started.windows(4) {
+        assert!(four[3] - four[0] + late >= every, "{:?}", four[3] - four[0]);
+    }
+}
+
 #[test]
 fn a_pool_that_makes_no_sense_is_refused() {
     for (pool, why) in [
         (Pool::new("", 1), "without a name"),
         (Pool::new("api", 0), "without slots"),
+        (Pool::rate("api", 0, Duration::from_secs(1)), "no task can"),
+        (
+            Pool::new("api", 1).and_rate(1, Duration::ZERO),
+            "no task can",
+        ),
     ] {
         let task = Task::new("a", |_| async { Ok(Value::Null) }).pool(pool);
         let refused = Flow::new("etl").task(task).check();

@@ -25,15 +25,24 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct TaskError {
     message: String,
-    pub(crate) retry: bool,
+    pub(crate) retry: Retry,
     over_budget: bool,
+}
+
+/// Whether an error leaves room for the retries of its task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Retry {
+    Never,
+    /// After the delay of the task, which grows with each failure.
+    WithBackoff,
+    After(Duration),
 }
 
 impl TaskError {
     pub fn msg(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            retry: true,
+            retry: Retry::WithBackoff,
             over_budget: false,
         }
     }
@@ -43,8 +52,18 @@ impl TaskError {
     pub fn fatal(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            retry: false,
+            retry: Retry::Never,
             over_budget: false,
+        }
+    }
+
+    /// Makes the next attempt, if the task has retries left, wait for `delay` in
+    /// place of its own retry delay, such as what a service asks for in
+    /// `Retry-After`.
+    pub fn retry_after(message: impl Into<String>, delay: Duration) -> Self {
+        Self {
+            retry: Retry::After(delay),
+            ..Self::msg(message)
         }
     }
 

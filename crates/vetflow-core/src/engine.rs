@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::budget::{Account, Accounts, AttemptUse, Declared, INTERRUPTED, Spent};
 use crate::channel::RunKey;
 use crate::flow::{Inner, Planned};
-use crate::flow::{Plan, RunIf, TaskCtx, TaskError, is_instance, panic_message};
+use crate::flow::{Plan, Retry, RunIf, TaskCtx, TaskError, is_instance, panic_message};
 use crate::hooks;
 use crate::journal::{Journal, SaveStep};
 use crate::logs::{LogLine, Logger};
@@ -438,7 +438,7 @@ enum Outcome {
     /// The attempt failed, and `retry` says whether retries left apply.
     Err {
         message: String,
-        retry: bool,
+        retry: Retry,
     },
     Stopped,
 }
@@ -447,7 +447,7 @@ impl Outcome {
     fn failed(message: impl Into<String>) -> Self {
         Self::Err {
             message: message.into(),
-            retry: true,
+            retry: Retry::WithBackoff,
         }
     }
 }
@@ -2401,7 +2401,7 @@ impl<'f> Exec<'f> {
         let outcome = match outcome {
             Outcome::Ok(value) if too_deep(&value) => Outcome::Err {
                 message: too_deep_note(),
-                retry: false,
+                retry: Retry::Never,
             },
             other => other,
         };
@@ -2412,7 +2412,7 @@ impl<'f> Exec<'f> {
                 if spawned.len() > room {
                     Outcome::Err {
                         message: too_many(limit).to_string(),
-                        retry: false,
+                        retry: Retry::Never,
                     }
                 } else {
                     outcome
@@ -2429,7 +2429,7 @@ impl<'f> Exec<'f> {
         let outcome = match diverged {
             Some(message) => Outcome::Err {
                 message,
-                retry: false,
+                retry: Retry::Never,
             },
             None => outcome,
         };
@@ -2442,8 +2442,12 @@ impl<'f> Exec<'f> {
             }
             Outcome::Err { message, retry } => {
                 let task = &self.nodes[i].name;
-                if retry && tries.failures < self.nodes[i].task.retries {
-                    let delay = backoff(self.nodes[i].task.retry_delay, tries.failures);
+                let may_retry = retry != Retry::Never;
+                if may_retry && tries.failures < self.nodes[i].task.retries {
+                    let delay = match retry {
+                        Retry::After(delay) => delay,
+                        _ => backoff(self.nodes[i].task.retry_delay, tries.failures),
+                    };
                     tracing::warn!(
                         run = %self.run_id,
                         task = %task,

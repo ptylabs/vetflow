@@ -178,6 +178,14 @@ CREATE TABLE pool_slots (
 );
 CREATE INDEX pool_slots_by_pool ON pool_slots(pool);
 
+-- When tasks started in each pool that limits how often they do, for as long as
+-- that counts.
+CREATE TABLE pool_starts (
+    pool  TEXT NOT NULL,
+    at    INTEGER NOT NULL                  -- unix ms
+);
+CREATE INDEX pool_starts_by_pool ON pool_starts(pool, at);
+
 -- The runs with a task that waits for a slot, in the order they get one. A run
 -- keeps saying that it waits, and loses its turn when it no longer does.
 CREATE TABLE pool_waits (
