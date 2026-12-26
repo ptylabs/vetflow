@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
-use rusqlite::ErrorCode;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -407,7 +406,7 @@ fn finished(
             tracing::warn!(run = %run_id, error = %err, "run taken by another process");
         }
         // The disk was too slow or somebody wrote for too long, which passes.
-        Err(Error::Store(err)) if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {
+        Err(Error::Store(err)) if err.is_busy() => {
             tracing::warn!(run = %run_id, error = %err, "store busy, the run goes on later");
         }
         Err(err) => {
@@ -427,7 +426,7 @@ mod tests {
     fn given_up_after(code: std::ffi::c_int) -> HashSet<String> {
         let err = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
         let mut broken = HashSet::new();
-        let done = Ok(("run".into(), Err(Error::Store(err))));
+        let done = Ok(("run".into(), Err(Error::Store(err.into()))));
         finished(done, &mut HashSet::new(), &mut broken);
         broken
     }

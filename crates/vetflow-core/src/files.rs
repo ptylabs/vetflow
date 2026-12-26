@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use rusqlite::{Connection, params};
+use crate::sql::{Connection, params};
 
 use crate::{Error, Store};
 
@@ -143,7 +143,8 @@ pub(crate) fn note_seen(
     marks: &[String],
 ) -> Result<bool, Error> {
     let mut insert = conn.prepare(
-        "INSERT OR IGNORE INTO seen_files (project, flow, trigger, mark) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO seen_files (project, flow, trigger, mark) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT DO NOTHING",
     )?;
     let mut any = false;
     for mark in marks {
