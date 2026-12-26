@@ -74,6 +74,11 @@ and if the process dies halfway, `vf.resume(flow, run_id)` carries on where it
 stopped. `vetflow runs` and `vetflow show <run>` show what happened, from any
 folder, much like `docker ps`. A full example is in [examples/etl.py](https://github.com/ptylabs/vetflow/blob/main/examples/etl.py).
 
+`vetflow ui` shows the same on a web page of your machine, and `vetflow top` in the
+terminal.
+
+![A run with a retried task and another that waits for approval](https://raw.githubusercontent.com/ptylabs/vetflow/main/docs/images/ui-run.png)
+
 `pip install vetflow` brings the `vetflow` command too. In a Rust project it is
 `cargo add vetflow`, and `cargo install vetflow-cli` for the command.
 

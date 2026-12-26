@@ -197,9 +197,9 @@ filters.
 
 ## On a web page
 
-`vetflow ui` shows the same on a web page, with the list of runs, the tasks of
-each with the time they ran, and the history, steps, verdicts, output and log of a
-task. It prints the address to open.
+`vetflow ui` shows the same on a web page, with the list of runs, the graph
+of each with its tasks and the time they ran, and the history, steps, verdicts,
+output and log of a task. It prints the address to open.
 
 ```text
 $ vetflow ui
@@ -208,6 +208,9 @@ only this machine can open it, and only with that key. ctrl-c stops it
 ```
 
 ![A run with a retried task and another that waits for approval](images/ui-run.png)
+
+The graph has the tasks that the flow declares. The instances of a mapped task and
+the tasks of a flow inside it are in the table.
 
 The page only reads, and stays up to date while it is open. It shows what tasks
 returned, which the store keeps encrypted, so it never listens on the network and
