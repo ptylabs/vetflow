@@ -18,6 +18,7 @@ __all__ = [
     "send_event",
     "serve",
     "to_mermaid",
+    "work",
 ]
 
 __version__: str
@@ -183,6 +184,8 @@ class _TaskSpec(Protocol):
     @property
     def pool(self) -> _PoolSpec | None: ...
     @property
+    def on(self) -> str | None: ...
+    @property
     def budget(self) -> _BudgetSpec | None: ...
     @property
     def cache(self) -> bool: ...
@@ -340,6 +343,14 @@ def serve(
     store: str | PathLike[str] | None,
     max_runs: int | None,
     metrics: str | None,
+    workers: str | None,
+) -> None: ...
+def work(
+    flows: Sequence[_FlowSpec],
+    host: str,
+    port: int | None,
+    takes: list[str],
+    slots: int,
 ) -> None: ...
 def send_event(
     project: str,
