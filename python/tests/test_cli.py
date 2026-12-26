@@ -6,6 +6,8 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.request
+from http.cookiejar import CookieJar
 from pathlib import Path
 
 import pytest
@@ -38,6 +40,30 @@ def test_lists_and_shows_the_runs_of_a_python_flow(tmp_path: Path) -> None:
     task = vetflow("--store", str(store), "task", f"{report.run_id[:10]}/greet")
     assert task.returncode == 0, task.stderr
     assert '"hello ana"' in task.stdout
+
+
+def test_the_web_page_shows_the_runs_of_a_python_flow(tmp_path: Path) -> None:
+    store = tmp_path / "runs.db"
+    report = vf.run(vf.Flow("greet", [greet]), store=store, name="<ana>")
+
+    command = [sys.executable, "-m", "vetflow", "--store", str(store)]
+    with subprocess.Popen(
+        [*command, "ui", "--port", "0"], stdout=subprocess.PIPE, text=True
+    ) as page:
+        try:
+            assert page.stdout is not None
+            address = page.stdout.readline().strip()
+            assert "only this machine" in page.stdout.readline()
+            # Like a browser, it keeps the cookie that has the key.
+            cookies = urllib.request.HTTPCookieProcessor(CookieJar())
+            browser = urllib.request.build_opener(cookies)
+            with browser.open(address, timeout=10) as answer:
+                assert f"/runs/{report.run_id}" in answer.read().decode()
+                task = f"{answer.url}runs/{report.run_id}/greet"
+            with browser.open(task, timeout=10) as answer:
+                assert "hello &lt;ana&gt;" in answer.read().decode()
+        finally:
+            page.kill()
 
 
 def test_exit_codes_match_the_rust_binary(tmp_path: Path) -> None:
