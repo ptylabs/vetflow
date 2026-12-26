@@ -19,6 +19,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Cache, retries with their delay, timeouts | Yes | Yes |
 | [Pools](tasks.md#limits-shared-between-runs) shared between runs | `Task::pool`, `ctx.turn` and `check.turn` | `pool` on a task or a judge, with `vf.pool`, `ctx.turn` and `ctx.turn_async` |
 | Resume after a crash | Yes | Yes |
+| A store [in Postgres](store.md#a-store-in-postgres) | With the `postgres` feature | Yes |
 | [Calls that a retry does not repeat](steps.md) | `ctx.step` | `ctx.step` and `ctx.step_async` |
 | [Budgets](budgets.md) for tokens, cost, time and steps | `Task::budget` and `Flow::budget` | `budget` on the task and the flow, with `vf.budget` |
 | [Running a run again](replay.md) with its recorded answers | `Engine::replay` | `vf.replay` |

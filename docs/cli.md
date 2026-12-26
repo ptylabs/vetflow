@@ -428,7 +428,8 @@ vetflow shred 01MA2Q5M2DJ4VQ1E8ZK0R5W3TN
 shredded run 01MA2Q5M2DJ4VQ1E8ZK0R5W3TN, its content cannot be read any more
 ```
 
-SQLite overwrites the deleted key in the file at once. A copy of the store
+SQLite overwrites the deleted key in the file at once, and
+[a Postgres server](store.md#a-store-in-postgres) may take longer. A copy of the store
 made before the shred, together with the master key, still opens the run, so
 backups need the same care. `show` and `task` then say that the content was
 shredded, and `logs` refuses.

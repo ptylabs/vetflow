@@ -4,7 +4,8 @@ Everything vetflow knows lives in one SQLite file, the store. It holds the
 runs, the history and the logs of every task, the outputs, the cache, the
 control requests from the command line and the registered projects. There is
 no server in front of it. Every program and every `vetflow` command opens the file
-directly.
+directly. When several machines have to share the same runs, the store can be
+[in Postgres](#a-store-in-postgres) instead.
 
 ## Which store
 
@@ -75,8 +76,7 @@ The store uses SQLite's WAL mode, in which readers do not wait for writers.
 `vetflow show` and `vetflow watch` read a run while another process executes
 it, and several processes can execute different runs of the same store at the
 same time. Each write is short, so contention only shows with many runs
-writing at once. A Postgres store for heavier use is tracked in
-[#46](https://github.com/ptylabs/vetflow/issues/46).
+writing at once.
 
 The file must be on a local disk. SQLite's locks do not work reliably over
 network file systems such as NFS or SMB.
@@ -87,6 +87,66 @@ process each one drops the locks of the other, and that can
 [damage the file](https://www.sqlite.org/howtocorrupt.html#multiple_copies_of_sqlite_linked_into_the_same_application),
 also if one of them only reads. From another process it is fine, and the
 [commands with `--json`](cli.md) give the same data without opening it.
+
+## A store in Postgres
+
+A store can also be in a Postgres server, version 15 or newer. It is chosen by its
+location, in the same places as a file.
+
+```python
+vf.run(flow, store="postgres://vetflow@db.example.com/runs", city="Madrid")
+```
+
+```rust
+let engine = Engine::new("postgres://vetflow@db.example.com/runs");
+```
+
+```sh
+export VETFLOW_STORE=postgres://vetflow@db.example.com/runs
+vetflow runs
+```
+
+The Python package has it built in. In Rust it is the `postgres` feature of the crate.
+
+Everything works as with a file, and the same rules hold when a process dies or two of
+them want the same run. Choose a server when daemons, workers or people on several
+machines need the same runs, or when the state has to be in a database that someone
+already backs up and watches. Stay with a file otherwise. It needs nothing else to be
+running, and it is faster, since each step of a run is a few questions to the server.
+On one machine, 5,000 small tasks took one second with a file and sixteen with a
+server next to it, and more distance to the server makes that longer.
+
+Only one process writes at a time in the whole store, as in a file, so a server does
+not make many small tasks go faster either.
+
+The tables go in a schema of their own called `vetflow`, which is created the first
+time, so the database can have other things in it. Another one is chosen with
+`?schema=reports` at the end of the location, for example to keep two stores in a
+database, or to start a new one when an upgrade changes the store format.
+
+The password can be in the location, as in `postgres://vetflow:<password>@...`, but
+it is better in the `PGPASSWORD` variable, since the arguments of a command can be seen
+by others on the machine. vetflow never shows it.
+
+The connection is encrypted and the certificate of the server is checked against those
+that the machine trusts, unless the server is on the same machine. A server without
+TLS, as in a private network of containers, needs `?sslmode=disable`. When the
+connection is lost, vetflow connects again, and a daemon waits for the server to
+come back. A run that was going on continues from its last step once its lease has
+passed.
+
+Three things are different from a file.
+
+- The [master key](#the-master-key) goes in the keyring, or in a file in vetflow's data
+  folder named after the id of the store. Every other machine that opens the
+  store needs it too. Take it there with `vetflow key backup` and `vetflow key restore`.
+- The leases of runs compare the clocks of the machines, so keep them
+  synchronised, as they are by default nearly everywhere.
+- `vetflow shred` deletes the key of a run from the tables, and the server may still have it
+  in its write-ahead log and in its backups until those are gone. Without the master
+  key that copy is of no use.
+
+A connection pooler such as PgBouncer has to work in session mode.
 
 ## Size and backups
 
@@ -102,7 +162,8 @@ nothing in it was changed after it was written, as
 [the command line chapter](cli.md#checking-that-a-history-was-not-changed)
 shows.
 
-A copy of the file taken while runs are writing may be inconsistent. The
+A store in Postgres is copied with `pg_dump --schema=vetflow`, together with its master
+key. A copy of a file taken while runs are writing may be inconsistent. The
 `sqlite3` tool makes a safe copy at any time.
 
 ```sh
