@@ -2,6 +2,7 @@
 
 mod backfill;
 mod control;
+mod event;
 mod key;
 mod logs;
 mod manifest;
@@ -101,6 +102,18 @@ enum Command {
         /// The parameters that every run gets, as a JSON object.
         #[arg(long, value_name = "JSON")]
         params: Option<String>,
+    },
+    /// Tell the flows of a project that something happened. Those with a schedule
+    /// on that event start a run each, now or when a process serves them.
+    Event {
+        /// Name of the event, such as `invoice.created`.
+        name: String,
+        /// Data for the runs, any JSON. They get it in the parameter `event`.
+        #[arg(long, value_name = "JSON")]
+        data: Option<String>,
+        /// Project of the flows, when running processes serve several or none.
+        #[arg(long)]
+        project: Option<String>,
     },
     /// The flows that running processes serve, and when each one runs next.
     Flows,
@@ -490,6 +503,17 @@ fn run(cli: &Cli) -> Result {
             let project = run::project_of(&store, flow, project.as_deref())?;
             backfill::backfill(&mut store, &project, flow, &backfill, *parallel, cli.json)
         }
+        Command::Event {
+            name,
+            data,
+            project,
+        } => event::send(
+            &mut store,
+            name,
+            project.as_deref(),
+            data.as_deref(),
+            cli.json,
+        ),
         Command::Flows => run::flows(&store, cli.json),
         Command::Schedules { restart, project } => {
             run::schedules(&store, restart.as_deref(), project.as_deref(), cli.json)
@@ -634,6 +658,7 @@ fn prune(store: &mut Store, older_than: Duration, dry_run: bool, json: bool) -> 
         let report = serde_json::json!({
             "runs": pruned.runs,
             "outputs": pruned.blobs,
+            "events": pruned.events,
             "dry_run": dry_run,
         });
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -641,7 +666,8 @@ fn prune(store: &mut Store, older_than: Duration, dry_run: bool, json: bool) -> 
         let verb = if dry_run { "would delete" } else { "deleted" };
         let runs = plural(pruned.runs, "run", "runs");
         let outputs = plural(pruned.blobs, "stored output", "stored outputs");
-        println!("{verb} {runs} and {outputs}");
+        let events = plural(pruned.events, "event", "events");
+        println!("{verb} {runs}, {outputs} and {events}");
     }
     Ok(())
 }

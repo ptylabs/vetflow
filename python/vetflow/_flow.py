@@ -657,8 +657,6 @@ def _some(names: list[str]) -> str:
 
 # The run params that say which interval a run covers.
 _INTERVAL = ("interval_start", "interval_end")
-# The one with the runs that a run comes after.
-_AFTER = "after_runs"
 
 
 class Flow:
@@ -730,6 +728,7 @@ class Flow:
         every: float | timedelta | None = None,
         since: Literal["start", "end"] = "start",
         after: After | None = None,
+        event: str | None = None,
         tz: str = "UTC",
         params: dict[str, Any] | None = None,
         on_overlap: Literal["skip", "wait", "allow"] | None = None,
@@ -747,7 +746,9 @@ class Flow:
         flow ended with ``since="end"``. ``after``, made with ``vf.after``, starts
         one when runs of another flow end. The run can read their ids in the param
         ``after_runs``, a list, and what they returned with
-        ``vf.Context.output_of``.
+        ``vf.Context.output_of``. ``event`` starts one each time that
+        ``vf.send_event`` or ``vetflow event`` sends an event of that name to the
+        project of the flow, with its data in the param ``event``.
 
         ``tz`` is the time zone of all the times, and ``params`` are the run
         parameters.
@@ -770,8 +771,8 @@ class Flow:
 
         Returns the flow, so calls can be chained.
         """
-        if sum(when is not None for when in (cron, at, every, after)) != 1:
-            raise TypeError("schedule takes one of cron, at, every and after")
+        if sum(when is not None for when in (cron, at, every, after, event)) != 1:
+            raise TypeError("schedule takes one of cron, at, every, after and event")
         if since not in ("start", "end"):
             raise ValueError(f"since must be 'start' or 'end', not {since!r}")
         if since == "end" and every is None:
@@ -786,7 +787,9 @@ class Flow:
         if interval:
             self._check_interval_params(params)
         elif after is not None:
-            self._check_params_after(params)
+            self._check_params_with("after_runs", params)
+        elif event is not None:
+            self._check_params_with("event", params)
         else:
             self._check_params(params)
         text = _json_text(params, "run parameters")
@@ -803,6 +806,7 @@ class Flow:
                 every=None if every is None else seconds("every", every),
                 since=since,
                 after=after,
+                event=event,
                 tz=tz,
                 params=text,
                 overlap=on_overlap,
@@ -856,14 +860,14 @@ class Flow:
             )
         self._check_params(params | dict.fromkeys(ends))
 
-    def _check_params_after(self, params: dict[str, Any]) -> None:
-        """Like ``_check_params`` for a run that also gets the runs it comes after,
-        which no task has to read.
+    def _check_params_with(self, given: str, params: dict[str, Any]) -> None:
+        """Like ``_check_params`` for a run that also gets the param ``given``, about
+        what started it, which no task has to read.
         """
-        if _AFTER in params:
-            raise TypeError(f"{_AFTER} is given by vetflow, leave it out")
-        read = any(_AFTER in spec.from_params for spec in self._specs)
-        self._check_params(params | {_AFTER: None} if read else params)
+        if given in params:
+            raise TypeError(f"{given} is given by vetflow, leave it out")
+        read = any(given in spec.from_params for spec in self._specs)
+        self._check_params(params | {given: None} if read else params)
 
     def _check_params(self, params: dict[str, Any]) -> None:
         """Raises ``TypeError`` unless ``params`` gives every run parameter a
@@ -1054,6 +1058,26 @@ def _run(flow: Flow, store: Any, params: str, run_id: str | None) -> Report:
 def _report(ended: tuple[str, str, list[tuple[str, str]], str]) -> Report:
     run_id, state, tasks, outputs = ended
     return Report(run_id, state, dict(tasks), json.loads(outputs))
+
+
+def send_event(
+    name: str,
+    data: Any = None,
+    *,
+    project: str | None = None,
+    store: str | os.PathLike[str] | None = None,
+) -> None:
+    """Tells the flows of a project that something happened.
+
+    Those with ``flow.schedule(event=name)`` start a run each, with ``data``, which
+    has to fit in JSON, in the param ``event``. The event waits in the store for
+    those that no process is serving. ``project`` is the one of this file unless
+    given, like that of a flow.
+    """
+    project = project or _default_project(_caller_folder())
+    text = _json_text(data, "the data of an event")
+    actor = os.environ.get("USER") or os.environ.get("USERNAME") or "python"
+    _core.send_event(project, name, text, actor, store)
 
 
 def serve(

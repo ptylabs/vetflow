@@ -30,6 +30,7 @@ struct ScheduleEntry {
     every: Option<String>,
     since: Option<SinceEntry>,
     after: Option<AfterEntry>,
+    event: Option<String>,
     #[serde(default = "utc")]
     tz: String,
     #[serde(default)]
@@ -312,23 +313,33 @@ fn build_schedule(
     if entry.since.is_some() && entry.every.is_none() {
         return Err("`since` only goes with `every`".into());
     }
-    let schedule = match (&entry.cron, &entry.at, &entry.every, &entry.after) {
-        (Some(cron), None, None, None) => Schedule::cron(cron, &entry.tz).map_err(error)?,
-        (None, Some(time), None, None) => Schedule::at(time, &entry.tz).map_err(error)?,
-        (None, None, Some(every), None) => {
-            let every = parse_age(every)?;
-            let schedule = match entry.since {
-                Some(SinceEntry::End) => Schedule::every_after_end(every),
-                _ => Schedule::every(every),
-            };
-            schedule.in_tz(&entry.tz).map_err(error)?
+    let ways = [
+        entry.cron.is_some(),
+        entry.at.is_some(),
+        entry.every.is_some(),
+        entry.after.is_some(),
+        entry.event.is_some(),
+    ];
+    if ways.into_iter().filter(|given| *given).count() != 1 {
+        return Err("a schedule needs one of `cron`, `at`, `every`, `after` and `event`".into());
+    }
+    let schedule = if let Some(cron) = &entry.cron {
+        Schedule::cron(cron, &entry.tz)
+    } else if let Some(time) = &entry.at {
+        Schedule::at(time, &entry.tz)
+    } else if let Some(every) = &entry.every {
+        let every = parse_age(every)?;
+        match entry.since {
+            Some(SinceEntry::End) => Schedule::every_after_end(every).in_tz(&entry.tz),
+            _ => Schedule::every(every).in_tz(&entry.tz),
         }
-        (None, None, None, Some(after)) => {
-            let schedule = Schedule::after(build_after(after)?);
-            schedule.in_tz(&entry.tz).map_err(error)?
-        }
-        _ => return Err("a schedule needs one of `cron`, `at`, `every` and `after`".into()),
-    };
+    } else if let Some(after) = &entry.after {
+        Schedule::after(build_after(after)?).in_tz(&entry.tz)
+    } else {
+        let event = entry.event.as_deref().unwrap_or_default();
+        Schedule::on_event(event).in_tz(&entry.tz)
+    }
+    .map_err(error)?;
     let mut schedule = schedule.params(params);
     if let Some(overlap) = &entry.on_overlap {
         schedule = schedule.on_overlap(match overlap {
@@ -586,13 +597,14 @@ after = ["a", "ghost"]
         for (entry, why) in [
             (
                 "tz = \"UTC\"",
-                "needs one of `cron`, `at`, `every` and `after`",
+                "needs one of `cron`, `at`, `every`, `after` and `event`",
             ),
             ("cron = \"0 3 * * *\"\nevery = \"6h\"", "needs one of"),
             (
                 "cron = \"0 3 * * *\"\nsince = \"end\"",
                 "`since` only goes with",
             ),
+            ("event = \"\"\nafter = { flow = \"b\" }", "needs one of"),
             ("at = \"tomorrow\"", "it is not a time such as"),
             ("every = \"often\"", "`often` is not an age"),
             (

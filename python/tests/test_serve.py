@@ -321,14 +321,51 @@ def test_a_flow_runs_after_runs_of_another_and_reads_what_they_returned(
         assert task(store, run["id"], "total")["output"] == [7, 7]
 
 
+def test_an_event_starts_a_run_with_its_data(tmp_path: Path) -> None:
+    script = tmp_path / "orders.py"
+    script.write_text(
+        textwrap.dedent(
+            """
+            import sys
+            import pydantic
+            import vetflow as vf
+
+            class Order(pydantic.BaseModel):
+                id: int
+
+            @vf.task
+            def take(event: Order) -> int:
+                return event.id
+
+            orders = vf.Flow("orders", [take], project="serve-test")
+            orders.schedule(event="order.created")
+            vf.serve([orders], store=sys.argv[1])
+            """
+        )
+    )
+    store = tmp_path / "runs.db"
+    child = start(script, store, "quick")
+    wait_for(lambda: store.exists() and vetflow_json(store, "schedules"), timeout=30)
+    vf.send_event("order.created", {"id": 7}, project="serve-test", store=store)
+    # Without a project it is the one of this file, which has no such flow.
+    vf.send_event("order.created", {"id": 8}, store=store)
+    wait_for(lambda: [r["state"] for r in runs(store)] == ["succeeded"], timeout=30)
+    child.send_signal(signal.SIGTERM)
+    _, stderr = child.communicate(timeout=20)
+    assert child.returncode == 0, stderr
+    assert task(store, runs(store)[0]["id"], "take")["output"] == 7
+    with pytest.raises(ValueError, match="without a name"):
+        vf.send_event("", store=store)
+
+
 def test_a_schedule_says_when_in_one_way() -> None:
     @vf.task
     def collect() -> None: ...
 
     flow = vf.Flow("study", [collect], project="serve-test")
-    with pytest.raises(TypeError, match="one of cron, at, every and after"):
+    with pytest.raises(TypeError, match="one of cron, at, every, after and event"):
         flow.schedule()
-    with pytest.raises(TypeError, match="one of cron, at, every and after"):
+    with pytest.raises(TypeError, match="one of cron, at, every, after and event"):
         flow.schedule("0 3 * * *", every=60)
     with pytest.raises(TypeError, match="since only goes with every"):
         flow.schedule("0 3 * * *", since="end")
@@ -338,6 +375,8 @@ def test_a_schedule_says_when_in_one_way() -> None:
         flow.schedule(after="other")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="count must be at least 1"):
         vf.after("other", count=0)
+    with pytest.raises(TypeError, match="event is given by vetflow"):
+        flow.schedule(event="order", params={"event": 1})
     with pytest.raises(TypeError, match="after_runs is given by vetflow"):
         flow.schedule(after=vf.after("other"), params={"after_runs": []})
     # It is fine that no task reads the runs, so these only fail for being its own.

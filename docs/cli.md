@@ -334,7 +334,8 @@ whose process died is continued by a daemon or by `vf.resume`, as
 
 The store keeps every run until it is told otherwise. `prune` deletes the
 finished runs created before an age, with their history, their control
-requests, their stored outputs and the cache entries that point at them.
+requests, their stored outputs and the cache entries that point at them. It also
+deletes the [events](scheduler.md#runs-that-an-event-starts) sent before then.
 
 ```sh
 vetflow prune --older-than 30d --dry-run
@@ -342,7 +343,7 @@ vetflow prune --older-than 30d
 ```
 
 ```text
-deleted 412 runs and 980 stored outputs
+deleted 412 runs, 980 stored outputs and 35 events
 ```
 
 Running, paused and waiting runs are never deleted, however old they are. A
@@ -442,6 +443,7 @@ to the profile that `$PROFILE` names.
 ```sh
 vetflow run <flow> [--param name=text] [--params JSON] [--alongside] [--wait]  # start a run now
 vetflow backfill <flow> --from DAY --to DAY [--every 1d] [--parallel N] [--force]  # one run per interval
+vetflow event <name> [--data JSON] [--project P]  # start the flows that wait for it
 vetflow flows                               # flows that running processes serve
 vetflow schedules [--restart <flow>]        # every schedule, with why those that ended did
 vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # list runs, newest first

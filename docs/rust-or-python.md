@@ -26,6 +26,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Starting a run of a served flow | `Store::start` or `vetflow run` | `vetflow run`, which comes with the package |
 | [Metrics](metrics.md) for Prometheus | `Daemon::metrics` | `metrics` of `vf.serve` |
 | [Schedules without a cron](scheduler.md#schedules-without-a-cron) | `Schedule::at`, `every`, `every_after_end` and `after`, with `ctx.output_of` | `at`, `every` and `after` of `flow.schedule`, with `vf.after` and `ctx.output_of` |
+| Runs that [an event](scheduler.md#runs-that-an-event-starts) starts | `Schedule::on_event` and `Store::send_event` | `event` of `flow.schedule` and `vf.send_event` |
 | [Schedules that end](scheduler.md#schedules-that-end) | `until`, `max_runs`, `until_succeeded` and `ctx.end_schedule` | The same |
 | [Backfills](scheduler.md#backfills) over past dates | `Engine::backfill` | `vf.backfill` |
 | [Hooks](hooks.md) when a run ends | `Flow::on_success` and `Flow::on_failure` | The same options on the flow, and `vf.webhook` |

@@ -63,6 +63,9 @@ since = "end"                 # of the last run, or "start" when left out
 
 [[schedule]]
 after = { flow = "export", outcome = "succeeded", count = 1, delay = "30m" }
+
+[[schedule]]
+event = "invoice.created"     # sent with `vetflow event invoice.created`
 ```
 
 Only `flow` is needed in `after`, which can also have a `project`.

@@ -23,6 +23,7 @@ from vetflow._flow import (
     replay,
     resume,
     run,
+    send_event,
     serve,
     task,
 )
@@ -87,6 +88,7 @@ __all__ = [
     "run",
     "schema",
     "secret",
+    "send_event",
     "serve",
     "task",
     "verified",

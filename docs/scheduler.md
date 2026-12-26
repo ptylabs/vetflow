@@ -48,7 +48,8 @@ flow without schedules can be served just to be run on demand.
 ## Schedules
 
 A schedule is usually a cron expression, a time zone and the parameters of the
-runs it starts. It can also [count from another run](#schedules-without-a-cron).
+runs it starts. It can also [count from another run](#schedules-without-a-cron)
+or [wait for an event](#runs-that-an-event-starts).
 
 | Expression | Runs |
 | --- | --- |
@@ -116,6 +117,54 @@ is looked for in the same project unless `project` names another. Replays do not
 count. In Rust `ctx.output_of(run, "read")` gives the same, and the ids are in
 `ctx.params["after_runs"]`. When the output has a [data label](labels.md), the
 task that reads it has to declare that label.
+
+## Runs that an event starts
+
+Many flows have to run because something happened elsewhere, such as an invoice
+that was created. Instead of asking every minute whether there is one, the other
+side can say it with an event, which is a name and some data.
+
+```python
+@vf.task
+def register(event: Invoice) -> None: ...
+
+
+invoices = vf.Flow("invoices", [register])
+invoices.schedule(event="invoice.created")
+```
+
+In Rust it is `Schedule::on_event("invoice.created")`, and `ctx.params["event"]`
+has the data. Any program that can reach the store sends the event, from the
+command line, from Python or from Rust.
+
+```sh
+vetflow event invoice.created --data '{"id": 1204, "total": 80.5}'
+```
+
+```python
+vf.send_event("invoice.created", {"id": 1204, "total": 80.5})
+```
+
+```rust,ignore
+store.send_event("shop", "invoice.created", &json!({ "id": 1204 }), "billing")?;
+```
+
+An event belongs to a project, like the flows. The command takes the one that is
+being served when there is only one, and Python the one of the file that sends
+it, and both can be told another.
+
+Each event starts one run of each flow of the project that has a schedule for
+that name. It is written in the store, so those sent while no daemon runs are
+received when one starts, in the order they were sent. Only the ones sent after
+the daemon first saw the schedule count. When the flow still has a run going the
+event waits for its turn, and `on_overlap="allow"` starts all the runs at once.
+Sending the same event twice starts two runs, so a task whose work must happen
+once has to look at the data, or use the [cache](cache.md).
+
+The data is encrypted like the params of a run, and it stays in the store until
+`vetflow prune` deletes the events of that age. Destroying the content of a run
+with `vetflow shred` also deletes the event that started it, even if another flow
+had not received it yet.
 
 ## Schedules that end
 

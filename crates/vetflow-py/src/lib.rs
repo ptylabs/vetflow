@@ -153,7 +153,7 @@ struct PolicySpec {
 }
 
 /// A schedule added with `Flow.schedule`, its parameters in JSON text. One of
-/// `cron`, `at`, `every` and `after` is set.
+/// `cron`, `at`, `every`, `after` and `event` is set.
 #[derive(FromPyObject)]
 struct ScheduleSpec {
     cron: Option<String>,
@@ -161,6 +161,7 @@ struct ScheduleSpec {
     every: Option<f64>,
     since: String,
     after: Option<AfterSpec>,
+    event: Option<String>,
     tz: String,
     params: String,
     overlap: Option<String>,
@@ -437,6 +438,25 @@ fn replay(
         how = how.live();
     }
     execute(py, engine.replay(&flow, &run_id, how))
+}
+
+/// Sends an event with its data in JSON text.
+#[pyfunction]
+fn send_event(
+    py: Python<'_>,
+    project: &str,
+    name: &str,
+    data: &str,
+    actor: &str,
+    store: Option<PathBuf>,
+) -> PyResult<()> {
+    let store = store_or_default(store)?;
+    let data: Value = serde_json::from_str(data)
+        .map_err(|err| PyValueError::new_err(format!("data is not JSON: {err}")))?;
+    // The store may be busy for a moment.
+    py.detach(|| vetflow_core::Store::open(store)?.send_event(project, name, &data, actor))
+        .map_err(to_py_err)?;
+    Ok(())
 }
 
 /// What `vf.backfill` asks for, with the params of every run in JSON text.
@@ -734,6 +754,8 @@ fn schedule(spec: &ScheduleSpec) -> PyResult<Schedule> {
             after = after.in_project(project);
         }
         Schedule::after(after).in_tz(&spec.tz)
+    } else if let Some(event) = &spec.event {
+        Schedule::on_event(event).in_tz(&spec.tz)
     } else {
         return Err(PyValueError::new_err("the schedule does not say when"));
     };
@@ -1081,6 +1103,7 @@ fn to_py_err(err: Error) -> PyErr {
     match err {
         Error::InvalidFlow(_)
         | Error::InvalidSchedule(_)
+        | Error::InvalidEvent(_)
         | Error::InvalidBackfill(_)
         | Error::TooDeep(_) => PyValueError::new_err(err.to_string()),
         Error::RunNotFound(_) | Error::AmbiguousRun(_) => PyLookupError::new_err(err.to_string()),
@@ -1094,6 +1117,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(replay, m)?)?;
     m.add_function(wrap_pyfunction!(backfill, m)?)?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
+    m.add_function(wrap_pyfunction!(send_event, m)?)?;
     m.add_function(wrap_pyfunction!(cli, m)?)?;
     m.add_function(wrap_pyfunction!(to_mermaid, m)?)?;
     m.add_function(wrap_pyfunction!(read_secret, m)?)?;

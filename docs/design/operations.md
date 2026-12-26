@@ -4,13 +4,10 @@
 
 ## Triggers
 
-Schedules by the clock and after other flows [already work](../scheduler.md).
-These triggers are designed.
-
-```python
-flow.on_change("data/*.csv")          # file or directory changed
-flow.on_event("invoice.created")      # event pushed through the API or CLI
-```
+Schedules by the clock, after other flows and
+[on events](../scheduler.md#runs-that-an-event-starts) already work. One that
+starts a run when a file changes is designed, in
+[#178](https://github.com/ptylabs/vetflow/issues/178).
 
 ## Commands to come
 
