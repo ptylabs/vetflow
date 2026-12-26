@@ -113,7 +113,8 @@ write the new one.
 ## Checks
 
 Every check lives in `scripts/check.py`, and CI runs that same script, so a
-change that passes it locally passes CI too. Run all of it, or one group:
+change that passes it locally passes CI too. Run all of it, with several groups at the
+same time, or only some of them:
 
 ```sh
 python3 scripts/check.py
