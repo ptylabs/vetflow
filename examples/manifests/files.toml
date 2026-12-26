@@ -1,3 +1,4 @@
+#:schema https://ptylabs.github.io/vetflow/manifest.schema.json
 # Every minute, count the files in this folder and report the number.
 # Run it with `vetflow serve examples/manifests`.
 name = "files"

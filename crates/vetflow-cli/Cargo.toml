@@ -41,6 +41,8 @@ zeroize.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+jsonschema.workspace = true
 rusqlite.workspace = true
+schemars.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

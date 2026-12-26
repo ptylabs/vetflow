@@ -17,40 +17,73 @@ use vetflow_core::{
 use crate::{Result, parse_age};
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Manifest {
+    /// The name of the flow, which is the one of the file when left out.
     name: Option<String>,
+    /// The project of the flow, which is the one of the served folder when left out.
     project: Option<String>,
+    /// How many tasks of a run may run at once, four when left out.
     max_parallel: Option<usize>,
+    /// A command to run when a run ends well.
+    #[cfg_attr(test, schemars(with = "Option<Vec<String>>"))]
     on_success: Option<Spanned<Vec<String>>>,
+    /// A command to run when a run fails.
+    #[cfg_attr(test, schemars(with = "Option<Vec<String>>"))]
     on_failure: Option<Spanned<Vec<String>>>,
+    /// A command to run when all that a run has left waits for a person.
+    #[cfg_attr(test, schemars(with = "Option<Vec<String>>"))]
     on_waiting: Option<Spanned<Vec<String>>>,
+    /// When runs start, each entry on its own.
     #[serde(default)]
+    #[cfg_attr(test, schemars(with = "Vec<ScheduleEntry>"))]
     schedule: Vec<Spanned<ScheduleEntry>>,
+    /// The tasks of the flow.
     #[serde(default)]
+    #[cfg_attr(test, schemars(with = "Vec<TaskEntry>"))]
     task: Vec<Spanned<TaskEntry>>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct ScheduleEntry {
+    /// A cron expression with five fields, or six when the first is seconds.
     cron: Option<String>,
+    /// A single time, such as `2027-01-15T09:00`.
     at: Option<String>,
+    /// Starts a run each time this much has gone by.
+    #[cfg_attr(test, schemars(with = "Option<Age>"))]
     every: Option<String>,
+    /// Whether `every` counts from the start of the last run or from its end.
     since: Option<SinceEntry>,
+    /// Starts a run after the runs of another flow.
     after: Option<AfterEntry>,
+    /// Starts a run for each event with this name.
     event: Option<String>,
+    /// Starts a run when files that match this pattern appear or change.
     files: Option<String>,
+    /// How long those files have to stay the same, two seconds when left out.
+    #[cfg_attr(test, schemars(with = "Option<Age>"))]
     settle: Option<String>,
+    /// The IANA time zone of the times here.
     #[serde(default = "utc")]
     tz: String,
+    /// The parameters of the runs it starts.
     #[serde(default)]
+    #[cfg_attr(test, schemars(with = "BTreeMap<String, serde_json::Value>"))]
     params: toml::Table,
+    /// What to do when the flow still has a run going.
     on_overlap: Option<OverlapEntry>,
+    /// Gives each run the two ends of the time it covers.
     #[serde(default)]
     interval: bool,
+    /// The last day or time at which it starts a run.
     until: Option<String>,
+    /// Ends the schedule after this many runs.
     max_runs: Option<u32>,
+    /// Ends the schedule once this many runs have succeeded.
     until_succeeded: Option<u32>,
 }
 
@@ -60,6 +93,7 @@ fn utc() -> String {
 
 /// Where the time of `every` counts from.
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 enum SinceEntry {
     Start,
@@ -67,17 +101,25 @@ enum SinceEntry {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct AfterEntry {
+    /// The flow whose runs it follows.
     flow: String,
+    /// The project of that flow, which is this one when left out.
     project: Option<String>,
+    /// How those runs have to end to count.
     #[serde(default)]
     outcome: OutcomeEntry,
+    /// Starts one run for every so many of them.
     count: Option<u32>,
+    /// How long to wait after the last of them ends.
+    #[cfg_attr(test, schemars(with = "Option<Age>"))]
     delay: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 enum OutcomeEntry {
     #[default]
@@ -87,6 +129,7 @@ enum OutcomeEntry {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 enum OverlapEntry {
     Skip,
@@ -95,26 +138,44 @@ enum OverlapEntry {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct TaskEntry {
+    /// The name of the task, which no other one of the flow has.
     name: String,
+    /// The program and its arguments, never through a shell.
     cmd: Option<Vec<String>>,
+    /// Waits for an event in place of running a command.
     wait_for: Option<WaitEntry>,
+    /// Who has to approve the output before it counts.
     approve: Option<String>,
+    /// The tasks that must finish first.
     #[serde(default)]
+    #[cfg_attr(test, schemars(with = "Vec<String>"))]
     after: Vec<Spanned<String>>,
+    /// How many times to try again after a failure.
     #[serde(default)]
     retries: u32,
+    /// The wait before the first retry, which doubles after each one.
+    #[cfg_attr(test, schemars(with = "Option<Age>"))]
     retry_delay: Option<Spanned<String>>,
+    /// The longest time that an attempt may take.
+    #[cfg_attr(test, schemars(with = "Option<Age>"))]
     timeout: Option<Spanned<String>>,
+    /// A limit shared with other runs.
     pool: Option<PoolEntry>,
+    /// Answers from the cache when the command and its inputs are the same.
     #[serde(default)]
     cache: bool,
+    /// The folder to run in, which starts at the one of the manifest.
     dir: Option<PathBuf>,
+    /// The variables of the command, whose environment is otherwise empty.
     #[serde(default)]
     env: BTreeMap<String, String>,
+    /// Whether what the command prints goes to the log or is its output, as JSON.
     #[serde(default)]
     output: OutputEntry,
+    /// What the command may reach, on Linux only. Without it, whatever the user can.
     allow: Option<AllowEntry>,
 }
 
@@ -134,43 +195,69 @@ impl TaskEntry {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct WaitEntry {
+    /// The name of the event, whose data is the output of the task.
     event: String,
+    /// A parameter of the run, or a task before this one, that the key of the event
+    /// has to be equal to.
     key: Option<String>,
+    /// Fails the task when no event comes in this time.
+    #[cfg_attr(test, schemars(with = "Option<Age>"))]
     within: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct PoolEntry {
+    /// The name of the pool, the same in every flow that shares it.
     name: String,
+    /// How many tasks may hold it at once.
     slots: Option<u32>,
+    /// How many may start in the time of `every`.
     starts: Option<u32>,
     /// The time that `starts` is for, a minute when left out.
+    #[cfg_attr(test, schemars(with = "Option<Age>"))]
     every: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct AllowEntry {
+    /// Files and folders it can read and run.
     #[serde(default)]
     read: Vec<PathBuf>,
+    /// Files and folders it can also change.
     #[serde(default)]
     write: Vec<PathBuf>,
+    /// The hosts it can reach with https, such as `example.com:443`.
     #[serde(default)]
     hosts: Vec<String>,
+    /// Opens every host.
     #[serde(default)]
     network: bool,
 }
 
 #[derive(Deserialize, Default, PartialEq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 enum OutputEntry {
     #[default]
     Log,
     Json,
 }
+
+/// A number and its unit, `s`, `m`, `h`, `d` or `w`, such as `30m`.
+#[cfg(test)]
+#[derive(schemars::JsonSchema)]
+#[expect(
+    dead_code,
+    reason = "only its schema is used, `parse_age` reads the text"
+)]
+struct Age(#[schemars(regex(pattern = r"^\d+[smhdw]$"))] String);
 
 /// How to run `vetflow shim`.
 pub struct Shim {
@@ -830,5 +917,61 @@ after = ["a", "ghost"]
         assert_eq!(line_of("a\nb\nc", 0), 1);
         assert_eq!(line_of("a\nb\nc", 2), 2);
         assert_eq!(line_of("a\nb\nc", 4), 3);
+    }
+
+    fn published(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(name)
+    }
+
+    fn is_valid(schema: &serde_json::Value, text: &str) -> bool {
+        let manifest: toml::Table = toml::from_str(text).unwrap();
+        jsonschema::is_valid(schema, &serde_json::to_value(manifest).unwrap())
+    }
+
+    /// Editors read the published schema, and it says what a manifest can hold. After
+    /// a change to the types above, `VETFLOW_WRITE_SCHEMA=1` writes it again.
+    #[test]
+    fn the_published_schema_is_the_one_of_these_types() {
+        let mut schema = schemars::schema_for!(Manifest);
+        schema.insert("title".into(), "A flow of commands for vetflow".into());
+        schema.remove("description");
+        let text = format!("{}\n", serde_json::to_string_pretty(&schema).unwrap());
+        let path = published("docs/manifest.schema.json");
+        if std::env::var_os("VETFLOW_WRITE_SCHEMA").is_some() {
+            std::fs::write(&path, &text).unwrap();
+        }
+        assert!(
+            std::fs::read_to_string(&path).unwrap() == text,
+            "docs/manifest.schema.json is not up to date"
+        );
+    }
+
+    #[test]
+    fn the_schema_accepts_the_manifests_of_the_documentation() {
+        let schema = std::fs::read_to_string(published("docs/manifest.schema.json")).unwrap();
+        let schema = serde_json::from_str(&schema).unwrap();
+        let page = std::fs::read_to_string(published("docs/manifests.md")).unwrap();
+        let mut texts: Vec<&str> = page
+            .split("```toml\n")
+            .skip(1)
+            .map(|rest| rest.split("```").next().unwrap())
+            .collect();
+        assert!(texts.len() > 3);
+        let example = std::fs::read_to_string(published("examples/manifests/files.toml")).unwrap();
+        texts.push(&example);
+        for text in texts {
+            assert!(is_valid(&schema, text), "{text}");
+        }
+        for wrong in [
+            "schedules = []",
+            "[[task]]\ncmd = [\"true\"]",
+            "[[task]]\nname = \"a\"\ncmd = \"true\"",
+            "[[task]]\nname = \"a\"\ncmd = [\"true\"]\ntimeout = \"30 minutes\"",
+            "[[schedule]]\ncron = \"0 3 * * *\"\non_overlap = \"sometimes\"",
+        ] {
+            assert!(!is_valid(&schema, wrong), "{wrong}");
+        }
     }
 }
