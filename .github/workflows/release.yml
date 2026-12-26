@@ -153,6 +153,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       TAG: v${{ needs.check.outputs.version }}
       GH_TOKEN: ${{ github.token }}
@@ -162,6 +164,16 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # Signs that this workflow built these files, for `gh attestation verify`.
+      - uses: actions/attest@v4
+        with:
+          subject-path: dist/*
+      # maturin lists the crates that went into each wheel inside of it. A copy
+      # next to the wheel is easier to find.
+      - run: |
+          for wheel in dist/*.whl; do
+            unzip -p "$wheel" '*.dist-info/sboms/*.cyclonedx.json' > "${wheel%.whl}.cyclonedx.json"
+          done
       - run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
