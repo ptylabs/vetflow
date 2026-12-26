@@ -153,7 +153,7 @@ struct PolicySpec {
 }
 
 /// A schedule added with `Flow.schedule`, its parameters in JSON text. One of
-/// `cron`, `at`, `every`, `after` and `event` is set.
+/// `cron`, `at`, `every`, `after`, `event` and `files` is set.
 #[derive(FromPyObject)]
 struct ScheduleSpec {
     cron: Option<String>,
@@ -162,6 +162,8 @@ struct ScheduleSpec {
     since: String,
     after: Option<AfterSpec>,
     event: Option<String>,
+    files: Option<String>,
+    settle: f64,
     tz: String,
     params: String,
     overlap: Option<String>,
@@ -756,6 +758,9 @@ fn schedule(spec: &ScheduleSpec) -> PyResult<Schedule> {
         Schedule::after(after).in_tz(&spec.tz)
     } else if let Some(event) = &spec.event {
         Schedule::on_event(event).in_tz(&spec.tz)
+    } else if let Some(files) = &spec.files {
+        let settle = duration("settle", spec.settle)?;
+        Schedule::on_change(files).and_then(|changes| changes.settle(settle).in_tz(&spec.tz))
     } else {
         return Err(PyValueError::new_err("the schedule does not say when"));
     };

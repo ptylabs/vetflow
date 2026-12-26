@@ -1,6 +1,6 @@
 //! A long-lived process that starts flows on schedule and continues unfinished runs.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::Shutdown;
+use crate::files::Watch;
 use crate::metrics::{self, Metrics};
 use crate::store::{Arrived, Fired, Occurrence, Trigger, now_ms};
 use crate::{Engine, Error, Flow, RunReport, Schedule, Store};
@@ -119,12 +120,17 @@ impl Daemon {
                         flow.name
                     )));
                 }
+                let files = match schedule.watched() {
+                    Some(watched) => store.files(&watched.pattern)?,
+                    None => Vec::new(),
+                };
                 due.push(Trigger {
                     name,
                     title: schedule.name(),
                     next: schedule.first(now),
                     waits: schedule.anchor(&flow.project, &flow.name).is_some(),
                     ends: &schedule.ends,
+                    files: files.into_iter().map(|file| file.mark).collect(),
                 });
             }
             store.sync_triggers(&flow.project, &flow.name, &due)?;
@@ -150,6 +156,7 @@ impl Daemon {
         let mut running: JoinSet<(String, Result<RunReport, Error>)> = JoinSet::new();
         // Runs executing here, and runs this daemon could not continue, which wait
         // until it restarts.
+        let mut watches = Watches::new();
         let mut mine = HashSet::new();
         let mut broken = HashSet::new();
         let owner = ulid::Ulid::generate().to_string();
@@ -162,7 +169,7 @@ impl Daemon {
                 store.serve_flows(&owner, served, serving)?;
                 announced = Some(Instant::now());
             }
-            self.fire_due(&mut store)?;
+            self.fire_due(&mut store, &mut watches)?;
             for (project, run_id, flow) in free_runs(&store, &projects)? {
                 if self.max_runs.is_some_and(|max| mine.len() >= max) {
                     break;
@@ -199,13 +206,13 @@ impl Daemon {
         Ok(())
     }
 
-    fn fire_due(&self, store: &mut Store) -> Result<(), Error> {
+    fn fire_due(&self, store: &mut Store, watches: &mut Watches) -> Result<(), Error> {
         let now = Timestamp::now();
         for (flow, schedules) in &self.flows {
             for schedule in schedules {
                 // Several events may have arrived since the last look.
                 for _ in 0..AT_ONCE {
-                    if !fire(store, flow, schedule, now)? {
+                    if !fire(store, watches, flow, schedule, now)? {
                         break;
                     }
                 }
@@ -219,7 +226,7 @@ impl Daemon {
     fn wait(&self, store: &mut Store) -> Result<Duration, Error> {
         let mut wait = self.tick;
         for (flow, schedules) in &self.flows {
-            for schedule in schedules.iter().filter(|s| s.event().is_none()) {
+            for schedule in schedules.iter().filter(|s| s.has_times()) {
                 let name = store.trigger_name(schedule)?;
                 if let Some(due) = due(store, flow, schedule, &name, Timestamp::now())? {
                     let ms = due.saturating_sub(now_ms());
@@ -233,16 +240,22 @@ impl Daemon {
     }
 }
 
+/// What the daemon remembers of the files that schedules watch, by project, flow and
+/// trigger.
+type Watches = HashMap<[String; 3], Watch>;
+
 /// Fires a schedule if there is something to start a run for, and says whether
 /// there may be more.
 fn fire(
     store: &mut Store,
+    watches: &mut Watches,
     flow: &Flow,
     schedule: &Schedule,
     now: Timestamp,
 ) -> Result<bool, Error> {
     let name = store.trigger_name(schedule)?;
     let trigger = [flow.project.as_str(), flow.name.as_str(), &name];
+    let (settled, present): (Vec<String>, Vec<String>);
     let (arrived, params) = if let Some(event) = schedule.event() {
         let Some(event) = store.next_event(trigger, event)? else {
             return Ok(false);
@@ -250,6 +263,25 @@ fn fire(
         let (seq, at) = (event.seq, event.at);
         let params = schedule.run_params_with("event", event.data);
         (Arrived::Event { seq, at }, params)
+    } else if let Some(watched) = schedule.watched() {
+        let watch = watches.entry(trigger.map(String::from)).or_default();
+        let found = store.files(&watched.pattern)?;
+        if watch.is_quiet(&found) {
+            return Ok(false);
+        }
+        present = found.iter().map(|file| file.mark.clone()).collect();
+        let got = store.seen_files(trigger)?;
+        let Some(ready) = watch.look(found, &got, watched.settle, Instant::now()) else {
+            return Ok(false);
+        };
+        settled = ready.marks;
+        let params = schedule.run_params_with("files", ready.paths.into());
+        let arrived = Arrived::Files {
+            settled: &settled,
+            present: &present,
+            at: now.as_millisecond(),
+        };
+        (arrived, params)
     } else {
         let due = due(store, flow, schedule, &name, now)?;
         let Some(due) = due.filter(|due| *due <= now.as_millisecond()) else {

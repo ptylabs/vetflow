@@ -66,6 +66,10 @@ after = { flow = "export", outcome = "succeeded", count = 1, delay = "30m" }
 
 [[schedule]]
 event = "invoice.created"     # sent with `vetflow event invoice.created`
+
+[[schedule]]
+files = "inbox/*.csv"         # relative to the manifest's folder
+settle = "10s"                # how long they have to stay the same, 2s by default
 ```
 
 Only `flow` is needed in `after`, which can also have a `project`.

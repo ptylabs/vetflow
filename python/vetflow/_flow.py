@@ -729,6 +729,8 @@ class Flow:
         since: Literal["start", "end"] = "start",
         after: After | None = None,
         event: str | None = None,
+        files: str | os.PathLike[str] | None = None,
+        settle: float | timedelta = 2,
         tz: str = "UTC",
         params: dict[str, Any] | None = None,
         on_overlap: Literal["skip", "wait", "allow"] | None = None,
@@ -749,6 +751,12 @@ class Flow:
         ``vf.Context.output_of``. ``event`` starts one each time that
         ``vf.send_event`` or ``vetflow event`` sends an event of that name to the
         project of the flow, with its data in the param ``event``.
+
+        ``files`` starts one when a file that matches a path such as
+        ``"inbox/*.csv"`` appears or changes, and gives it the absolute paths in the
+        param ``files``, a list. Those that change together go in one run, once
+        they have stayed the same for ``settle`` seconds. ``**`` matches any
+        folders, and a path begins in the folder of the process.
 
         ``tz`` is the time zone of all the times, and ``params`` are the run
         parameters.
@@ -771,8 +779,13 @@ class Flow:
 
         Returns the flow, so calls can be chained.
         """
-        if sum(when is not None for when in (cron, at, every, after, event)) != 1:
-            raise TypeError("schedule takes one of cron, at, every, after and event")
+        if (
+            sum(when is not None for when in (cron, at, every, after, event, files))
+            != 1
+        ):
+            raise TypeError(
+                "schedule takes one of cron, at, every, after, event and files"
+            )
         if since not in ("start", "end"):
             raise ValueError(f"since must be 'start' or 'end', not {since!r}")
         if since == "end" and every is None:
@@ -790,6 +803,8 @@ class Flow:
             self._check_params_with("after_runs", params)
         elif event is not None:
             self._check_params_with("event", params)
+        elif files is not None:
+            self._check_params_with("files", params)
         else:
             self._check_params(params)
         text = _json_text(params, "run parameters")
@@ -807,6 +822,8 @@ class Flow:
                 since=since,
                 after=after,
                 event=event,
+                files=None if files is None else os.fspath(files),
+                settle=seconds("settle", settle),
                 tz=tz,
                 params=text,
                 overlap=on_overlap,

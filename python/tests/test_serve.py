@@ -358,14 +358,51 @@ def test_an_event_starts_a_run_with_its_data(tmp_path: Path) -> None:
         vf.send_event("", store=store)
 
 
+def test_a_file_starts_a_run_with_its_path(tmp_path: Path) -> None:
+    script = tmp_path / "inbox.py"
+    script.write_text(
+        textwrap.dedent(
+            """
+            import sys
+            from pathlib import Path
+            import vetflow as vf
+
+            @vf.task
+            def read(files: list[Path]) -> list[str]:
+                return [file.read_text() for file in files]
+
+            inbox = vf.Flow("inbox", [read], project="serve-test")
+            inbox.schedule(files=Path(__file__).parent / "*.txt", settle=0.2)
+            vf.serve([inbox], store=sys.argv[1])
+            """
+        )
+    )
+    store = tmp_path / "runs.db"
+    child = start(script, store, "quick")
+    wait_for(
+        lambda: store.exists() and vetflow_json(store, "schedules"),
+        timeout=30,
+    )
+    (tmp_path / "order.txt").write_text("two bags")
+    wait_for(lambda: [r["state"] for r in runs(store)] == ["succeeded"], timeout=30)
+    child.send_signal(signal.SIGTERM)
+    _, stderr = child.communicate(timeout=20)
+    assert child.returncode == 0, stderr
+    assert task(store, runs(store)[0]["id"], "read")["output"] == ["two bags"]
+
+
 def test_a_schedule_says_when_in_one_way() -> None:
     @vf.task
     def collect() -> None: ...
 
     flow = vf.Flow("study", [collect], project="serve-test")
-    with pytest.raises(TypeError, match="one of cron, at, every, after and event"):
+    with pytest.raises(
+        TypeError, match="one of cron, at, every, after, event and files"
+    ):
         flow.schedule()
-    with pytest.raises(TypeError, match="one of cron, at, every, after and event"):
+    with pytest.raises(
+        TypeError, match="one of cron, at, every, after, event and files"
+    ):
         flow.schedule("0 3 * * *", every=60)
     with pytest.raises(TypeError, match="since only goes with every"):
         flow.schedule("0 3 * * *", since="end")

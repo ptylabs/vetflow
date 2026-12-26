@@ -31,6 +31,8 @@ struct ScheduleEntry {
     since: Option<SinceEntry>,
     after: Option<AfterEntry>,
     event: Option<String>,
+    files: Option<String>,
+    settle: Option<String>,
     #[serde(default = "utc")]
     tz: String,
     #[serde(default)]
@@ -285,7 +287,7 @@ fn load(
                 continue;
             }
         };
-        match build_schedule(schedule, params) {
+        match build_schedule(folder, schedule, params) {
             Ok(schedule) => schedules.push(schedule),
             Err(err) => problems.push(at(Some(entry.span()), &err)),
         }
@@ -306,6 +308,7 @@ fn load(
 const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn build_schedule(
+    folder: &Path,
     entry: &ScheduleEntry,
     params: serde_json::Value,
 ) -> std::result::Result<Schedule, String> {
@@ -313,15 +316,21 @@ fn build_schedule(
     if entry.since.is_some() && entry.every.is_none() {
         return Err("`since` only goes with `every`".into());
     }
+    if entry.settle.is_some() && entry.files.is_none() {
+        return Err("`settle` only goes with `files`".into());
+    }
     let ways = [
         entry.cron.is_some(),
         entry.at.is_some(),
         entry.every.is_some(),
         entry.after.is_some(),
         entry.event.is_some(),
+        entry.files.is_some(),
     ];
     if ways.into_iter().filter(|given| *given).count() != 1 {
-        return Err("a schedule needs one of `cron`, `at`, `every`, `after` and `event`".into());
+        return Err(
+            "a schedule needs one of `cron`, `at`, `every`, `after`, `event` and `files`".into(),
+        );
     }
     let schedule = if let Some(cron) = &entry.cron {
         Schedule::cron(cron, &entry.tz)
@@ -335,6 +344,15 @@ fn build_schedule(
         }
     } else if let Some(after) = &entry.after {
         Schedule::after(build_after(after)?).in_tz(&entry.tz)
+    } else if let Some(files) = &entry.files {
+        // A path in a manifest begins in its folder, whose name is not a pattern.
+        let folder = glob::Pattern::escape(&folder.to_string_lossy());
+        let mut changes = Schedule::on_change(&Path::new(&folder).join(files).to_string_lossy());
+        if let Some(settle) = &entry.settle {
+            let settle = parse_age(settle)?;
+            changes = changes.map(|changes| changes.settle(settle));
+        }
+        changes.and_then(|changes| changes.in_tz(&entry.tz))
     } else {
         let event = entry.event.as_deref().unwrap_or_default();
         Schedule::on_event(event).in_tz(&entry.tz)
@@ -597,13 +615,15 @@ after = ["a", "ghost"]
         for (entry, why) in [
             (
                 "tz = \"UTC\"",
-                "needs one of `cron`, `at`, `every`, `after` and `event`",
+                "needs one of `cron`, `at`, `every`, `after`, `event` and `files`",
             ),
             ("cron = \"0 3 * * *\"\nevery = \"6h\"", "needs one of"),
             (
                 "cron = \"0 3 * * *\"\nsince = \"end\"",
                 "`since` only goes with",
             ),
+            ("event = \"a\"\nsettle = \"10s\"", "`settle` only goes with"),
+            ("files = \"in/[\"", "in/[ changes, "),
             ("event = \"\"\nafter = { flow = \"b\" }", "needs one of"),
             ("at = \"tomorrow\"", "it is not a time such as"),
             ("every = \"often\"", "`often` is not an age"),

@@ -9,6 +9,7 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
+use crate::files::Watched;
 use crate::{Error, Interval, RunState};
 
 /// What a due schedule does while the flow still has an unfinished run.
@@ -45,6 +46,7 @@ enum When {
     After(After),
     /// The name of the event.
     Event(String),
+    Files(Watched),
 }
 
 /// How a run of another flow has to end to start one, for [`Schedule::after`].
@@ -253,6 +255,35 @@ impl Schedule {
         Self::new(When::Event(event), name)
     }
 
+    /// When a file that matches a path such as `inbox/*.csv` appears or changes.
+    /// `**` matches any folders, and a path that is not absolute begins in the
+    /// folder of the process. The run gets the absolute paths in the param `files`,
+    /// a list. Files that change together go in one run, once all of them have
+    /// stayed the same for a while, see [`Schedule::settle`]. Those that were there
+    /// when the daemon first saw this schedule only count if they change, and what
+    /// changes while no daemon runs counts when one starts.
+    pub fn on_change(files: &str) -> Result<Self, Error> {
+        let name = format!("when {files} changes");
+        if let Err(err) = glob::Pattern::new(files) {
+            return Err(Error::InvalidSchedule(format!("{name}, {err}")));
+        }
+        let watched = Watched {
+            pattern: files.into(),
+            settle: Duration::from_secs(2),
+        };
+        Ok(Self::new(When::Files(watched), name))
+    }
+
+    /// How long the files of [`Schedule::on_change`] have to stay the same before a
+    /// run gets them, 2 seconds by default. It is what tells a file that is
+    /// complete from one that someone is still writing.
+    pub fn settle(mut self, settle: Duration) -> Self {
+        if let When::Files(watched) = &mut self.when {
+            watched.settle = settle;
+        }
+        self
+    }
+
     fn new(when: When, name: String) -> Self {
         Self {
             when,
@@ -327,7 +358,7 @@ impl Schedule {
             }
             When::At(at) => (*at > t).then_some(*at),
             When::Every(every) => t.checked_add(*every).ok(),
-            When::EveryAfterEnd(_) | When::After(_) | When::Event(_) => None,
+            When::EveryAfterEnd(_) | When::After(_) | When::Event(_) | When::Files(_) => None,
         }
     }
 
@@ -335,7 +366,7 @@ impl Schedule {
     pub(crate) fn first(&self, now: Timestamp) -> Next {
         match self.when {
             When::Every(_) | When::EveryAfterEnd(_) => Next::At(now.as_millisecond()),
-            When::After(_) | When::Event(_) => Next::Waiting,
+            When::After(_) | When::Event(_) | When::Files(_) => Next::Waiting,
             When::Cron(_) | When::At(_) => self.next_after(now).into(),
         }
     }
@@ -343,7 +374,9 @@ impl Schedule {
     /// When it comes due after it started a run at `now`.
     pub(crate) fn following(&self, now: Timestamp) -> Next {
         match self.when {
-            When::EveryAfterEnd(_) | When::After(_) | When::Event(_) => Next::Waiting,
+            When::EveryAfterEnd(_) | When::After(_) | When::Event(_) | When::Files(_) => {
+                Next::Waiting
+            }
             _ => self.next_after(now).into(),
         }
     }
@@ -378,6 +411,19 @@ impl Schedule {
             When::Event(name) => Some(name),
             _ => None,
         }
+    }
+
+    /// The files that start its runs, for one made with [`Schedule::on_change`].
+    pub(crate) fn watched(&self) -> Option<&Watched> {
+        match &self.when {
+            When::Files(watched) => Some(watched),
+            _ => None,
+        }
+    }
+
+    /// Whether it comes due at some time, and not when something arrives.
+    pub(crate) fn has_times(&self) -> bool {
+        self.event().is_none() && self.watched().is_none()
     }
 
     /// Why it makes no sense for a flow, if it does not.

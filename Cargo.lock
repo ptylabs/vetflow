@@ -1395,6 +1395,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
 name = "group"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3408,6 +3414,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "console",
+ "glob",
  "indicatif",
  "jiff",
  "rusqlite",
@@ -3431,6 +3438,7 @@ dependencies = [
  "command-fds",
  "croner",
  "getrandom 0.4.4",
+ "glob",
  "jiff",
  "jsonschema",
  "keyring",

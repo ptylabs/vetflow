@@ -49,7 +49,7 @@ flow without schedules can be served just to be run on demand.
 
 A schedule is usually a cron expression, a time zone and the parameters of the
 runs it starts. It can also [count from another run](#schedules-without-a-cron)
-or [wait for an event](#runs-that-an-event-starts).
+or wait for [an event](#runs-that-an-event-starts) or [a file](#runs-that-a-file-starts).
 
 | Expression | Runs |
 | --- | --- |
@@ -165,6 +165,41 @@ The data is encrypted like the params of a run, and it stays in the store until
 `vetflow prune` deletes the events of that age. Destroying the content of a run
 with `vetflow shred` also deletes the event that started it, even if another flow
 had not received it yet.
+
+## Runs that a file starts
+
+Other flows have to run when a file lands in a folder, or when one changes.
+
+```python
+@vf.task
+def load(files: list[Path]) -> int: ...
+
+
+sales = vf.Flow("sales", [load])
+sales.schedule(files="inbox/*.csv")
+```
+
+In Rust it is `Schedule::on_change("inbox/*.csv")?`, and `ctx.params["files"]` has
+the list of absolute paths. `*` and `?` match anything within a name, and `**`
+matches folders at any depth. A path that is not absolute begins in the folder of
+the process, or in the one of its file in a manifest.
+
+The daemon looks at the files every second. One that is seen for the first time
+may still be half written, so the run only gets it once its size and its time of
+change have stayed the same for two seconds. `settle` changes how long that is,
+for a source that writes slowly. Files that arrive together go together in one
+run, which waits until all of them have settled. If they never stop arriving, the
+ones that have settled go after ten times that long.
+
+The files that were already there when the daemon first saw the schedule do not
+count until they change. From then on nothing is missed, and what changes while no
+daemon runs starts a run when one does. While the flow has a run going the changes
+wait and go together in the next one. A file that is deleted starts nothing. If
+the task moves each file away once it is done with it, the folder shows what is
+left to do.
+
+The store keeps no names of the files, only a keyed hash of each one, and the
+paths in the params of the run are encrypted like the rest.
 
 ## Schedules that end
 

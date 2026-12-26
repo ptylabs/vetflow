@@ -4,10 +4,11 @@
 
 ## Triggers
 
-Schedules by the clock, after other flows and
-[on events](../scheduler.md#runs-that-an-event-starts) already work. One that
-starts a run when a file changes is designed, in
-[#178](https://github.com/ptylabs/vetflow/issues/178).
+Schedules by the clock, after other flows,
+[on events](../scheduler.md#runs-that-an-event-starts) and
+[when files change](../scheduler.md#runs-that-a-file-starts) already work. One
+that waits for an event halfway through a run is designed, in
+[#179](https://github.com/ptylabs/vetflow/issues/179).
 
 ## Commands to come
 

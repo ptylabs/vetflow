@@ -63,7 +63,7 @@ def seconds(option: str, time: float | timedelta) -> float:
 @dataclass(frozen=True)
 class ScheduleSpec:
     """What the Rust side reads from a schedule, with parameters in JSON. One of
-    ``cron``, ``at``, ``every``, ``after`` and ``event`` is set.
+    ``cron``, ``at``, ``every``, ``after``, ``event`` and ``files`` is set.
     """
 
     cron: str | None
@@ -72,6 +72,8 @@ class ScheduleSpec:
     since: str
     after: After | None
     event: str | None
+    files: str | None
+    settle: float
     tz: str
     params: str
     overlap: str | None

@@ -242,6 +242,17 @@ CREATE TABLE event_runs (
 );
 CREATE INDEX event_runs_by_run ON event_runs(run_id);
 
+-- The files that a trigger is done with, for one that starts runs when files
+-- change. Another mark for the same file means that it changed.
+CREATE TABLE seen_files (
+    project  TEXT NOT NULL,
+    flow     TEXT NOT NULL,
+    trigger  TEXT NOT NULL,
+    mark     TEXT NOT NULL,                 -- a keyed hash of its path, size and time of change
+    PRIMARY KEY (project, flow, trigger, mark),
+    FOREIGN KEY (project, flow, trigger) REFERENCES triggers(project, flow, name) ON DELETE CASCADE
+) WITHOUT ROWID;
+
 -- The flows that each running daemon has, so that a run asked for by hand is
 -- refused when nobody would execute it. A daemon renews its rows and deletes
 -- them when it stops, and those of one that died lapse.

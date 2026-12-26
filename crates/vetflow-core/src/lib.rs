@@ -10,6 +10,7 @@ mod divert;
 mod earlier;
 mod engine;
 mod events;
+mod files;
 mod flow;
 mod hooks;
 mod journal;

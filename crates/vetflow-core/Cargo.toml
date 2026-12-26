@@ -44,6 +44,7 @@ blake3.workspace = true
 chacha20poly1305.workspace = true
 croner.workspace = true
 getrandom.workspace = true
+glob.workspace = true
 jiff.workspace = true
 keyring = { workspace = true, optional = true }
 rusqlite.workspace = true

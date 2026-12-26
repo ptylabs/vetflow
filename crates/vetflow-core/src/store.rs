@@ -18,7 +18,7 @@ use crate::logs::{LogEntry, LogLine};
 use crate::schedule::{Anchor, Ends, Next};
 use crate::verify::{NewVerdict, Usage, Verdict, VerdictEntry};
 use crate::{
-    Error, Overlap, Replay, ReplayInfo, RunState, Schedule, TaskState, events, pool, schema,
+    Error, Overlap, Replay, ReplayInfo, RunState, Schedule, TaskState, events, files, pool, schema,
 };
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -801,14 +801,18 @@ impl Store {
             next,
             waits,
             ends,
+            files,
         } in declared
         {
-            tx.execute(
+            let is_new = tx.execute(
                 "INSERT OR IGNORE INTO triggers (project, flow, name, title, seen, seen_event)
                  VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(seq), 0) FROM transitions),
                          (SELECT COALESCE(MAX(seq), 0) FROM events))",
                 params![project, flow, name, title],
-            )?;
+            )? > 0;
+            if is_new {
+                files::note_seen(&tx, [project, flow, name], files)?;
+            }
             tx.execute(
                 "UPDATE triggers SET wanted = ?4
                  WHERE project = ?1 AND flow = ?2 AND name = ?3",
@@ -1021,6 +1025,18 @@ impl Store {
                 // It makes the trigger due now, unless that had ended by then.
                 settle_trigger(&tx, [project, flow, name], Next::At(at), ends)?;
                 (at, Some(seq))
+            }
+            Arrived::Files {
+                settled,
+                present,
+                at,
+            } => {
+                if !files::note_seen(&tx, [project, flow, name], settled)? {
+                    return Ok(Fired::Taken);
+                }
+                files::forget_others(&tx, [project, flow, name], present)?;
+                settle_trigger(&tx, [project, flow, name], Next::At(at), ends)?;
+                (at, None)
             }
         };
         let moved = tx.execute(
@@ -2361,7 +2377,7 @@ pub(crate) struct Occurrence<'a> {
     pub name: &'a str,
     /// The schedule with its params, the reason of the run.
     pub cause: &'a str,
-    pub arrived: Arrived,
+    pub arrived: Arrived<'a>,
     /// When the trigger fires after this.
     pub next: Next,
     pub params: &'a Value,
@@ -2373,11 +2389,17 @@ pub(crate) struct Occurrence<'a> {
 
 /// What makes a trigger fire, with its time in Unix milliseconds.
 #[derive(Clone, Copy)]
-pub(crate) enum Arrived {
+pub(crate) enum Arrived<'a> {
     /// The time it was due at.
     Due(i64),
     Event {
         seq: i64,
+        at: i64,
+    },
+    /// The marks of the files that a run gets, and of all that there are.
+    Files {
+        settled: &'a [String],
+        present: &'a [String],
         at: i64,
     },
 }
@@ -2391,6 +2413,8 @@ pub(crate) struct Trigger<'a> {
     /// Whether it waits for runs to end after that.
     pub waits: bool,
     pub ends: &'a Ends,
+    /// The marks of the files it watches, which do not count when it is new.
+    pub files: Vec<String>,
 }
 
 /// How many transitions a trigger that waits for runs looks at again at most.
@@ -2898,6 +2922,7 @@ mod tests {
             next: Next::At(next),
             waits: false,
             ends,
+            files: Vec::new(),
         };
         store.sync_triggers("p", flow, &[trigger]).unwrap();
     }
@@ -3149,6 +3174,7 @@ mod tests {
             next: Next::At(next),
             waits: false,
             ends: &NO_END,
+            files: Vec::new(),
         };
         let due = [trigger("later", 90), trigger("soon", 30)];
         store.sync_triggers("p", "b", &due).unwrap();
@@ -3178,6 +3204,7 @@ mod tests {
             next: Next::At(1_000),
             waits: false,
             ends: &NO_END,
+            files: Vec::new(),
         };
         store.sync_triggers("other", "f", &[elsewhere]).unwrap();
         assert_eq!(store.next_schedule("p").unwrap(), Some(2_000));
