@@ -88,6 +88,8 @@ pub enum Error {
     InvalidEvent(String),
     #[error("cannot serve the metrics at {0}")]
     Metrics(String),
+    #[error("{0}")]
+    Remote(String),
     #[error("OpenTelemetry: {0}")]
     Telemetry(String),
     #[error("no running process serves the flow {flow} of project {project}")]

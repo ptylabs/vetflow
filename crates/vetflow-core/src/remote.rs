@@ -6,9 +6,10 @@
 //! expects at the other side. One that does not hold that key cannot read it,
 //! and one that receives a key it does not know closes without a word.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use serde::de::DeserializeOwned;
@@ -21,7 +22,7 @@ use crate::channel::{
     self, ChannelError, MAX_FRAME, from_hex, params, read_frame, read_handshake, refused, to_hex,
     write_frame,
 };
-use crate::keys;
+use crate::{Error, keys, user_folder};
 
 /// The versions of the conversation this build speaks, oldest first.
 const VERSIONS: &[u32] = &[1];
@@ -29,7 +30,8 @@ const VERSIONS: &[u32] = &[1];
 const PROLOGUE: &[u8] = b"vetflow remote";
 
 /// The public half of an [`Identity`], written as 64 hexadecimal digits.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct PublicKey([u8; 32]);
 
 impl PublicKey {
@@ -41,6 +43,20 @@ impl PublicKey {
 impl fmt::Display for PublicKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&to_hex(&self.0))
+    }
+}
+
+impl From<PublicKey> for String {
+    fn from(key: PublicKey) -> Self {
+        key.to_string()
+    }
+}
+
+impl TryFrom<String> for PublicKey {
+    type Error = ChannelError;
+
+    fn try_from(text: String) -> Result<Self, ChannelError> {
+        text.parse()
     }
 }
 
@@ -104,6 +120,112 @@ impl Identity {
     }
 }
 
+impl Identity {
+    /// The one of the user, in their folder of vetflow.
+    pub fn of_user() -> Result<Self, Error> {
+        let file = user_folder()?.join("identity");
+        Self::at(&file).map_err(|err| Error::Remote(format!("your key: {err}")))
+    }
+}
+
+/// What someone else may do here.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// See states, times and costs, without any content.
+    Viewer,
+    /// Also see parameters, outputs, logs and reasons.
+    Reader,
+    /// Also start, pause, resume, cancel, retry and replay runs.
+    Operator,
+    /// Also approve and reject outputs, without what an operator does.
+    Approver,
+    /// Run the tasks that are for other machines, and see only what they read.
+    Worker,
+}
+
+impl fmt::Display for Role {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.serialize(f)
+    }
+}
+
+impl FromStr for Role {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let name = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(text);
+        Self::deserialize(name).map_err(|err| err.to_string())
+    }
+}
+
+/// Another machine, that this user connects to.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Host {
+    /// With its port, such as `minipc.lan:8401`.
+    pub address: String,
+    pub key: PublicKey,
+}
+
+/// Someone who may connect to this machine.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Guest {
+    pub key: PublicKey,
+    pub roles: Vec<Role>,
+}
+
+/// What a user knows of other machines, in `remote.json` of their folder of
+/// vetflow. `vetflow remote` changes it.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Known {
+    #[serde(default)]
+    pub hosts: BTreeMap<String, Host>,
+    #[serde(default)]
+    pub allowed: BTreeMap<String, Guest>,
+}
+
+impl Known {
+    fn file() -> Result<PathBuf, Error> {
+        Ok(user_folder()?.join("remote.json"))
+    }
+
+    pub fn read() -> Result<Self, Error> {
+        let file = Self::file()?;
+        let fail = |why: String| Error::Remote(format!("cannot read {}: {why}", file.display()));
+        match std::fs::read_to_string(&file) {
+            Ok(text) => serde_json::from_str(&text).map_err(|err| fail(err.to_string())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(fail(err.to_string())),
+        }
+    }
+
+    /// Replaces the file whole, since a server may read it at any moment.
+    pub fn write(&self) -> Result<(), Error> {
+        let file = Self::file()?;
+        let draft = file.with_extension(format!("{}.tmp", std::process::id()));
+        std::fs::write(&draft, serde_json::to_string_pretty(self)?)
+            .and_then(|()| std::fs::rename(&draft, &file))
+            .map_err(|err| Error::Remote(format!("cannot write {}: {err}", file.display())))
+    }
+
+    /// Who has that key, by the name they were allowed with.
+    pub fn guest(&self, key: &PublicKey) -> Option<(String, Guest)> {
+        let mut all = self.allowed.iter();
+        let (name, guest) = all.find(|(_, guest)| guest.key == *key)?;
+        Some((name.clone(), guest.clone()))
+    }
+
+    /// Checks a name for a machine or a guest. It ends up in the history and on
+    /// terminals, so it is plain.
+    pub fn parse_name(text: &str) -> Result<String, String> {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "-_.@".contains(c);
+        if text.is_empty() || text.len() > 64 || !text.chars().all(plain) {
+            return Err("a name is made of letters, digits, `-`, `_`, `.` and `@`".into());
+        }
+        Ok(text.to_owned())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Hello {
     versions: Vec<u32>,
@@ -158,11 +280,9 @@ where
     if !VERSIONS.contains(&welcome.version) {
         return Err(refused("it chose a version this vetflow does not speak"));
     }
-    Ok(Channel(channel::Channel {
-        stream,
-        noise: noise.into_transport_mode()?,
-        version: welcome.version,
-    }))
+    let noise = noise.into_transport_mode()?;
+    let channel = channel::Channel::new(stream, noise, welcome.version);
+    Ok(Channel(channel))
 }
 
 /// Accepts a machine for which `known` gives something, such as its name and
@@ -203,12 +323,8 @@ where
     let mut frame = vec![0; MAX_FRAME];
     let len = noise.write_message(&welcome, &mut frame)?;
     write_frame(&mut stream, &frame[..len]).await?;
-    let channel = Channel(channel::Channel {
-        stream,
-        noise: noise.into_transport_mode()?,
-        version,
-    });
-    Ok((channel, who))
+    let channel = channel::Channel::new(stream, noise.into_transport_mode()?, version);
+    Ok((Channel(channel), who))
 }
 
 #[cfg(test)]
@@ -239,6 +355,38 @@ mod tests {
         };
         let (answer, ()) = tokio::join!(client, host);
         assert_eq!(answer, Some(200_000));
+    }
+
+    /// As when whoever waits for a message also does something else in between.
+    #[tokio::test]
+    async fn a_message_is_whole_however_often_its_wait_is_dropped() {
+        let (laptop, server) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        // So little room that a message arrives in many pieces.
+        let (near, far) = duplex(1000);
+        let other = server.public_key();
+        let known = only(laptop.public_key());
+        let client = async {
+            let mut channel = connect(near, &laptop, &other).await.unwrap();
+            for n in 0..3 {
+                channel.send(&vec![n; 60_000]).await.unwrap();
+            }
+        };
+        let host = async {
+            let (mut channel, _) = accept(far, &server, known).await.unwrap();
+            let mut drops = 0;
+            for n in 0..3 {
+                let message: Vec<u8> = loop {
+                    tokio::select! {
+                        biased;
+                        message = channel.recv() => break message.unwrap().unwrap(),
+                        () = tokio::task::yield_now() => drops += 1,
+                    }
+                };
+                assert_eq!(message, vec![n; 60_000]);
+            }
+            assert!(drops > 100, "{drops}");
+        };
+        tokio::join!(client, host);
     }
 
     #[tokio::test]
