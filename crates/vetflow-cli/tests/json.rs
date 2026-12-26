@@ -354,8 +354,10 @@ async fn every_field_is_on_the_page_and_the_page_has_no_other() {
             && shown["tasks"].as_array().unwrap().iter().any(trains)
     };
     checker.check("vetflow show", &it.until(&["show", models], both).await);
-    let workers = it.json(&["workers"]);
-    assert_eq!(workers[0]["running"], json!([format!("{models}/train")]));
+    // The daemon writes what each worker runs a moment later.
+    let train = json!([format!("{models}/train")]);
+    let runs_it = |workers: &Value| workers[0]["running"] == train;
+    let workers = it.until(&["workers"], runs_it).await;
     checker.check_list("vetflow workers", &workers);
     let retired = it.json(&["workers", "--retire", "ann"]);
     checker.check("vetflow workers --retire", &retired);

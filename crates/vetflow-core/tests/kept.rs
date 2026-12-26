@@ -223,3 +223,20 @@ fn the_tables_only_change_with_a_new_format() {
     let (kept, _) = copy_of(&kept);
     assert_eq!(tables(&new.0), tables(&kept.0));
 }
+
+#[test]
+fn the_page_of_the_format_has_every_table() {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/store-format.md");
+    let page = std::fs::read_to_string(page).unwrap();
+    assert!(page.contains(&format!("describes format {STORE_FORMAT}")));
+    let new = TempStore::in_file();
+    drop(Store::open(&new.0).unwrap());
+    let db = rusqlite::Connection::open(&new.0).unwrap();
+    let mut stmt = db
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .unwrap();
+    let names = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+    for name in names.map(Result::unwrap) {
+        assert!(page.contains(&format!("`{name}`")), "`{name}` is not there");
+    }
+}

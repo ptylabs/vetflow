@@ -27,8 +27,7 @@ Some things are left out, and may change in any version.
 - The text that the command line prints for people, the web page of `vetflow ui`, and the
   words of error messages and logs. Scripts have `--json` and the exit codes.
 - The tables of the store. Only vetflow should read them, and
-  [`--json`](json.md) gives the same data. If you are curious,
-  [`schema.sql`](https://github.com/ptylabs/vetflow/blob/main/crates/vetflow-core/src/schema.sql)
+  [`--json`](json.md) gives the same data. [The format of the store](store-format.md)
   explains each one.
 - Whatever its page calls experimental, which today is
   [running tasks on another machine](workers.md).

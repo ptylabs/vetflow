@@ -1,6 +1,7 @@
 //! The database under the store. The rest of the store only knows what is here, so
 //! that its SQL does not depend on which database it is.
 
+use std::cell::Cell;
 use std::fmt;
 use std::ops::Deref;
 use std::path::Path;
@@ -250,13 +251,26 @@ impl<T> Optional<T> for Result<T> {
     }
 }
 
-pub(crate) enum Connection {
+pub(crate) struct Connection {
+    database: Database,
+    /// How many transactions are open, each inside the one before.
+    depth: Cell<u32>,
+}
+
+enum Database {
     Sqlite(rusqlite::Connection),
     #[cfg(feature = "postgres")]
     Postgres(crate::postgres::Server),
 }
 
 impl Connection {
+    fn to(database: Database) -> Self {
+        Self {
+            database,
+            depth: Cell::new(0),
+        }
+    }
+
     /// Opens or creates the store. Nothing in a file changes until [`Self::set_up`].
     pub fn open(location: &Path) -> Result<Self> {
         if is_server(location) {
@@ -265,7 +279,7 @@ impl Connection {
         let sqlite = rusqlite::Connection::open(location)?;
         sqlite.busy_timeout(BUSY_TIMEOUT)?;
         sqlite.set_prepared_statement_cache_capacity(KEPT_STATEMENTS);
-        Ok(Self::Sqlite(sqlite))
+        Ok(Self::to(Database::Sqlite(sqlite)))
     }
 
     #[cfg(feature = "postgres")]
@@ -273,7 +287,8 @@ impl Connection {
         let location = location
             .to_str()
             .ok_or_else(|| Failure::Other("the location of the store is not text".into()))?;
-        crate::postgres::Server::connect(location).map(Self::Postgres)
+        let server = crate::postgres::Server::connect(location)?;
+        Ok(Self::to(Database::Postgres(server)))
     }
 
     #[cfg(not(feature = "postgres"))]
@@ -285,85 +300,85 @@ impl Connection {
 
     /// Prepares a store of this format for several processes at once.
     pub fn set_up(&self) -> Result<()> {
-        match self {
-            Self::Sqlite(sqlite) => {
+        match &self.database {
+            Database::Sqlite(sqlite) => {
                 enable_wal(sqlite)?;
                 Ok(sqlite.pragma_update(None, "foreign_keys", true)?)
             }
             #[cfg(feature = "postgres")]
-            Self::Postgres(_) => Ok(()),
+            Database::Postgres(_) => Ok(()),
         }
     }
 
     pub fn create_tables(&self, schema: &str) -> Result<()> {
-        match self {
-            Self::Sqlite(sqlite) => Ok(sqlite.execute_batch(schema)?),
+        match &self.database {
+            Database::Sqlite(sqlite) => Ok(sqlite.execute_batch(schema)?),
             #[cfg(feature = "postgres")]
-            Self::Postgres(server) => server.create_tables(schema),
+            Database::Postgres(server) => server.create_tables(schema),
         }
     }
 
     pub fn has_tables(&self) -> Result<bool> {
-        match self {
-            Self::Sqlite(sqlite) => Ok(sqlite.query_row(
+        match &self.database {
+            Database::Sqlite(sqlite) => Ok(sqlite.query_row(
                 "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table')",
                 [],
                 |row| row.get(0),
             )?),
             #[cfg(feature = "postgres")]
-            Self::Postgres(server) => server.has_tables(),
+            Database::Postgres(server) => server.has_tables(),
         }
     }
 
     /// The format of the store, 0 for a new one.
     pub fn format(&self) -> Result<u32> {
-        match self {
-            Self::Sqlite(sqlite) => {
+        match &self.database {
+            Database::Sqlite(sqlite) => {
                 Ok(sqlite.pragma_query_value(None, "user_version", |row| row.get(0))?)
             }
             #[cfg(feature = "postgres")]
-            Self::Postgres(server) => server.format(),
+            Database::Postgres(server) => server.format(),
         }
     }
 
     pub fn set_format(&self, format: u32) -> Result<()> {
-        match self {
-            Self::Sqlite(sqlite) => Ok(sqlite.pragma_update(None, "user_version", format)?),
+        match &self.database {
+            Database::Sqlite(sqlite) => Ok(sqlite.pragma_update(None, "user_version", format)?),
             #[cfg(feature = "postgres")]
-            Self::Postgres(server) => server.set_format(format),
+            Database::Postgres(server) => server.set_format(format),
         }
     }
 
     /// Changes rows and says how many.
     pub fn execute(&self, sql: &str, params: impl Params) -> Result<usize> {
-        match self {
-            Self::Sqlite(sqlite) => {
+        match &self.database {
+            Database::Sqlite(sqlite) => {
                 let mut statement = sqlite.prepare_cached(sql)?;
                 Ok(statement.execute(params_from_iter(params.values()?))?)
             }
             #[cfg(feature = "postgres")]
-            Self::Postgres(server) => server.execute(sql, owned(&params)?),
+            Database::Postgres(server) => server.execute(sql, owned(&params)?),
         }
     }
 
     /// Runs several statements that take no values.
     pub fn execute_batch(&self, sql: &str) -> Result<()> {
-        match self {
-            Self::Sqlite(sqlite) => Ok(sqlite.execute_batch(sql)?),
+        match &self.database {
+            Database::Sqlite(sqlite) => Ok(sqlite.execute_batch(sql)?),
             #[cfg(feature = "postgres")]
-            Self::Postgres(server) => server.execute_batch(sql),
+            Database::Postgres(server) => server.execute_batch(sql),
         }
     }
 
     fn rows(&self, sql: &str, params: &impl Params) -> Result<Vec<Row>> {
-        match self {
-            Self::Sqlite(sqlite) => {
+        match &self.database {
+            Database::Sqlite(sqlite) => {
                 let mut statement = sqlite.prepare_cached(sql)?;
                 let rows = statement.query_map(params_from_iter(params.values()?), Row::read)?;
                 Ok(rows.collect::<rusqlite::Result<_>>()?)
             }
             #[cfg(feature = "postgres")]
-            Self::Postgres(server) => server.rows(sql, owned(params)?),
+            Database::Postgres(server) => server.rows(sql, owned(params)?),
         }
     }
 
@@ -389,37 +404,61 @@ impl Connection {
     /// once, without the busy timeout, when somebody else is writing. So this one takes
     /// its turn to write from its start.
     pub fn transaction(&self) -> Result<Transaction<'_>> {
-        match self {
-            Self::Sqlite(sqlite) => sqlite.execute_batch("BEGIN IMMEDIATE")?,
-            #[cfg(feature = "postgres")]
-            Self::Postgres(server) => server.begin_writing()?,
-        }
+        self.begin()?;
         Ok(Transaction::of(self))
     }
 
     /// Reads several things as they were at one moment, while others write.
     pub fn read_transaction(&self) -> Result<Transaction<'_>> {
-        match self {
-            Self::Sqlite(sqlite) => sqlite.execute_batch("BEGIN DEFERRED")?,
-            #[cfg(feature = "postgres")]
-            Self::Postgres(server) => server.begin_reading()?,
+        if self.depth.get() > 0 {
+            return self.transaction();
         }
+        match &self.database {
+            Database::Sqlite(sqlite) => sqlite.execute_batch("BEGIN DEFERRED")?,
+            #[cfg(feature = "postgres")]
+            Database::Postgres(server) => server.begin_reading()?,
+        }
+        self.depth.set(1);
         Ok(Transaction::of(self))
     }
 
-    fn commit(&self) -> Result<()> {
-        match self {
-            Self::Sqlite(sqlite) => Ok(sqlite.execute_batch("COMMIT")?),
+    /// Starts to write until [`Self::commit`] or [`Self::roll_back`]. Inside another
+    /// transaction it starts a part of it, which can be undone alone.
+    pub fn begin(&self) -> Result<()> {
+        match (self.depth.get(), &self.database) {
+            (0, Database::Sqlite(sqlite)) => sqlite.execute_batch("BEGIN IMMEDIATE")?,
             #[cfg(feature = "postgres")]
-            Self::Postgres(server) => server.commit(),
+            (0, Database::Postgres(server)) => server.begin_writing()?,
+            _ => self.execute_batch("SAVEPOINT inner_part")?,
         }
+        self.depth.set(self.depth.get() + 1);
+        Ok(())
     }
 
-    fn roll_back(&self) -> Result<()> {
-        match self {
-            Self::Sqlite(sqlite) => Ok(sqlite.execute_batch("ROLLBACK")?),
+    /// When it fails the transaction is still open, to be rolled back.
+    pub fn commit(&self) -> Result<()> {
+        match (self.depth.get(), &self.database) {
+            (0 | 1, Database::Sqlite(sqlite)) => sqlite.execute_batch("COMMIT")?,
             #[cfg(feature = "postgres")]
-            Self::Postgres(server) => server.roll_back(),
+            (0 | 1, Database::Postgres(server)) => server.commit()?,
+            _ => self.execute_batch("RELEASE inner_part")?,
+        }
+        self.depth.set(self.depth.get().saturating_sub(1));
+        Ok(())
+    }
+
+    pub fn roll_back(&self) -> Result<()> {
+        let depth = self.depth.get();
+        self.depth.set(depth.saturating_sub(1));
+        match &self.database {
+            Database::Sqlite(sqlite) if depth <= 1 => Ok(sqlite.execute_batch("ROLLBACK")?),
+            Database::Sqlite(sqlite) => {
+                Ok(sqlite.execute_batch("ROLLBACK TO inner_part; RELEASE inner_part")?)
+            }
+            #[cfg(feature = "postgres")]
+            Database::Postgres(server) if depth <= 1 => server.roll_back(),
+            #[cfg(feature = "postgres")]
+            Database::Postgres(server) => server.roll_back_to("inner_part"),
         }
     }
 
@@ -435,21 +474,21 @@ impl Connection {
         let deleted = delete();
         self.overwrite_deleted(false)?;
         let deleted = deleted?;
-        match self {
-            Self::Sqlite(sqlite) => sqlite
+        match &self.database {
+            Database::Sqlite(sqlite) => sqlite
                 .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
                 .map_err(Failure::from)?,
             #[cfg(feature = "postgres")]
-            Self::Postgres(server) => server.forget_deleted()?,
+            Database::Postgres(server) => server.forget_deleted()?,
         }
         Ok(deleted)
     }
 
     fn overwrite_deleted(&self, on: bool) -> Result<()> {
-        match self {
-            Self::Sqlite(sqlite) => Ok(sqlite.pragma_update(None, "secure_delete", on)?),
+        match &self.database {
+            Database::Sqlite(sqlite) => Ok(sqlite.pragma_update(None, "secure_delete", on)?),
             #[cfg(feature = "postgres")]
-            Self::Postgres(_) => Ok(()),
+            Database::Postgres(_) => Ok(()),
         }
     }
 }
@@ -543,5 +582,53 @@ impl Drop for Transaction<'_> {
             // It may be undone already, after an error such as a full disk.
             let _ = self.connection.roll_back();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(store: &Connection) -> Vec<String> {
+        let mut all = store.prepare("SELECT name FROM t ORDER BY name").unwrap();
+        let names = all.query_map([0_i64; 0], |row| row.get(0)).unwrap();
+        names.collect::<Result<_>>().unwrap()
+    }
+
+    /// In a file, and in a server too when `VETFLOW_TEST_POSTGRES` says where it is.
+    #[test]
+    fn a_transaction_inside_another_is_undone_alone() {
+        undoes_the_inner_one(":memory:");
+        #[cfg(feature = "postgres")]
+        if let Ok(server) = std::env::var("VETFLOW_TEST_POSTGRES") {
+            undoes_the_inner_one(&format!("{server}?schema=inner_transactions"));
+        }
+    }
+
+    fn undoes_the_inner_one(location: &str) {
+        let store = Connection::open(Path::new(location)).unwrap();
+        store.execute_batch("CREATE TABLE t (name TEXT)").unwrap();
+        let add = |name: &str| store.execute("INSERT INTO t VALUES (?1)", [name]);
+
+        store.begin().unwrap();
+        add("a").unwrap();
+        let inner = store.transaction().unwrap();
+        add("b").unwrap();
+        // Postgres takes nothing more after an error until the inner one is undone.
+        store.execute_batch("INSERT INTO nowhere").unwrap_err();
+        drop(inner);
+        let inner = store.read_transaction().unwrap();
+        add("c").unwrap();
+        inner.commit().unwrap();
+        store.commit().unwrap();
+        assert_eq!(names(&store), ["a", "c"]);
+
+        store.begin().unwrap();
+        let inner = store.transaction().unwrap();
+        add("d").unwrap();
+        inner.commit().unwrap();
+        store.roll_back().unwrap();
+        assert_eq!(names(&store), ["a", "c"]);
+        store.execute_batch("DROP TABLE t").unwrap();
     }
 }
