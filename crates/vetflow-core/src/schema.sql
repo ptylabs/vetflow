@@ -15,7 +15,11 @@ CREATE TABLE runs (
     replay_live INTEGER NOT NULL DEFAULT 0,
     -- The hash of the newest transition, or of this row's own columns before
     -- the first one. See the hash chain in chain.rs.
-    head        TEXT NOT NULL
+    head        TEXT NOT NULL,
+    -- Who ended the run, their public key, and their signature of the head it
+    -- had then. See sign.rs.
+    signer      TEXT,
+    signature   TEXT
 );
 
 -- The outputs of each run, sealed with its data key. hash is the BLAKE3 of
@@ -166,7 +170,10 @@ CREATE TABLE controls (
     output        TEXT,                     -- what a person approved or rejected
     actor         TEXT NOT NULL,
     reason        BLOB,                     -- why a person rejected an output, sealed
+    reason_id     TEXT,                     -- a keyed hash of it, which is what is signed
     requested_at  INTEGER NOT NULL,
+    signer        TEXT NOT NULL,            -- the public key of who asked
+    signature     TEXT NOT NULL,            -- of everything above, see sign.rs
     applied_at    INTEGER
 );
 CREATE INDEX controls_pending ON controls(run_id) WHERE applied_at IS NULL;

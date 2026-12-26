@@ -6,7 +6,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use serde_json::Value;
+use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::budget::{self, AttemptUse, Budget, BudgetEntry, CallsOf, Declared, Spent};
@@ -15,7 +15,9 @@ use crate::flow::is_instance;
 use crate::journal::{Call, NewStep, StepEntry};
 use crate::keys::{self, Key, KeyLocation};
 use crate::logs::{LogEntry, LogLine};
+use crate::remote::{Identity, PublicKey};
 use crate::schedule::{Anchor, Ends, Next};
+use crate::sign::{self, Doubt, Signers, Unproven};
 use crate::verify::{NewVerdict, Usage, Verdict, VerdictEntry};
 use crate::{
     Error, Overlap, Replay, ReplayInfo, RunState, Schedule, TaskState, events, files, pool, schema,
@@ -330,6 +332,8 @@ pub struct Store {
     pub(crate) conn: Connection,
     /// The store file, `None` for a store in memory.
     path: Option<PathBuf>,
+    /// Who signs, read once something needs it.
+    signer: std::cell::OnceCell<Identity>,
     /// The master key once read or created, see `keys.rs`.
     master: std::cell::OnceCell<Key>,
     /// See [`Store::without_key`].
@@ -362,7 +366,26 @@ impl Store {
             master: std::cell::OnceCell::new(),
             keyless: false,
             id_key: std::cell::OnceCell::new(),
+            signer: std::cell::OnceCell::new(),
         })
+    }
+
+    /// Makes `identity` the one that signs what is asked for and the runs that end
+    /// through this store, instead of the one of the user.
+    pub fn signed_by(self, identity: Identity) -> Self {
+        Self {
+            signer: identity.into(),
+            ..self
+        }
+    }
+
+    fn signer(&self) -> Result<&Identity, Error> {
+        if self.signer.get().is_none() {
+            let _ = self.signer.set(Identity::of_user()?);
+        }
+        self.signer
+            .get()
+            .ok_or_else(|| Error::Remote("there is no key to sign with".into()))
     }
 
     /// The store without its master key, as someone who does not have it sees it.
@@ -1133,7 +1156,7 @@ impl Store {
     /// neither. False when `owner` no longer holds the run.
     pub(crate) fn finish_run(&mut self, last: &Transition<'_>, owner: &str) -> Result<bool, Error> {
         let key = self.run_key(last.run_id)?;
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.unchecked_transaction()?;
         if last.state == RunState::Succeeded.as_str() {
             count_success(&tx, last.run_id, owner)?;
         }
@@ -1145,6 +1168,11 @@ impl Store {
             return Ok(false);
         }
         append(&tx, &key, last, &[])?;
+        // A run that ended has ended, also where there is no key to sign with.
+        match self.signer() {
+            Ok(signer) => sign_end(&tx, last.run_id, signer)?,
+            Err(err) => tracing::warn!(run = last.run_id, "its end is not signed: {err}"),
+        }
         tx.commit()?;
         Ok(true)
     }
@@ -2116,6 +2144,79 @@ impl Store {
         Ok(None)
     }
 
+    /// The first thing a person did in a run that they did not sign, or the end of the
+    /// run when that is what is wrong, or `None`. It trusts the history, so it only
+    /// says something of one for which [`Store::verify`] finds no break. Who started a
+    /// run by hand is not signed.
+    pub fn check_signatures(
+        &self,
+        run_id: &str,
+        known: &Signers,
+    ) -> Result<Option<Unproven>, Error> {
+        let tx = self.conn.unchecked_transaction()?;
+        let requests = requests(&tx, run_id, "")?;
+        let mut stmt = tx.prepare(
+            "SELECT seq, task, state, actor, output, request,
+                    EXISTS (SELECT 1 FROM verdicts v
+                            WHERE v.transition = t.seq AND v.verifier LIKE 'user:%')
+             FROM transitions t WHERE run_id = ?1 ORDER BY seq",
+        )?;
+        let mut rows = stmt.query([run_id])?;
+        // The first one is the start of the run.
+        rows.next()?;
+        while let Some(r) = rows.next()? {
+            let (task, output): (Option<String>, Option<String>) = (r.get(1)?, r.get(4)?);
+            let (state, actor): (String, String) = (r.get(2)?, r.get(3)?);
+            let (request, decided): (Option<i64>, bool) = (r.get(5)?, r.get(6)?);
+            let person = actor.strip_prefix("user:");
+            if person.is_none() && !decided && request.is_none() {
+                continue;
+            }
+            let why = match request.and_then(|id| requests.get(&id)) {
+                None => Some(Doubt::Unsigned),
+                Some(request)
+                    if person.is_some_and(|person| person != request.actor)
+                        || !request.allows(task.as_deref(), &state, output.as_deref()) =>
+                {
+                    Some(Doubt::Forged)
+                }
+                Some(request) => doubt(
+                    sign::REQUEST,
+                    &request.to_sign(run_id),
+                    &request.signer,
+                    &request.signature,
+                    |key| known.accept(key, &request.actor),
+                ),
+            };
+            if let Some(why) = why {
+                let transition = Some(r.get(0)?);
+                return Ok(Some(Unproven { transition, why }));
+            }
+        }
+        if !run_state(&tx, run_id)?.is_some_and(RunState::is_terminal) {
+            return Ok(None);
+        }
+        let (head, signer, signature): (String, Option<String>, Option<String>) = tx.query_row(
+            "SELECT head, signer, signature FROM runs WHERE id = ?1",
+            [run_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let why = match (signer, signature) {
+            (Some(signer), Some(signature)) => doubt(
+                sign::END,
+                &end_to_sign(run_id, &head),
+                &signer,
+                &signature,
+                |key| known.know(key),
+            ),
+            _ => Some(Doubt::Unsigned),
+        };
+        Ok(why.map(|why| Unproven {
+            transition: None,
+            why,
+        }))
+    }
+
     /// Whether output `hash` of `run_id` is there, opens with the run's key
     /// and still has that id.
     fn output_matches(
@@ -2329,12 +2430,14 @@ impl Store {
         self.run_info(run_id)?;
         // Only a reason and a retry, which reopens the run, need the run's
         // key, so a pause or a cancel also works where the key is not.
-        let reason = match reason {
-            Some(text) => Some(
-                self.run_key(run_id)?
-                    .seal(text.as_bytes(), CONTROL_CONTEXT)?,
-            ),
-            None => None,
+        let requested_at = now_ms();
+        let (reason, reason_id) = match reason {
+            Some(text) => {
+                let key = self.run_key(run_id)?;
+                let sealed = key.seal(text.as_bytes(), CONTROL_CONTEXT)?;
+                (Some(sealed), Some(reason_id(&key, requested_at, text)))
+            }
+            None => (None, None),
         };
         let retry_key = match action {
             Control::Retry => Some(self.run_key(run_id)?),
@@ -2342,22 +2445,41 @@ impl Store {
         };
         // It has the turn to write, so two retries of the same finished run cannot both
         // see it finished and reopen it twice.
+        let signer = self.signer()?.clone();
         let tx = self.conn.transaction()?;
         let output = match (action, task) {
             (Control::Approve | Control::Reject, Some(task)) => waiting_output(&tx, run_id, task)?,
             _ => None,
         };
+        let mut request = StoredRequest {
+            action: action.as_str().into(),
+            task: task.map(Into::into),
+            output,
+            actor: actor.into(),
+            reason,
+            reason_id,
+            requested_at,
+            signer: signer.public_key().to_string(),
+            signature: String::new(),
+        };
+        request.signature = signer
+            .sign(sign::REQUEST, &request.to_sign(run_id))
+            .to_string();
         tx.execute(
-            "INSERT INTO controls (run_id, action, task, output, actor, reason, requested_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO controls (run_id, action, task, output, actor, reason, reason_id,
+                                   requested_at, signer, signature)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 run_id,
-                action.as_str(),
-                task,
-                output,
-                actor,
-                reason,
-                now_ms()
+                request.action,
+                request.task,
+                request.output,
+                request.actor,
+                request.reason,
+                request.reason_id,
+                request.requested_at,
+                request.signer,
+                request.signature,
             ],
         )?;
         let request = tx.last_insert_rowid();
@@ -2805,6 +2927,54 @@ fn steps_by_transition(
     Ok((covered, uncovered))
 }
 
+/// Names the reason of a request, so that it can be signed without telling it to who
+/// has no key of the run.
+fn reason_id(run_key: &Key, requested_at: i64, reason: &str) -> String {
+    let key = blake3::derive_key("vetflow 2026 reason of a request", run_key.as_bytes());
+    let text = format!("{requested_at} {reason}");
+    blake3::keyed_hash(&key, text.as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+/// Signs the head that the run has now.
+fn sign_end(conn: &Connection, run_id: &str, signer: &Identity) -> Result<(), Error> {
+    let head: String = conn.query_row("SELECT head FROM runs WHERE id = ?1", [run_id], |r| {
+        r.get(0)
+    })?;
+    let signature = signer.sign(sign::END, &end_to_sign(run_id, &head));
+    conn.execute(
+        "UPDATE runs SET signer = ?2, signature = ?3 WHERE id = ?1",
+        params![
+            run_id,
+            signer.public_key().to_string(),
+            signature.to_string()
+        ],
+    )?;
+    Ok(())
+}
+
+fn end_to_sign(run_id: &str, head: &str) -> Vec<u8> {
+    json!([run_id, head]).to_string().into_bytes()
+}
+
+/// Why a signature does not count, if so. `may_sign` says whose do.
+fn doubt(
+    purpose: &str,
+    message: &[u8],
+    signer: &str,
+    signature: &str,
+    may_sign: impl FnOnce(&PublicKey) -> bool,
+) -> Option<Doubt> {
+    let (Ok(key), Ok(signature)) = (signer.parse::<PublicKey>(), signature.parse()) else {
+        return Some(Doubt::Forged);
+    };
+    if !key.signed(purpose, message, &signature) {
+        return Some(Doubt::Forged);
+    }
+    (!may_sign(&key)).then_some(Doubt::UnknownKey(key))
+}
+
 /// The output that waits for a person to decide on `task`, if it does.
 fn waiting_output(conn: &Connection, run_id: &str, task: &str) -> Result<Option<String>, Error> {
     let last: Option<(String, Option<String>)> = conn
@@ -2828,10 +2998,36 @@ struct StoredRequest {
     output: Option<String>,
     actor: String,
     reason: Option<Vec<u8>>,
+    reason_id: Option<String>,
     requested_at: i64,
+    signer: String,
+    signature: String,
 }
 
 impl StoredRequest {
+    /// What the person who asked signs.
+    fn to_sign(&self, run_id: &str) -> Vec<u8> {
+        let content = json!([
+            run_id,
+            self.action,
+            self.task,
+            self.output,
+            self.actor,
+            self.reason_id,
+            self.requested_at,
+        ]);
+        content.to_string().into_bytes()
+    }
+
+    /// Whether it can have led to `state` of `task`. Only an approval verifies an
+    /// output, and only the one it is about.
+    fn allows(&self, task: Option<&str>, state: &str, output: Option<&str>) -> bool {
+        state != TaskState::Verified.as_str()
+            || (self.action == Control::Approve.as_str()
+                && self.task.as_deref() == task
+                && self.output.as_deref() == output)
+    }
+
     /// What the hash chain covers of it.
     fn content(&self) -> Value {
         chain::RequestRecord {
@@ -2841,6 +3037,8 @@ impl StoredRequest {
             actor: &self.actor,
             reason: self.reason.as_deref(),
             requested_at: self.requested_at,
+            signer: &self.signer,
+            signature: &self.signature,
         }
         .content()
     }
@@ -2853,7 +3051,8 @@ fn requests(
     filter: &str,
 ) -> Result<BTreeMap<i64, StoredRequest>, Error> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, action, task, output, actor, reason, requested_at
+        "SELECT id, action, task, output, actor, reason, requested_at, reason_id, signer,
+                signature
          FROM controls WHERE run_id = ?1 {filter}"
     ))?;
     let rows = stmt.query_map([run_id], |r| {
@@ -2864,6 +3063,9 @@ fn requests(
             actor: r.get(4)?,
             reason: stored_bytes(r, 5)?,
             requested_at: r.get(6)?,
+            reason_id: r.get(7)?,
+            signer: r.get(8)?,
+            signature: r.get(9)?,
         };
         Ok((r.get(0)?, request))
     })?;
@@ -3738,5 +3940,88 @@ mod tests {
         assert!(store.finish_run(&last, "a").unwrap());
         assert_eq!(store.run_state(&run).unwrap(), Some(RunState::Succeeded));
         assert!(!store.claim_run(&run, "b", TTL).unwrap());
+    }
+
+    /// Somebody who knows how the chain is built, which these write as the engine does.
+    #[test]
+    fn what_a_forger_adds_with_a_right_chain_is_not_signed() {
+        let me = Identity::generate().unwrap();
+        let known = Signers::default().with(me.public_key(), None);
+        let verified = |run, request| Transition {
+            run_id: run,
+            task: Some("draft"),
+            attempt: 1,
+            state: TaskState::Verified.as_str(),
+            reason: None,
+            actor: Actor {
+                name: "user:ana",
+                request,
+            },
+            output: None,
+            labels: &[],
+        };
+        let add = |store: &Store, t: &Transition<'_>| {
+            append(&store.conn, &store.run_key(t.run_id).unwrap(), t, &[]).unwrap();
+            assert_eq!(store.verify(t.run_id).unwrap(), None);
+        };
+        let doubt = |store: &Store, run: &str| {
+            let found = store.check_signatures(run, &known).unwrap();
+            found.map(|found| found.why)
+        };
+
+        let (invented, run) = store_with_run();
+        add(&invented, &verified(&run, None));
+        assert_eq!(doubt(&invented, &run), Some(Doubt::Unsigned));
+
+        // Ana did sign something, but it was not an approval.
+        let (reused, run) = store_with_run();
+        let mut reused = reused.signed_by(me.clone());
+        reused
+            .request(&run, Control::Pause, None, "ana", None)
+            .unwrap();
+        add(&reused, &verified(&run, Some(1)));
+        assert_eq!(doubt(&reused, &run), Some(Doubt::Forged));
+
+        // What ana asked for, as if eva had.
+        let (renamed, run) = store_with_run();
+        let mut renamed = renamed.signed_by(me.clone());
+        renamed
+            .request(&run, Control::Pause, None, "ana", None)
+            .unwrap();
+        let paused = |name| Transition {
+            task: None,
+            state: RunState::Paused.as_str(),
+            actor: Actor {
+                name,
+                request: Some(1),
+            },
+            ..verified(&run, None)
+        };
+        add(&renamed, &paused("user:ana"));
+        assert_eq!(doubt(&renamed, &run), None);
+        add(&renamed, &paused("user:eva"));
+        assert_eq!(doubt(&renamed, &run), Some(Doubt::Forged));
+
+        // An end that somebody else signed.
+        let stranger = Identity::generate().unwrap();
+        let (theirs, run) = store_with_run();
+        let mut theirs = theirs.signed_by(stranger.clone());
+        succeed(&mut theirs, &run);
+        let unknown = Doubt::UnknownKey(stranger.public_key());
+        assert_eq!(doubt(&theirs, &run), Some(unknown));
+
+        // A run that ended, with something else after its end.
+        let (ended, run) = store_with_run();
+        let mut ended = ended.signed_by(me.clone());
+        succeed(&mut ended, &run);
+        assert_eq!(doubt(&ended, &run), None);
+        add(
+            &ended,
+            &Transition {
+                actor: Actor::named("scheduler"),
+                ..verified(&run, None)
+            },
+        );
+        assert_eq!(doubt(&ended, &run), Some(Doubt::Forged));
     }
 }

@@ -24,7 +24,7 @@ use crate::channel::{
     self, ChannelError, MAX_FRAME, from_hex, params, read_frame, read_handshake, refused, to_hex,
     write_frame,
 };
-use crate::{Error, keys, user_folder};
+use crate::{Error, Signers, user_folder};
 
 /// The versions of the conversation this build speaks, oldest first.
 const VERSIONS: &[u32] = &[1];
@@ -135,9 +135,7 @@ impl Identity {
     /// only by its owner.
     pub fn at(file: &Path) -> Result<Self, ChannelError> {
         if !file.exists() {
-            let new = Self::generate()?;
-            new.write(file)?;
-            return Ok(new);
+            Self::generate()?.write(file)?;
         }
         let text = Zeroizing::new(std::fs::read_to_string(file)?);
         let secret = from_hex(text.trim()).map(Zeroizing::new);
@@ -152,11 +150,18 @@ impl Identity {
             })
     }
 
+    /// Leaves the file as it is when another process has just made it, and
+    /// nobody ever reads half of one.
     fn write(&self, file: &Path) -> std::io::Result<()> {
         let secret = Zeroizing::new(to_hex(self.0.as_bytes()));
-        let mut out = keys::new_private_file(file)?;
-        writeln!(out, "{}", *secret)?;
-        out.sync_all()
+        // Only its owner can read a temporary file.
+        let mut draft = tempfile::NamedTempFile::new_in(file.parent().unwrap_or(Path::new(".")))?;
+        writeln!(draft, "{}", *secret)?;
+        draft.as_file().sync_all()?;
+        match draft.persist_noclobber(file) {
+            Err(err) if err.error.kind() != std::io::ErrorKind::AlreadyExists => Err(err.error),
+            _ => Ok(()),
+        }
     }
 
     /// Signs `message` for `purpose`, a fixed text that says what it is.
@@ -178,7 +183,10 @@ impl Identity {
     /// The one of the user, in their folder of vetflow.
     pub fn of_user() -> Result<Self, Error> {
         let file = user_folder()?.join("identity");
-        Self::at(&file).map_err(|err| Error::Remote(format!("your key: {err}")))
+        let own = Self::at(&file).map_err(|err| Error::Remote(format!("your key: {err}")))?;
+        // What it signs has to count here also once it is replaced.
+        Signers::remember(own.public_key(), None)?;
+        Ok(own)
     }
 }
 

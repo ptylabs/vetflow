@@ -3073,7 +3073,10 @@ impl<'f> Exec<'f> {
             attempt,
             TaskState::Failed,
             Some(reason),
-            SCHEDULER,
+            Actor {
+                request: actor.request,
+                ..SCHEDULER
+            },
             None,
         )?;
         if task.on_reject == OnReject::Abort {
