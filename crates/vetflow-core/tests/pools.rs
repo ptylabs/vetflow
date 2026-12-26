@@ -220,15 +220,17 @@ fn three_calls(events: &Events, name: &str, pool: Pool, ms: u64) -> Task {
 async fn the_calls_of_a_task_take_turns_that_do_not_count_for_its_timeout() {
     let (store, events) = (TempStore::new(), Events::default());
     let pool = Pool::new("api", 1);
-    // Three calls of 150 ms one after another, in each of two tasks.
+    // Three calls of a second one after another, in each of two tasks. The last one
+    // to end takes six, three of them its own, and the rest of the limit is for a
+    // slow disk.
     let task = |name: &str| {
-        three_calls(&events, name, pool.clone(), 150).timeout(Duration::from_millis(800))
+        three_calls(&events, name, pool.clone(), 1000).timeout(Duration::from_millis(5500))
     };
     let flow = Flow::new("f").task(task("a")).task(task("b"));
     let started = Instant::now();
     let report = engine(&store.0).run(&flow, json!({})).await.unwrap();
     assert_eq!(report.state, RunState::Succeeded, "{report:?}");
-    assert!(started.elapsed() >= Duration::from_millis(900));
+    assert!(started.elapsed() >= Duration::from_secs(6));
     assert_eq!(events.lock().unwrap().len(), 12);
     assert_eq!(most_at_once(&events), 1);
 }
