@@ -92,7 +92,9 @@ struct TaskSpec {
 #[derive(FromPyObject)]
 struct PoolSpec {
     name: String,
-    slots: u32,
+    slots: Option<u32>,
+    starts: Option<u32>,
+    per: f64,
 }
 
 /// The limits of `vf.budget`.
@@ -575,6 +577,17 @@ fn call_hook(
     }
 }
 
+fn pool(spec: PoolSpec) -> PyResult<Pool> {
+    let every = Duration::try_from_secs_f64(spec.per)
+        .map_err(|err| PyValueError::new_err(format!("invalid per: {err}")))?;
+    match (spec.slots, spec.starts) {
+        (Some(slots), None) => Ok(Pool::new(spec.name, slots)),
+        (Some(slots), Some(starts)) => Ok(Pool::new(spec.name, slots).and_rate(starts, every)),
+        (None, Some(starts)) => Ok(Pool::rate(spec.name, starts, every)),
+        (None, None) => Err(PyValueError::new_err("a pool needs slots or starts")),
+    }
+}
+
 fn budget(spec: BudgetSpec) -> PyResult<Budget> {
     let mut budget = Budget::new();
     if let Some(tokens) = spec.tokens {
@@ -675,7 +688,7 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
         task = task.timeout(timeout);
     }
     if let Some(pool) = spec.pool {
-        task = task.pool(Pool::new(pool.name, pool.slots));
+        task = task.pool(self::pool(pool)?);
     }
     if let Some(limits) = spec.budget {
         task = task.budget(budget(limits)?);
@@ -879,10 +892,23 @@ async fn wait_for<T: Send + 'static>(
 /// What an exception does to its task. No retry gives back a budget.
 fn task_error(py: Python<'_>, err: &PyErr) -> TaskError {
     if err.is_instance_of::<BudgetExceeded>(py) {
-        TaskError::fatal(err.to_string())
-    } else {
-        TaskError::msg(err.to_string())
+        return TaskError::fatal(err.to_string());
     }
+    match asked_delay(py, err) {
+        Some(delay) => TaskError::retry_after(err.to_string(), delay),
+        None => TaskError::msg(err.to_string()),
+    }
+}
+
+/// How long a `vf.RetryAfter` asks to wait.
+fn asked_delay(py: Python<'_>, err: &PyErr) -> Option<Duration> {
+    let class = py.import("vetflow").ok()?.getattr("RetryAfter").ok()?;
+    let err = err.value(py);
+    if !err.is_instance(&class).ok()? {
+        return None;
+    }
+    let seconds = err.getattr("seconds").ok()?.extract().ok()?;
+    Duration::try_from_secs_f64(seconds).ok()
 }
 
 /// Cancels a `concurrent.futures.Future` when dropped. Once the future has

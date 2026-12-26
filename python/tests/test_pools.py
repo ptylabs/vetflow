@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from history import vetflow_json
+from history import reasons, vetflow_json
 
 import vetflow as vf
 
@@ -49,9 +49,37 @@ def test_two_runs_share_the_slots_of_a_pool(tmp_path: Path) -> None:
         assert waiting.result().outputs["fetch"] is True
 
 
+def test_a_rate_and_a_retry_after_space_the_calls(tmp_path: Path) -> None:
+    model = vf.pool("model", starts=2, per=0.5)
+    started: list[float] = []
+
+    @vf.task(pool=model, retries=1, retry_delay=60)
+    def ask() -> str:
+        started.append(time.monotonic())
+        if len(started) == 1:
+            raise vf.RetryAfter(0.2, "too many requests")
+        return "answer"
+
+    flow = vf.Flow("ask", [ask], project="pools-test")
+    first = vf.run(flow, store=tmp_path / "runs.db")
+    assert first.ok
+    assert vf.run(flow, store=tmp_path / "runs.db").ok
+    assert started[1] - started[0] >= 0.2
+    # The third start waits until the first one is half a second old.
+    assert started[2] - started[0] > 0.4
+    [reason] = reasons(tmp_path / "runs.db", first.run_id, "ask")
+    assert "RetryAfter: too many requests" in reason
+
+
 def test_a_pool_that_makes_no_sense_is_refused() -> None:
     with pytest.raises(ValueError, match="needs a name"):
         vf.pool("", slots=1)
+    with pytest.raises(ValueError, match="needs slots or starts"):
+        vf.pool("api")
+    with pytest.raises(ValueError, match="per must be above 0"):
+        vf.pool("api", starts=1, per=0)
+    with pytest.raises(ValueError, match="seconds must be 0 or more"):
+        vf.RetryAfter(-1)
     with pytest.raises(ValueError, match="at least 1, not 0"):
         vf.pool("api", slots=0)
     with pytest.raises(TypeError, match=r"pool takes vf.pool\(...\), not 'api'"):
