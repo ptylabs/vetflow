@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/vetflow", "crates/vetflow-core", "crates/vetflow-cli", "crates/vetflow-py"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/ptylabs/vetflow"
@@ -55,8 +55,8 @@ zeroize = "1.9.2"
 wasmtime = { version = "36.0.25", default-features = false, features = ["async", "component-model", "cranelift", "runtime", "std"] }
 wasmtime-wasi = { version = "36.0.25", default-features = false }
 # Same version as [workspace.package]. crates.io needs it to publish the crates.
-vetflow-core = { path = "crates/vetflow-core", version = "0.5.0", default-features = false }
-vetflow-cli = { path = "crates/vetflow-cli", version = "0.5.0" }
+vetflow-core = { path = "crates/vetflow-core", version = "0.6.0", default-features = false }
+vetflow-cli = { path = "crates/vetflow-cli", version = "0.6.0" }
 
 [profile.dev]
 # Backtraces keep their line numbers, and the build folder takes less than half
