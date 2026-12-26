@@ -802,6 +802,12 @@ class Flow:
                 raise TypeError(f"{t!r} is not a task, decorate it with @vf.task")
         names = {t.name for t in self.tasks}
         self._specs = [_Spec(t, names) for t in self.tasks]
+        for spec, t in zip(self._specs, self.tasks, strict=True):
+            if "store" in spec.from_params:
+                raise TypeError(
+                    f"{t.name}: a run parameter cannot be called `store`, which is"
+                    " where vf.run keeps the run"
+                )
         self._schedules: list[ScheduleSpec] = []
         self._on_success = _hook_caller(on_success)
         self._on_failure = _hook_caller(on_failure)
@@ -1127,7 +1133,7 @@ def wait_for(
 
 
 def run(
-    flow: Flow, *, store: str | os.PathLike[str] | None = None, **params: Any
+    flow: Flow, /, *, store: str | os.PathLike[str] | None = None, **params: Any
 ) -> Report:
     """Runs the flow until it ends and returns how it went.
 

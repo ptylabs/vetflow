@@ -227,7 +227,8 @@ are treated as secrets.
 Every channel between vetflow components starts with the same handshake and
 then carries only encrypted, authenticated messages. One protocol, local or
 remote: the Noise Protocol Framework (as in WireGuard), pattern `IK`, through
-the `snow` crate.
+the `snow` crate. [The protocol of programs](protocol.md) has every message of the
+first one.
 
 | Channel | Initiator | Responder | Static keys |
 | --- | --- | --- | --- |
@@ -243,7 +244,7 @@ engine   spawns the task; passes the run public key and the token on fd 3,
          a socket only the task inherits
 task  -> hello: ephemeral key, protocol versions, runner kind, token     (encrypted)
 engine   checks token (unused, this run/task/attempt, not expired) and versions
-engine-> welcome: chosen version, granted permissions                     (encrypted)
+engine-> welcome: chosen version                                          (encrypted)
 engine-> inputs and secrets, only after the handshake completes
 task  -> logs, journal entries, output; every message numbered and authenticated
          channel and token die with the attempt

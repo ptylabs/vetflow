@@ -122,11 +122,7 @@ text = ctx.step("draft", draft, request=prompt)
 let answer: String = ctx
     .step("draft", &prompt, |step| async move {
         let reply = client.ask(&prompt).await?;
-        step.record_usage(Usage {
-            input_tokens: reply.input_tokens,
-            output_tokens: reply.output_tokens,
-            cost: None,
-        });
+        step.record_usage(Usage::tokens(reply.input_tokens, reply.output_tokens));
         Ok(reply.text)
     })
     .await?;

@@ -46,6 +46,7 @@ const VERIFIER: Actor<'static> = Actor::named("verifier");
 /// The actor of an attempt that runs on another machine is this and the name of its worker.
 const WORKER: &str = "worker:";
 
+/// Runs flows and keeps what happens to them in a store.
 #[derive(Clone)]
 pub struct Engine {
     pub(crate) store_path: PathBuf,
@@ -57,6 +58,7 @@ pub struct Engine {
 /// Result of a run. `paused` and `waiting` runs are left for a person to
 /// resume or decide on, and `running` ones were stopped by a shutdown.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RunReport {
     pub run_id: String,
     pub state: RunState,

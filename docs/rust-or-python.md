@@ -18,6 +18,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Tasks that run only [under a condition](conditions.md) | `when`, `after_any`, `after_changed`, `after_verified` | `vf.when`, `vf.any_of`, `vf.changed`, `vf.verified` |
 | Cache, retries with their delay, timeouts | Yes | Yes |
 | [Pools](tasks.md#limits-shared-between-runs) shared between runs | `Task::pool`, `ctx.turn` and `check.turn` | `pool` on a task or a judge, with `vf.pool`, `ctx.turn` and `ctx.turn_async` |
+| Errors that are [not worth a retry](failures.md#retries), or say when to try again | `TaskError::fatal` and `retry_after` | `vf.Fatal` and `vf.RetryAfter` |
 | Resume after a crash | Yes | Yes |
 | A store [in Postgres](store.md#a-store-in-postgres) | With the `postgres` feature | Yes |
 | [Calls that a retry does not repeat](steps.md) | `ctx.step` | `ctx.step` and `ctx.step_async` |
@@ -54,9 +55,8 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Destroying the content of a run | `Store::shred` | `vetflow shred`, which comes with the package |
 
 Choose Rust when the rest of your program is Rust, or when tasks are async and
-you want them to run concurrently without a global interpreter lock. Choose Python when your pipeline code
-and its libraries are Python. The gaps marked "not yet" are features the
-engine already has and the Python API does not expose yet.
+you want them to run concurrently without a global interpreter lock. Choose
+Python when your pipeline code and its libraries are Python.
 
 The two do not have to grow the same way, though. Whatever decides how a run
 behaves, such as states, the cache, retries, verifiers and their policies,

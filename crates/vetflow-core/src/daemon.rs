@@ -471,8 +471,9 @@ mod tests {
     /// The runs given up after one ends with an error of SQLite.
     fn given_up_after(code: std::ffi::c_int) -> HashSet<String> {
         let err = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+        let err = crate::sql::Failure::from(err);
         let mut broken = HashSet::new();
-        let done = Ok(("run".into(), Err(Error::Store(err.into()))));
+        let done = Ok(("run".into(), Err(err.into())));
         finished(done, &mut HashSet::new(), &mut broken);
         broken
     }

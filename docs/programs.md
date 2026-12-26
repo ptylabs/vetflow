@@ -82,9 +82,9 @@ has one in Rust and one in Python, which `componentize-py` builds. The contents 
 component are part of the version of the task. The first attempt compiles it,
 which can take a second or two and counts for the `timeout`.
 
-Limit: neither can receive `vf.Context` or `vf.Feedback`, so they make no
-[steps](steps.md), and a component can have the whole network but not a list of
-hosts.
+Limit: neither can receive `vf.Context` or `vf.Feedback`, and a component can have the
+whole network but not a list of hosts. Neither makes [steps](steps.md) either, except a
+program that speaks [the protocol](protocol.md) itself, with `channel=True`.
 
 In Rust they are `Task::process` and `Task::wasm`, which
 [Runners](design/runners.md) explains.

@@ -93,7 +93,7 @@ pub fn ps(store: &Store, json: bool) -> Result {
             "pid": process.as_ref().and_then(|p| p.pid),
             "since": process.as_ref().map(|p| p.since),
             "detail": process.as_ref().and_then(|p| p.detail.clone()),
-            "next_schedule": next,
+            "next_run": next,
         }));
     }
     if json {

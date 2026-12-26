@@ -59,11 +59,19 @@ class Process:
     env: dict[str, str]
     folder: str | None
     limits: Allow | None
+    channel: bool
 
     def _key(self) -> str:
         """Goes into the version of the task, so another command runs again."""
         limits = vars(self.limits) if self.limits else None
-        return _hash([self.program, self.env, self.folder, limits])
+        parts: list[object] = [
+            self.program,
+            self.env,
+            self.folder,
+            limits,
+            self.channel,
+        ]
+        return _hash(parts)
 
     # What the Rust side reads.
 
@@ -73,14 +81,16 @@ class Process:
 
     @property
     def command(self) -> list[str]:
-        """The program behind ``vetflow shim``, which talks to vetflow for it."""
+        """The program, behind ``vetflow shim`` unless it talks to vetflow itself."""
+        if self.channel:
+            return list(self.program)
         return [sys.executable, "-m", "vetflow", "shim", "--", *self.program]
 
     @property
     def allow(self) -> Allow | None:
         """The limits with what the shim needs to start."""
-        if self.limits is None:
-            return None
+        if self.limits is None or self.channel:
+            return self.limits
         limits = self.limits
         read = (*interpreter_folders(), *limits.read)
         return Allow(read, limits.write, limits.hosts, limits.network)
@@ -128,6 +138,7 @@ def process(
     env: Mapping[str, str] | None = None,
     folder: str | os.PathLike[str] | None = None,
     allow: Allow | None = None,
+    channel: bool = False,
 ) -> Process:
     """A program for the ``runner`` of a task, in any language.
 
@@ -140,12 +151,16 @@ def process(
     not in ``/bin`` or ``/usr/bin``. It runs in ``folder``, or in a new empty one that
     is deleted afterwards. With ``allow``, made with ``vf.allow``, it can only
     reach what that lists, which needs Linux. Programs run on Linux and macOS.
+
+    With ``channel`` the program does not get that document. It speaks the protocol
+    of vetflow on file descriptor 3, and then it can also make steps.
     """
     return Process(
         (os.fspath(program), *args),
         _environment(env),
         None if folder is None else os.fspath(folder),
         _limits(allow),
+        channel,
     )
 
 

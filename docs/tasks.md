@@ -524,7 +524,7 @@ if not report.ok:
 | Field | Holds |
 | --- | --- |
 | `run_id` | The id of the run, which the `vetflow` command accepts |
-| `state` | `succeeded`, `failed` or `cancelled` |
+| `state` | `succeeded`, `failed`, `cancelled`, `waiting` or `paused` |
 | `tasks` | The state of every task, by name |
 | `outputs` | The outputs of the tasks that finished, by name |
 | `ok` | Whether the run succeeded |
@@ -533,6 +533,12 @@ When a script should stop on a failed run, `report.raise_for_failure()`
 raises `vf.RunFailed`, whose message names the run and the tasks that failed,
 and does nothing when the run succeeded. Printing a report gives one line
 with the run id, its state and how many tasks ended in each state.
+
+`vf.run` only raises when it cannot run the flow at all. A mistake in the flow or
+its parameters is a `TypeError` or a `ValueError`, and a run id that is not in the
+store is a `LookupError`. `vf.StoreError` says that the store cannot be reached or
+read, and `vf.RunBusy` that another process is already executing the run. Those two
+are also `RuntimeError`, so a script that caught that before still does.
 
 `vf.run` does not hold a run that has to wait for someone. A run paused from
 the command line comes back as `paused` once its running tasks finish, and a

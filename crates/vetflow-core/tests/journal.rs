@@ -87,11 +87,7 @@ async fn a_call_that_failed_is_made_again() {
         let first = ctx.attempt == 1;
         ctx.step("write", (), |step| async move {
             let text = world.ask("write").await?;
-            step.record_usage(Usage {
-                input_tokens: 10,
-                output_tokens: 5,
-                cost: Some(0.5),
-            });
+            step.record_usage(Usage::tokens(10, 5).with_cost(0.5));
             if first {
                 return Err(TaskError::msg("not JSON"));
             }
@@ -110,11 +106,7 @@ async fn a_call_that_failed_is_made_again() {
     assert_eq!(failed.answer, None);
     // What the failed call cost was paid too.
     let used = open(&store).step_usage(&report.run_id).unwrap();
-    let total = Usage {
-        input_tokens: 20,
-        output_tokens: 10,
-        cost: Some(1.0),
-    };
+    let total = Usage::tokens(20, 10).with_cost(1.0);
     assert_eq!(used, [("agent".to_owned(), total)].into());
 }
 

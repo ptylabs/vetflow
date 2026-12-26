@@ -520,3 +520,64 @@ def test_max_parallel_below_one_is_refused_when_the_flow_is_made(
 ) -> None:
     with pytest.raises(ValueError, match="max_parallel must be at least 1"):
         vf.Flow("f", [extract], max_parallel=max_parallel)
+
+
+def test_a_run_parameter_may_have_any_name_but_the_one_of_the_store(
+    store: Path,
+) -> None:
+    @vf.task
+    def greet(flow: str, self: str) -> str:
+        return f"{flow} {self}"
+
+    report = vf.run(vf.Flow("names", [greet]), store=store, flow="a", self="b")
+    assert report.outputs["greet"] == "a b"
+
+    @vf.task
+    def sales(store: str) -> str:
+        return store
+
+    with pytest.raises(TypeError, match="cannot be called `store`"):
+        vf.Flow("shops", [sales])
+
+
+def test_a_fatal_error_leaves_the_retries_unused(store: Path) -> None:
+    class NoSuchModel(vf.Fatal):
+        pass
+
+    @vf.task(retries=5, retry_delay=3600)
+    def ask() -> str:
+        raise NoSuchModel("gpt-0")
+
+    @vf.task(retries=5, retry_delay=3600)
+    async def ask_async() -> str:
+        raise vf.Fatal("bad key")
+
+    report = vf.run(vf.Flow("ask", [ask, ask_async]), store=store)
+    assert report.tasks == {"ask": "failed", "ask_async": "failed"}
+    assert "NoSuchModel: gpt-0" in failure_reason(store, report.run_id, "ask")
+
+
+def test_a_store_that_cannot_be_used_has_its_own_error(
+    store: Path, tmp_path: Path
+) -> None:
+    flow = vf.Flow("one", [largest])
+    store.write_text("this is not a database, however long it is" * 40)
+    with pytest.raises(vf.StoreError):
+        vf.run(flow, store=store)
+    with pytest.raises(vf.StoreError):
+        vf.run(flow, store=tmp_path / "no" / "such" / "folder" / "x.db")
+    with pytest.raises(LookupError):
+        vf.resume(flow, "01M9QQ7600WE62G7YGN0552WNR", store=tmp_path / "new.db")
+
+
+def test_a_run_that_another_process_executes_has_its_own_error(store: Path) -> None:
+    @vf.task
+    def resumes_itself(ctx: vf.Context) -> str:
+        try:
+            vf.resume(vf.Flow("busy", [resumes_itself]), ctx.run_id, store=store)
+        except vf.RunBusy as err:
+            return str(err)
+        return "it was not busy"
+
+    report = vf.run(vf.Flow("busy", [resumes_itself]), store=store)
+    assert "is being executed by another process" in report.outputs["resumes_itself"]

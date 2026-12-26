@@ -17,6 +17,7 @@ use crate::pool::{Pool, Turn, Turns};
 
 /// What a verifier says about an output.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Verdict {
     Pass,
     /// Rejected, with feedback that says what is wrong.
@@ -66,11 +67,13 @@ impl VerifyCtx {
     }
 
     /// A copy of what takes turns, for code that runs apart from the verifier.
+    #[doc(hidden)]
     pub fn turns(&self) -> Turns {
         self.turns.clone()
     }
 
     /// A copy of the journal, for code that runs apart from the verifier.
+    #[doc(hidden)]
     pub fn journal(&self) -> Journal {
         self.journal.clone()
     }
@@ -109,6 +112,7 @@ impl Meter {
 
 /// Tokens and cost of the model calls of a step.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct Usage {
     pub input_tokens: u32,
     pub output_tokens: u32,
@@ -118,6 +122,21 @@ pub struct Usage {
 }
 
 impl Usage {
+    pub fn tokens(input: u32, output: u32) -> Self {
+        Self {
+            input_tokens: input,
+            output_tokens: output,
+            cost: None,
+        }
+    }
+
+    pub fn with_cost(self, cost: impl Into<Option<f64>>) -> Self {
+        Self {
+            cost: cost.into(),
+            ..self
+        }
+    }
+
     fn add(self, other: Usage) -> Usage {
         let cost = match (self.cost, other.cost) {
             (None, None) => None,
@@ -133,6 +152,7 @@ impl Usage {
 
 /// What happens when a verifier rejects an output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OnReject {
     /// Run the task again unchanged, up to this many more times.
     Retry(u32),
@@ -163,6 +183,7 @@ pub(crate) struct Verifier {
 
 /// One verdict as the store keeps it.
 #[derive(Debug, Clone, serde::Serialize)]
+#[non_exhaustive]
 pub struct VerdictEntry {
     pub seq: i64,
     pub task: String,

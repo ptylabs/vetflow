@@ -446,11 +446,7 @@ async fn show_tells_what_was_rejected_and_what_the_verifiers_cost() {
             .after(["source"])
             .verify("judge", |check| async move {
                 let ask = |step: StepCtx| async move {
-                    step.record_usage(Usage {
-                        input_tokens: 100,
-                        output_tokens: 20,
-                        cost: Some(0.0015),
-                    });
+                    step.record_usage(Usage::tokens(100, 20).with_cost(0.0015));
                     Ok(())
                 };
                 check.step("ask", &*check.output, ask).await?;
@@ -501,11 +497,7 @@ async fn task_lists_the_steps_with_their_time_and_cost() {
     let agent = Task::new("agent", |ctx| async move {
         let plan: String = ctx
             .step("plan", "a trip", |step| async move {
-                step.record_usage(Usage {
-                    input_tokens: 100,
-                    output_tokens: 20,
-                    cost: Some(0.0015),
-                });
+                step.record_usage(Usage::tokens(100, 20).with_cost(0.0015));
                 Ok("by train".to_owned())
             })
             .await?;
@@ -569,11 +561,7 @@ async fn show_tells_what_is_left_of_each_budget() {
     let agent = |name: &str| {
         Task::new(name, |ctx| async move {
             ctx.step("ask", (), |step| async move {
-                step.record_usage(Usage {
-                    input_tokens: 100,
-                    output_tokens: 20,
-                    cost: Some(0.0015),
-                });
+                step.record_usage(Usage::tokens(100, 20).with_cost(0.0015));
                 Ok(json!("by train"))
             })
             .await
@@ -1764,10 +1752,7 @@ async fn event_starts_the_flows_that_wait_for_it() {
     assert_eq!(stdout.trim(), "sent order to the flows of project shop");
     let s = Store::open(&store.0).unwrap();
     let run = loop {
-        let filter = RunFilter {
-            flow: Some("orders"),
-            ..RunFilter::default()
-        };
+        let filter = RunFilter::default().flow("orders");
         let runs = s.runs(5, filter).unwrap();
         if let [run] = &runs[..]
             && run.state == Some(RunState::Succeeded)

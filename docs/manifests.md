@@ -99,6 +99,20 @@ The rest is optional.
 | `output` | `log` by default, or `json` to make stdout the task's output. |
 | `allow` | What the command may reach, on Linux only. Without it, whatever the user can. |
 
+### Completion in the editor
+
+A [JSON Schema](https://ptylabs.github.io/vetflow/manifest.schema.json) describes every
+key. Editors with TOML support from Taplo, such as VS Code with Even Better TOML, use
+it when the first line of a manifest names it, and then they complete the keys and
+mark mistakes while you write.
+
+```toml
+#:schema https://ptylabs.github.io/vetflow/manifest.schema.json
+```
+
+It is a help while writing. `vetflow serve` checks more, such as a task that runs after
+one that does not exist.
+
 ## How the commands run
 
 Each command runs as a [`process` task](design/runners.md) through

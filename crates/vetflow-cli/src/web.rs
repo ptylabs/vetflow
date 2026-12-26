@@ -227,12 +227,10 @@ fn runs(store: &Store, query: &HashMap<String, String>) -> Result<String> {
         (!text.is_empty()).then_some(text)
     };
     let state = given("state").and_then(|state| state.parse::<RunState>().ok());
-    let filter = RunFilter {
-        project: given("project"),
-        flow: given("flow"),
-        state,
-        since: None,
-    };
+    let filter = RunFilter::default()
+        .project(given("project"))
+        .flow(given("flow"))
+        .state(state);
     let runs = store.runs(LISTED_RUNS, filter)?;
     let rows: Vec<Vec<String>> = runs
         .iter()

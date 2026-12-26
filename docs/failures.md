@@ -13,6 +13,7 @@ An attempt fails when the task
 - raises an exception in Python, or returns an error in Rust
 - returns a value that does not match its return type hint
 - takes longer than its `timeout`
+- raises `vf.Fatal`, which is not retried
 - needs a call that its [budget](budgets.md) has no room for, which is not retried
 - panics, in Rust
 - needs a secret that cannot be read
@@ -46,8 +47,18 @@ on.
 The default suits failures that clear up at once, such as a dropped
 connection. A source that answers with a rate limit or restarts for a minute
 needs a longer first wait, or every attempt fails the same way within a
-couple of seconds. Every exception is retried the same way, so there is no way yet to tell
-vetflow that an error is permanent and not worth another attempt.
+couple of seconds. When the source says how long to wait, a task can
+[pass that on](tasks.md#limits-shared-between-runs) with `vf.RetryAfter`.
+
+Some errors come back however many times one tries, such as a wrong key or a page that
+does not exist. Raise `vf.Fatal` for those, or a class of your own that inherits from
+it, and the task fails at once with its retries unused. In Rust it is
+`TaskError::fatal(message)`.
+
+```python
+if answer.status_code == 404:
+    raise vf.Fatal(f"there is no station {station}")
+```
 
 A `timeout` is in seconds in Python and a `Duration` in Rust, and applies to
 each attempt on its own. When it runs out, the attempt fails and the task

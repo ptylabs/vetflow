@@ -1,0 +1,519 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A flow of commands for vetflow",
+  "type": "object",
+  "properties": {
+    "max_parallel": {
+      "description": "How many tasks of a run may run at once, four when left out.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint",
+      "minimum": 0
+    },
+    "name": {
+      "description": "The name of the flow, which is the one of the file when left out.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "on_failure": {
+      "description": "A command to run when a run fails.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "on_success": {
+      "description": "A command to run when a run ends well.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "on_waiting": {
+      "description": "A command to run when all that a run has left waits for a person.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "project": {
+      "description": "The project of the flow, which is the one of the served folder when left out.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schedule": {
+      "description": "When runs start, each entry on its own.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ScheduleEntry"
+      }
+    },
+    "task": {
+      "description": "The tasks of the flow.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/TaskEntry"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "AfterEntry": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "description": "Starts one run for every so many of them.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "delay": {
+          "description": "How long to wait after the last of them ends.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Age"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "flow": {
+          "description": "The flow whose runs it follows.",
+          "type": "string"
+        },
+        "outcome": {
+          "description": "How those runs have to end to count.",
+          "$ref": "#/$defs/OutcomeEntry"
+        },
+        "project": {
+          "description": "The project of that flow, which is this one when left out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "flow"
+      ]
+    },
+    "Age": {
+      "description": "A number and its unit, `s`, `m`, `h`, `d` or `w`, such as `30m`.",
+      "type": "string",
+      "pattern": "^\\d+[smhdw]$"
+    },
+    "AllowEntry": {
+      "type": "object",
+      "properties": {
+        "hosts": {
+          "description": "The hosts it can reach with https, such as `example.com:443`.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "network": {
+          "description": "Opens every host.",
+          "type": "boolean",
+          "default": false
+        },
+        "read": {
+          "description": "Files and folders it can read and run.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "write": {
+          "description": "Files and folders it can also change.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "OutcomeEntry": {
+      "type": "string",
+      "enum": [
+        "succeeded",
+        "failed",
+        "ended"
+      ]
+    },
+    "OutputEntry": {
+      "type": "string",
+      "enum": [
+        "log",
+        "json"
+      ]
+    },
+    "OverlapEntry": {
+      "type": "string",
+      "enum": [
+        "skip",
+        "wait",
+        "allow"
+      ]
+    },
+    "PoolEntry": {
+      "type": "object",
+      "properties": {
+        "every": {
+          "description": "The time that `starts` is for, a minute when left out.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Age"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "description": "The name of the pool, the same in every flow that shares it.",
+          "type": "string"
+        },
+        "slots": {
+          "description": "How many tasks may hold it at once.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "starts": {
+          "description": "How many may start in the time of `every`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "ScheduleEntry": {
+      "type": "object",
+      "properties": {
+        "after": {
+          "description": "Starts a run after the runs of another flow.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AfterEntry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "description": "A single time, such as `2027-01-15T09:00`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cron": {
+          "description": "A cron expression with five fields, or six when the first is seconds.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "event": {
+          "description": "Starts a run for each event with this name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "every": {
+          "description": "Starts a run each time this much has gone by.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Age"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files": {
+          "description": "Starts a run when files that match this pattern appear or change.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interval": {
+          "description": "Gives each run the two ends of the time it covers.",
+          "type": "boolean",
+          "default": false
+        },
+        "max_runs": {
+          "description": "Ends the schedule after this many runs.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "on_overlap": {
+          "description": "What to do when the flow still has a run going.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OverlapEntry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "params": {
+          "description": "The parameters of the runs it starts.",
+          "type": "object",
+          "additionalProperties": true,
+          "default": {}
+        },
+        "settle": {
+          "description": "How long those files have to stay the same, two seconds when left out.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Age"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "since": {
+          "description": "Whether `every` counts from the start of the last run or from its end.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SinceEntry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tz": {
+          "description": "The IANA time zone of the times here.",
+          "type": "string",
+          "default": "UTC"
+        },
+        "until": {
+          "description": "The last day or time at which it starts a run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "until_succeeded": {
+          "description": "Ends the schedule once this many runs have succeeded.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "SinceEntry": {
+      "description": "Where the time of `every` counts from.",
+      "type": "string",
+      "enum": [
+        "start",
+        "end"
+      ]
+    },
+    "TaskEntry": {
+      "type": "object",
+      "properties": {
+        "after": {
+          "description": "The tasks that must finish first.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "allow": {
+          "description": "What the command may reach, on Linux only. Without it, whatever the user can.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AllowEntry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "approve": {
+          "description": "Who has to approve the output before it counts.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cache": {
+          "description": "Answers from the cache when the command and its inputs are the same.",
+          "type": "boolean",
+          "default": false
+        },
+        "cmd": {
+          "description": "The program and its arguments, never through a shell.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "dir": {
+          "description": "The folder to run in, which starts at the one of the manifest.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "env": {
+          "description": "The variables of the command, whose environment is otherwise empty.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "name": {
+          "description": "The name of the task, which no other one of the flow has.",
+          "type": "string"
+        },
+        "output": {
+          "description": "Whether what the command prints goes to the log or is its output, as JSON.",
+          "$ref": "#/$defs/OutputEntry"
+        },
+        "pool": {
+          "description": "A limit shared with other runs.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PoolEntry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retries": {
+          "description": "How many times to try again after a failure.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "retry_delay": {
+          "description": "The wait before the first retry, which doubles after each one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Age"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timeout": {
+          "description": "The longest time that an attempt may take.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Age"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "wait_for": {
+          "description": "Waits for an event in place of running a command.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitEntry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "WaitEntry": {
+      "type": "object",
+      "properties": {
+        "event": {
+          "description": "The name of the event, whose data is the output of the task.",
+          "type": "string"
+        },
+        "key": {
+          "description": "A parameter of the run, or a task before this one, that the key of the event\nhas to be equal to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "within": {
+          "description": "Fails the task when no event comes in this time.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Age"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "event"
+      ]
+    }
+  }
+}

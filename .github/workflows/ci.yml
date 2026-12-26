@@ -93,11 +93,27 @@ jobs:
       - uses: actions/checkout@v7
       - run: python3 scripts/check.py spec
 
+  # Whether a new version number says what changed in the Rust API. Between
+  # releases it has nothing to do.
+  semver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The last release is found by its tag.
+          fetch-depth: 0
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+      - run: python3 scripts/check.py semver
+
   # Fails unless every job above succeeded. A skipped or cancelled job fails it
   # too, so a new job only has to be added to `needs` to become required.
   gate:
     if: always()
-    needs: [docs, rust, deny, python, postgres, installed, spec]
+    needs: [docs, rust, deny, python, postgres, installed, spec, semver]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

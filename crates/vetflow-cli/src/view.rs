@@ -360,17 +360,11 @@ mod tests {
     use super::*;
 
     fn entry(seq: i64, task: Option<&str>, attempt: u32, state: &str, at: i64) -> HistoryEntry {
-        HistoryEntry {
-            seq,
-            task: task.map(Into::into),
-            attempt,
-            state: state.into(),
-            reason: None,
-            actor: "scheduler".into(),
-            output: None,
-            labels: Vec::new(),
-            at,
-        }
+        let entry = serde_json::json!({
+            "seq": seq, "task": task, "attempt": attempt, "state": state,
+            "actor": "scheduler", "labels": [], "at": at,
+        });
+        serde_json::from_value(entry).unwrap()
     }
 
     /// `load` over a list, with `instances` of them, before `report`.
@@ -444,9 +438,10 @@ mod tests {
 
     #[test]
     fn counts_the_instances_that_a_task_spawned_and_not_the_withdrawn_ones() {
-        let by_plan = |task: &str, attempt, state: &str| HistoryEntry {
-            actor: "task:plan".into(),
-            ..entry(9, Some(task), attempt, state, 0)
+        let by_plan = |task: &str, attempt, state: &str| {
+            let mut entry = entry(9, Some(task), attempt, state, 0);
+            entry.actor = "task:plan".into();
+            entry
         };
         let history = [
             entry(1, Some("plan"), 0, "pending", 0),

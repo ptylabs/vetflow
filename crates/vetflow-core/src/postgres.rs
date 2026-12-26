@@ -21,7 +21,7 @@ use rustls::crypto::ring;
 use rustls_platform_verifier::BuilderVerifierExt as _;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-use crate::sql::{BUSY_TIMEOUT, Result, Row, StoreError, Value};
+use crate::sql::{BUSY_TIMEOUT, Failure, Result, Row, Value};
 
 /// The schema that holds the tables when the location does not name one.
 const DEFAULT_SCHEMA: &str = "vetflow";
@@ -57,7 +57,7 @@ impl Server {
                     let _ = opened.send(Err(err));
                 }
             })
-            .map_err(|err| StoreError::Other(format!("cannot start a thread: {err}")))?;
+            .map_err(|err| Failure::Other(format!("cannot start a thread: {err}")))?;
         open.recv().map_err(|_| stopped())??;
         Ok(Self { orders })
     }
@@ -145,8 +145,8 @@ impl Server {
     }
 }
 
-fn stopped() -> StoreError {
-    StoreError::Other("the connection to Postgres stopped".into())
+fn stopped() -> Failure {
+    Failure::Other("the connection to Postgres stopped".into())
 }
 
 /// Whether an error says that the server was too busy or could not be reached, which
@@ -212,7 +212,7 @@ impl Place {
             }
         }
         if !is_plain_name(schema) {
-            return Err(StoreError::Other(format!(
+            return Err(Failure::Other(format!(
                 "`{schema}` cannot be the schema of a store, use lower case letters, digits and _"
             )));
         }
@@ -271,7 +271,7 @@ fn tls() -> Result<ClientConfig> {
     // The other provider is a C library, see `telemetry.rs`.
     #[expect(deprecated)]
     let crypto = Arc::new(ring::default_provider());
-    let failed = |err| StoreError::Other(format!("TLS: {err}"));
+    let failed = |err| Failure::Other(format!("TLS: {err}"));
     Ok(ClientConfig::builder_with_provider(crypto)
         .with_safe_default_protocol_versions()
         .map_err(failed)?
@@ -380,7 +380,7 @@ impl Session {
     fn commit(&mut self) -> Result<()> {
         if self.transaction == Transaction::Failed {
             self.roll_back()?;
-            return Err(StoreError::Other(
+            return Err(Failure::Other(
                 "a transaction with a failed statement cannot be committed".into(),
             ));
         }
@@ -426,7 +426,7 @@ impl Session {
             .prepared(sql)
             .and_then(|statement| self.client.execute(&statement, &values));
         let changed = self.noting(done)?;
-        usize::try_from(changed).map_err(|err| StoreError::Other(err.to_string()))
+        usize::try_from(changed).map_err(|err| Failure::Other(err.to_string()))
     }
 
     fn rows(&mut self, sql: &str, values: Vec<Value>) -> Result<Vec<Row>> {
@@ -541,7 +541,14 @@ mod tests {
     #[test]
     fn only_a_server_of_this_machine_is_used_without_tls() {
         let mode = |location: &str| Place::parse(location).unwrap().config.get_ssl_mode();
-        for near in ["localhost", "127.0.0.1", "[::1]", "%2Frun%2Fpostgresql"] {
+        for near in [
+            "localhost",
+            "127.0.0.1",
+            "[::1]",
+            // The folder of a socket, which Windows does not have.
+            #[cfg(unix)]
+            "%2Frun%2Fpostgresql",
+        ] {
             assert_eq!(
                 mode(&format!("postgres://me@{near}/db")),
                 SslMode::Prefer,

@@ -490,7 +490,8 @@ With `--json` every command prints JSON instead of a table, a list of runs for
 `runs`, and an object with the run, its parameters and its tasks for `show`,
 or with the history and the output for `task`. Times are in Unix
 milliseconds. `watch` and `logs` print one JSON object per line instead, so
-their output can be read while it is still coming.
+their output can be read while it is still coming. [The output of --json](json.md) has
+every field of every command, and the exit codes.
 
 ```sh
 vetflow runs --json --flow report --limit 1 | jq -r '.[0].state'

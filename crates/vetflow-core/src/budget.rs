@@ -22,6 +22,7 @@ use crate::{HistoryEntry, TaskError, TaskState, Usage};
 /// let budget = Budget::new().tokens(200_000).cost(0.50).steps(20);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+#[non_exhaustive]
 pub struct Budget {
     pub(crate) tokens: Option<u64>,
     pub(crate) cost: Option<f64>,
@@ -99,6 +100,7 @@ fn optional_millis<S: Serializer>(time: &Option<Duration>, to: S) -> Result<S::O
 
 /// What was used of a [`Budget`].
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+#[non_exhaustive]
 pub struct Spent {
     pub tokens: u64,
     pub cost: f64,
@@ -139,6 +141,7 @@ impl Spent {
 
 /// The budget of a task or a run as the store keeps it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct BudgetEntry {
     /// The task, an instance of one or a flow inside the run, or `None` for
     /// the whole run.

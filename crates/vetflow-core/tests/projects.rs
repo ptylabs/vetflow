@@ -79,14 +79,7 @@ async fn runs_are_listed_with_their_project_and_filtered_by_it() {
         ]
     );
     let only_weather = s
-        .runs(
-            10,
-            RunFilter {
-                project: Some("weather"),
-                flow: Some("etl"),
-                ..RunFilter::default()
-            },
-        )
+        .runs(10, RunFilter::default().project("weather").flow("etl"))
         .unwrap();
     assert_eq!(only_weather.len(), 1);
     assert_eq!(only_weather[0].id, weather.run_id);
@@ -143,17 +136,11 @@ async fn one_daemon_runs_the_schedules_of_same_named_flows_in_two_projects() {
 
     let s = Store::open(&store.0).unwrap();
     let succeeded = |project: &str| {
-        s.runs(
-            100,
-            RunFilter {
-                project: Some(project),
-                ..RunFilter::default()
-            },
-        )
-        .unwrap()
-        .iter()
-        .filter(|r| r.state == Some(RunState::Succeeded))
-        .count()
+        s.runs(100, RunFilter::default().project(project))
+            .unwrap()
+            .iter()
+            .filter(|r| r.state == Some(RunState::Succeeded))
+            .count()
     };
     for _ in 0..500 {
         if succeeded("weather") >= 1 && succeeded("sales") >= 1 {

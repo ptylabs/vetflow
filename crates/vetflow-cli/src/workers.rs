@@ -99,15 +99,11 @@ mod tests {
     fn the_state_says_whether_a_worker_can_take_more_and_be_turned_off() {
         let state = |retired, running, slots| {
             let running = vec!["run/task".to_owned(); running];
-            state(&WorkerEntry {
-                name: "ann".into(),
-                address: "127.0.0.1:8402".into(),
-                takes: vec!["gpu".into()],
-                slots,
-                running,
-                seen_at: 0,
-                retired,
-            })
+            let worker = serde_json::json!({
+                "name": "ann", "address": "127.0.0.1:8402", "takes": ["gpu"], "slots": slots,
+                "running": running, "seen_at": 0, "retired": retired,
+            });
+            state(&serde_json::from_value(worker).unwrap())
         };
         assert_eq!(state(false, 0, 2), "free");
         assert_eq!(state(false, 1, 2), "free");

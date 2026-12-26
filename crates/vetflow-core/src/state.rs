@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 /// State of one task inside a run. Stored as the `state` of a transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TaskState {
     /// Waiting for its dependencies, a free slot or a retry backoff.
     Pending,
@@ -25,6 +26,7 @@ pub enum TaskState {
 
 /// State of a whole run. Stored as a transition with no task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum RunState {
     Running,
     Paused,

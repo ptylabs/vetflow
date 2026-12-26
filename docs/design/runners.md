@@ -19,7 +19,7 @@ everything the process can.
 ## Process tasks
 
 ```rust
-use vetflow_core::{Process, SecretRef, Task};
+use vetflow::{Process, SecretRef, Task};
 
 let notify = Task::process("notify", Process::new("node").arg("notify.js").dir("/srv/app"))
     .after(["publish"])
@@ -40,7 +40,8 @@ for this attempt only. The program then opens a Noise handshake towards that
 key and presents the token, and only after the handshake do the inputs and
 the secrets travel, encrypted. The program answers with log lines and ends
 with its output or an error. [Security](../security.md#8-handshake-and-channels)
-describes the protocol.
+describes what it protects, and [The protocol of programs](../protocol.md) has every
+message, to write a client in another language.
 
 A program that does not complete the handshake within five seconds, presents
 another token or speaks no common protocol version fails the attempt with a
@@ -57,7 +58,7 @@ those it starts, can then reach only what is listed, the folder it was given
 for the attempt and the programs and libraries of the system.
 
 ```rust
-use vetflow_core::{Allow, Process, Task};
+use vetflow::{Allow, Process, Task};
 
 let resize = Task::process(
     "resize",
@@ -154,7 +155,7 @@ is the empty one of the task plus what `.env()` sets, so `PATH` usually needs
 setting for the shim to find `node` or `python`.
 
 A Rust program can speak the channel itself with
-`vetflow_core::channel::connect_inherited`, and then send log lines and its
+`vetflow::channel::connect_inherited`, and then send log lines and its
 output as messages without a shim in between. `Channel::step` gives it
 [steps](../steps.md) too, so a retry does not repeat the calls that an earlier
 attempt already made. It makes one step at a time. A program behind the shim has

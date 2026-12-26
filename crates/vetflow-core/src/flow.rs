@@ -104,6 +104,7 @@ impl fmt::Display for TaskError {
 }
 
 /// What a task body receives.
+#[non_exhaustive]
 pub struct TaskCtx {
     pub run_id: String,
     pub task: String,
@@ -167,6 +168,7 @@ impl TaskCtx {
     }
 
     /// A copy of the logger, for code that runs apart from the body.
+    #[doc(hidden)]
     pub fn logger(&self) -> Logger {
         self.logger.clone()
     }
@@ -195,6 +197,7 @@ impl TaskCtx {
     }
 
     /// A copy of what reads other runs, for code that runs apart from the body.
+    #[doc(hidden)]
     pub fn earlier_runs(&self) -> EarlierRuns {
         self.earlier.clone()
     }
@@ -226,6 +229,7 @@ impl TaskCtx {
     }
 
     /// A copy of what takes turns, for code that runs apart from the body.
+    #[doc(hidden)]
     pub fn turns(&self) -> Turns {
         self.turns.clone()
     }
@@ -239,6 +243,7 @@ impl TaskCtx {
     }
 
     /// A copy of the spawner, for code that runs apart from the body.
+    #[doc(hidden)]
     pub fn spawner(&self) -> Spawner {
         self.spawner.clone()
     }
@@ -257,6 +262,7 @@ pub(crate) type TaskFn = Arc<dyn Fn(TaskCtx) -> TaskFuture + Send + Sync>;
 
 /// When a task runs, given how its dependencies ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum RunIf {
     /// Every dependency succeeded.
     #[default]

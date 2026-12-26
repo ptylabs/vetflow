@@ -13,6 +13,7 @@ use rusqlite::types::{FromSql, ValueRef};
 
 use rusqlite::{ErrorCode, params_from_iter};
 
+use crate::Error;
 use crate::location::is_server;
 
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -21,63 +22,72 @@ const KEPT_STATEMENTS: usize = 256;
 
 /// What the database answered instead of doing what it was asked for.
 #[derive(Debug)]
-#[non_exhaustive]
-pub enum StoreError {
-    Sqlite(rusqlite::Error),
-    #[cfg(feature = "postgres")]
-    Postgres(postgres::Error),
-    Other(String),
-}
+pub struct StoreError(Failure);
 
 impl StoreError {
     /// Whether it passes, because somebody else was writing for too long or the
     /// server could not be reached.
     pub fn is_busy(&self) -> bool {
-        match self {
-            Self::Sqlite(err) => err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy),
+        match &self.0 {
+            Failure::Sqlite(err) => err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy),
             #[cfg(feature = "postgres")]
-            Self::Postgres(err) => crate::postgres::is_busy(err),
-            Self::Other(_) => false,
+            Failure::Postgres(err) => crate::postgres::is_busy(err),
+            Failure::Other(_) => false,
         }
     }
 }
 
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Sqlite(err) => err.fmt(f),
+        match &self.0 {
+            Failure::Sqlite(err) => err.fmt(f),
             #[cfg(feature = "postgres")]
-            Self::Postgres(err) => f.write_str(&crate::postgres::describe(err)),
-            Self::Other(why) => f.write_str(why),
+            Failure::Postgres(err) => f.write_str(&crate::postgres::describe(err)),
+            Failure::Other(why) => f.write_str(why),
         }
     }
 }
 
 impl std::error::Error for StoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Sqlite(err) => err.source(),
+        match &self.0 {
+            Failure::Sqlite(err) => err.source(),
             #[cfg(feature = "postgres")]
-            Self::Postgres(err) => err.source(),
-            Self::Other(_) => None,
+            Failure::Postgres(err) => err.source(),
+            Failure::Other(_) => None,
         }
     }
 }
 
-impl From<rusqlite::Error> for StoreError {
+/// The same with the types of each database, which programs that use vetflow do not see.
+#[derive(Debug)]
+pub(crate) enum Failure {
+    Sqlite(rusqlite::Error),
+    #[cfg(feature = "postgres")]
+    Postgres(postgres::Error),
+    Other(String),
+}
+
+impl From<rusqlite::Error> for Failure {
     fn from(err: rusqlite::Error) -> Self {
         Self::Sqlite(err)
     }
 }
 
 #[cfg(feature = "postgres")]
-impl From<postgres::Error> for StoreError {
+impl From<postgres::Error> for Failure {
     fn from(err: postgres::Error) -> Self {
         Self::Postgres(err)
     }
 }
 
-pub(crate) type Result<T> = std::result::Result<T, StoreError>;
+impl From<Failure> for Error {
+    fn from(failure: Failure) -> Self {
+        Self::Store(StoreError(failure))
+    }
+}
+
+pub(crate) type Result<T> = std::result::Result<T, Failure>;
 
 /// What a statement takes in the place of `?1`.
 pub(crate) trait Param {
@@ -99,7 +109,7 @@ impl Param for u32 {
 impl Param for u64 {
     fn value(&self) -> Result<ValueRef<'_>> {
         let number = i64::try_from(*self);
-        let too_large = |_| StoreError::Other(format!("{self} is too large for the store"));
+        let too_large = |_| Failure::Other(format!("{self} is too large for the store"));
         number.map(ValueRef::Integer).map_err(too_large)
     }
 }
@@ -208,11 +218,7 @@ impl Row {
     }
 
     /// The error of a column that does not hold what it should.
-    pub fn unlike(
-        &self,
-        i: usize,
-        why: impl std::error::Error + Send + Sync + 'static,
-    ) -> StoreError {
+    pub fn unlike(&self, i: usize, why: impl std::error::Error + Send + Sync + 'static) -> Failure {
         let kind = self
             .0
             .get(i)
@@ -238,7 +244,7 @@ pub(crate) trait Optional<T> {
 impl<T> Optional<T> for Result<T> {
     fn optional(self) -> Result<Option<T>> {
         match self {
-            Err(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows)) => Ok(None),
+            Err(Failure::Sqlite(rusqlite::Error::QueryReturnedNoRows)) => Ok(None),
             found => found.map(Some),
         }
     }
@@ -266,13 +272,13 @@ impl Connection {
     fn connect(location: &Path) -> Result<Self> {
         let location = location
             .to_str()
-            .ok_or_else(|| StoreError::Other("the location of the store is not text".into()))?;
+            .ok_or_else(|| Failure::Other("the location of the store is not text".into()))?;
         crate::postgres::Server::connect(location).map(Self::Postgres)
     }
 
     #[cfg(not(feature = "postgres"))]
     fn connect(_: &Path) -> Result<Self> {
-        Err(StoreError::Other(
+        Err(Failure::Other(
             "this vetflow was built without the `postgres` feature".into(),
         ))
     }
@@ -421,7 +427,7 @@ impl Connection {
     /// Limit: in a file, when another connection is reading at that moment, it stays
     /// in the write-ahead log until a later checkpoint. The write-ahead log and the
     /// backups of a Postgres server are out of reach from here.
-    pub fn for_good<T, E: From<StoreError>>(
+    pub fn for_good<T, E: From<Failure>>(
         &self,
         delete: impl FnOnce() -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
@@ -432,7 +438,7 @@ impl Connection {
         match self {
             Self::Sqlite(sqlite) => sqlite
                 .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-                .map_err(StoreError::from)?,
+                .map_err(Failure::from)?,
             #[cfg(feature = "postgres")]
             Self::Postgres(server) => server.forget_deleted()?,
         }
@@ -455,11 +461,14 @@ fn enable_wal(sqlite: &rusqlite::Connection) -> Result<()> {
     let deadline = Instant::now() + BUSY_TIMEOUT;
     loop {
         let switched = sqlite.pragma_update(None, "journal_mode", "wal");
-        match switched.map_err(StoreError::from) {
-            Err(err) if err.is_busy() && Instant::now() < deadline => {
+        match switched {
+            Err(err)
+                if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline =>
+            {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            switched => return switched,
+            switched => return Ok(switched?),
         }
     }
 }
@@ -471,7 +480,7 @@ fn owned(params: &impl Params) -> Result<Vec<Value>> {
     let owned = params.values()?.into_iter().map(owned);
     owned
         .collect::<std::result::Result<_, FromSqlError>>()
-        .map_err(|err| StoreError::Other(err.to_string()))
+        .map_err(|err| Failure::Other(err.to_string()))
 }
 
 pub(crate) struct Statement<'c> {

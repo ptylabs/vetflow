@@ -46,7 +46,7 @@ pub fn backfill(
         }
         let mut still = Vec::new();
         for i in running {
-            let Covered { interval, run } = &mut intervals[i];
+            let Covered { interval, run, .. } = &mut intervals[i];
             let Some((run_id, state)) = run else {
                 continue;
             };

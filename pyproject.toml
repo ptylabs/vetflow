@@ -42,6 +42,8 @@ dev = [
     # Builds the component in Python of examples/components.
     "componentize-py>=0.26,<0.27",
     "mypy>=1.18",
+    # For the client of examples/protocol.
+    "noiseprotocol>=0.3.1",
     "openai>=1.40,<4",
     "pytest>=8",
     "pytest-cov>=6",
@@ -79,7 +81,7 @@ target-version = "py311"
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.mypy]
-files = ["python/vetflow", "examples/*.py", "examples/components/flow.py"]
+files = ["python/vetflow", "examples/*.py", "examples/components/flow.py", "examples/protocol/client.py"]
 mypy_path = ["examples/summaries"]
 strict = true
 
@@ -90,6 +92,10 @@ disallow_any_generics = false
 warn_return_any = false
 # The function of a task that a program runs has no body.
 disable_error_code = ["empty-body"]
+
+[[tool.mypy.overrides]]
+module = ["noise.*"]
+ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = ["replay"]

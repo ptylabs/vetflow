@@ -43,6 +43,7 @@ pub struct Backfill {
 
 /// One interval of a [`Backfill`], and the params of its run.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Interval {
     pub start: String,
     pub end: String,
@@ -51,6 +52,7 @@ pub struct Interval {
 
 /// An interval of a backfill with the run that covers it so far, if any.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Covered {
     pub interval: Interval,
     pub run: Option<(String, RunState)>,

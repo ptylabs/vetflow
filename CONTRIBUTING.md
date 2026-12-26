@@ -115,9 +115,8 @@ python3 scripts/check.py rust deny
 
 It needs the Rust toolchain, [uv](https://docs.astral.sh/uv/), Node.js for
 `npx`, Java 11 or newer for the TLA+ models, and the tools from
-`cargo install cargo-deny cargo-llvm-cov mdbook`.
-Turn on the
-pre-push hook once per clone, so a push that would fail CI stops on your
+`cargo install cargo-deny cargo-llvm-cov cargo-semver-checks mdbook`. Turn on
+the pre-push hook once per clone, so a push that would fail CI stops on your
 machine:
 
 ```sh
@@ -149,6 +148,14 @@ The `postgres` group runs the tests of the engine and the command line with thei
 stores in a Postgres server, which it starts with Docker and throws away. Without Docker
 it is skipped, and it uses the server that `VETFLOW_TEST_POSTGRES` names when it is set. A
 test that looks inside the file of a store asks for one with `TempStore::in_file`.
+
+The `semver` group compares the Rust API with the last release once the version
+number has changed, and fails when the number promises less than what changed.
+Before 1.0 a patch version must keep every program building, and a minor one may
+break it. `vetflow-core` keeps the same promise as `vetflow`, since that crate
+hands out its types. What is left out of the documentation with `#[doc(hidden)]`
+exists for the Python package and the command line, and may change at any time.
+So may the library inside `vetflow-cli`.
 
 Pull requests merge only when the `gate` check is green and the branch is up
 to date with `main`. The `gate` job passes only when every other CI job
