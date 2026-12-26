@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from history import vetflow_json
 
 import vetflow as vf
 
@@ -229,3 +230,49 @@ def test_a_served_flow_is_run_from_the_terminal(tmp_path: Path) -> None:
     assert finished.returncode == 0, finished.stderr
     assert "greet  done" in finished.stdout
     assert [r["state"] for r in runs(store)] == ["succeeded"]
+
+
+def test_a_task_ends_its_schedule_from_python(tmp_path: Path) -> None:
+    script = tmp_path / "flows.py"
+    script.write_text(
+        textwrap.dedent(
+            """
+            import sys
+            import vetflow as vf
+
+            @vf.task
+            def collect(ctx: vf.Context) -> str:
+                ctx.end_schedule()
+                return "that was all"
+
+            study = vf.Flow("study", [collect], project="serve-test")
+            study.schedule("* * * * * *", until="2999-12-31", max_runs=9)
+            vf.serve([study], store=sys.argv[1])
+            """
+        )
+    )
+    store = tmp_path / "runs.db"
+    child = start(script, store, "quick")
+
+    def ended() -> bool:
+        if not runs(store):
+            return False
+        [schedule] = vetflow_json(store, "schedules")
+        return "ended by `collect`" in (schedule["ended_why"] or "")
+
+    wait_for(ended, timeout=20)
+    child.send_signal(signal.SIGTERM)
+    _, stderr = child.communicate(timeout=20)
+    assert child.returncode == 0, stderr
+
+
+def test_an_end_that_makes_no_sense_is_refused() -> None:
+    @vf.task
+    def collect() -> None: ...
+
+    flow = vf.Flow("study", [collect], project="serve-test")
+    with pytest.raises(ValueError, match="max_runs must be at least 1"):
+        flow.schedule("0 3 * * *", max_runs=0)
+    flow.schedule("0 3 * * *", until="next spring")
+    with pytest.raises(ValueError, match="`next spring` is not a day or a time"):
+        vf.serve([flow])

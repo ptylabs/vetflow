@@ -159,6 +159,9 @@ struct ScheduleSpec {
     params: String,
     overlap: String,
     interval: bool,
+    until: Option<String>,
+    max_runs: Option<u32>,
+    until_succeeded: Option<u32>,
 }
 
 /// A secret value for a task body. Its `repr` and `str` are redacted and it
@@ -220,6 +223,10 @@ impl Attempt {
         self.spawner
             .spawn(task, input)
             .map_err(|err| PyRuntimeError::new_err(err.to_string()))
+    }
+
+    fn end_schedule(&self) {
+        self.spawner.end_schedule();
     }
 
     fn begin(&self, py: Python<'_>, name: &str, request: &str) -> PyResult<Py<PyAny>> {
@@ -621,12 +628,20 @@ fn schedule(spec: &ScheduleSpec) -> PyResult<Schedule> {
         }
     };
     let schedule = Schedule::cron(&spec.cron, &spec.tz).map_err(to_py_err)?;
-    let schedule = schedule.params(params).on_overlap(overlap);
-    Ok(if spec.interval {
-        schedule.interval()
-    } else {
-        schedule
-    })
+    let mut schedule = schedule.params(params).on_overlap(overlap);
+    if spec.interval {
+        schedule = schedule.interval();
+    }
+    if let Some(last) = &spec.until {
+        schedule = schedule.until(last).map_err(to_py_err)?;
+    }
+    if let Some(runs) = spec.max_runs {
+        schedule = schedule.max_runs(runs);
+    }
+    if let Some(times) = spec.until_succeeded {
+        schedule = schedule.until_succeeded(times);
+    }
+    Ok(schedule)
 }
 
 fn task(spec: TaskSpec) -> PyResult<Task> {

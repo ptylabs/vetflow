@@ -19,6 +19,7 @@ class Calls:
 
 class Attempt:
     def spawn(self, task: str, input: str) -> None: ...
+    def end_schedule(self) -> None: ...
     def begin(self, name: str, request: str) -> str | OpenStep: ...
 
 class OpenStep:
@@ -137,6 +138,9 @@ class _ScheduleSpec(Protocol):
     params: str
     overlap: str
     interval: bool
+    until: str | None
+    max_runs: int | None
+    until_succeeded: int | None
 
 class _BackfillSpec(Protocol):
     @property

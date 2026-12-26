@@ -96,6 +96,15 @@ class Context:
         name = task.name if isinstance(task, Task) else task
         self._attempt.spawn(name, _json_text(input, f"the input for {name}"))
 
+    def end_schedule(self) -> None:
+        """Ends the schedule that started this run, for a flow whose work is done.
+
+        It takes effect once this attempt succeeds, and the run goes on as usual.
+        ``vetflow schedules --restart`` begins it again. A run that no schedule
+        started has nothing to end.
+        """
+        self._attempt.end_schedule()
+
     @overload
     def step(
         self, name: str, call: Callable[[], Any], *, request: Any = None
@@ -668,6 +677,9 @@ class Flow:
         params: dict[str, Any] | None = None,
         on_overlap: Literal["skip", "wait", "allow"] = "skip",
         interval: bool = False,
+        until: date | str | None = None,
+        max_runs: int | None = None,
+        until_succeeded: int | None = None,
     ) -> Flow:
         """Starts a run whenever ``cron`` comes due in the time zone ``tz``,
         while ``vf.serve`` runs the flow. ``params`` are the run parameters.
@@ -680,6 +692,12 @@ class Flow:
         With ``interval`` each run also gets the params ``interval_start`` and
         ``interval_end``, the time the schedule came due before and this time,
         in the form that ``vf.backfill`` gives them.
+
+        A schedule goes on for ever unless something ends it, whichever comes
+        first. ``until`` is its last day, or a time with a ``datetime``.
+        ``max_runs`` ends it once it has started that many runs, and
+        ``until_succeeded`` once that many of them succeeded. A task can end it too
+        with ``vf.Context.end_schedule``.
 
         The cron expression has five fields, or six when the first one is
         seconds. Returns the flow, so calls can be chained.
@@ -694,7 +712,18 @@ class Flow:
         else:
             self._check_params(params)
         text = _json_text(params, "run parameters")
-        self._schedules.append(_Schedule(cron, tz, text, on_overlap, interval))
+        for option, limit in (
+            ("max_runs", max_runs),
+            ("until_succeeded", until_succeeded),
+        ):
+            if limit is not None and limit < 1:
+                raise ValueError(f"{option} must be at least 1, not {limit}")
+        last = until.isoformat() if isinstance(until, date) else until
+        self._schedules.append(
+            _Schedule(
+                cron, tz, text, on_overlap, interval, last, max_runs, until_succeeded
+            )
+        )
         return self
 
     def as_task(
@@ -1001,6 +1030,9 @@ class _Schedule:
     params: str
     overlap: str
     interval: bool
+    until: str | None
+    max_runs: int | None
+    until_succeeded: int | None
 
 
 @dataclass(frozen=True)
