@@ -104,9 +104,63 @@ them can make.
 When no daemon was running at the time a schedule came due, for example
 because the machine was off, the schedule starts one run as soon as a daemon
 starts, however many times it was missed. A flow every ten minutes that was
-off for a day runs once on startup, not 144 times. Running one run per missed
-interval is what a backfill is for, and that is designed in
-[Operations](design/operations.md).
+off for a day runs once on startup, not 144 times. One run per missed interval
+is what a [backfill](#backfills) is for.
+
+## Intervals
+
+A flow that loads the data of a day should be told which day, instead of
+looking at the clock, so that the run of last Tuesday can be repeated today. A
+schedule with `interval` gives each run two more parameters. `interval_end` is
+the time the schedule came due, and `interval_start` is the time it came due
+before that.
+
+```python
+@vf.task
+def load(interval_start: str, interval_end: str) -> int:
+    return copy_orders(since=interval_start, until=interval_end)
+
+
+sales = vf.Flow("sales", [load])
+sales.schedule("0 0 * * *", tz="Europe/Madrid", interval=True)
+```
+
+The run that starts on the midnight after 1 November gets
+`2026-11-01T00:00:00+01:00` and `2026-11-02T00:00:00+01:00`. In Rust it is
+`Schedule::interval()`, and in a manifest `interval = true`. After an outage
+the one run that starts covers the first interval that was missed.
+
+## Backfills
+
+A backfill runs a flow once for each interval of a range of dates, to load the
+past of a new flow or the days that an outage left out.
+
+```python
+for day in vf.backfill(sales, "2026-11-01", "2026-11-30", tz="Europe/Madrid"):
+    print(day.start, day.state, day.run_id)
+```
+
+```rust
+let november = Backfill::new("2026-11-01", "2026-11-30", "1d")?.time_zone("Europe/Madrid")?;
+let intervals = engine.backfill(&sales, &november).await?;
+```
+
+Both days are included. `every` is the length of an interval, a day unless it
+says another one such as `6h`, `1w` or `1mo`, and each run gets the same two
+parameters as above besides those given to the backfill. One run executes at a
+time unless `parallel` allows more.
+
+Only what is missing runs. An interval that has a succeeded run with exactly
+the same parameters is left alone, whether a backfill or the schedule started
+it, and a run that was cut short is continued. A backfill that stopped halfway
+goes on where it was when it is started again, and one that ended with failures
+tries only those. A run that fails does not stop the others. To run everything
+again, use `force`.
+
+When a daemon serves the flow, `vetflow backfill` does the same from a terminal
+without touching its code, see
+[Watching and steering runs](cli.md#running-a-flow-over-past-dates). A backfill
+that starts while the schedule keeps working runs beside it.
 
 ## A run that is still going
 

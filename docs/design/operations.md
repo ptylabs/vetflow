@@ -16,10 +16,6 @@ Relative schedules, such as "an hour after the last run", are tracked in
 [#68](https://github.com/ptylabs/vetflow/issues/68), and starting a flow after
 another one in [#67](https://github.com/ptylabs/vetflow/issues/67).
 
-`vetflow backfill` will create one run per missing parameter value in a range,
-respecting `max_parallel`
-([#60](https://github.com/ptylabs/vetflow/issues/60)).
-
 ## Commands to come
 
 ```sh

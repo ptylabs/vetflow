@@ -53,7 +53,8 @@ first is seconds, and `tz`, an IANA time zone that is `UTC` when left out.
 `params` gives the parameters of the runs it starts, and `on_overlap` decides
 what happens when the flow still has a run going, `skip` by default, or
 `wait` or `allow`, as described in
-[Schedules and the daemon](scheduler.md). A flow without a schedule is still
+[Schedules and the daemon](scheduler.md). With `interval = true` each run also
+gets the two ends of [the time it covers](scheduler.md#intervals). A flow without a schedule is still
 continued when one of its runs is left unfinished.
 
 A `[[task]]` has a `name` and a `cmd`, the program and its arguments as a

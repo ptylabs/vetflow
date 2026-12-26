@@ -39,6 +39,25 @@ says applies to it too.
 With `--wait` the command follows the run as `watch` does and exits with an error
 when the run fails, so a script or a CI job can depend on it.
 
+## Running a flow over past dates
+
+```sh
+vetflow backfill sales --from 2026-11-01 --to 2026-11-30 --tz Europe/Madrid
+```
+
+It starts one run per day, or per `--every 6h`, and prints how each one ended.
+Like `vetflow run`, it needs a process that serves the flow, which is the one
+that executes the runs. Each run gets the parameters `interval_start` and
+`interval_end`, besides those of `--param` and `--params`.
+
+Days that already have a succeeded run are left out unless `--force` is given,
+so after a Ctrl-C or a failure the same command goes on with what is missing.
+`--parallel` sets how many runs execute at once, one by default. The command
+ends with an error when some run did not succeed. A run that waits for a
+person counts as one of those, and does not hold the others.
+
+[Schedules and the daemon](scheduler.md#backfills) explains what counts as done.
+
 ## Finding a run
 
 ```sh
@@ -372,6 +391,7 @@ to the profile that `$PROFILE` names.
 
 ```sh
 vetflow run <flow> [--param name=text] [--params JSON] [--alongside] [--wait]  # start a run now
+vetflow backfill <flow> --from DAY --to DAY [--every 1d] [--parallel N] [--force]  # one run per interval
 vetflow flows                               # flows that running processes serve
 vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # list runs, newest first
 vetflow show <run>                          # tasks of a run with states and times
