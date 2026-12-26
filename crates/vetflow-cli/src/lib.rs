@@ -14,6 +14,7 @@ mod service;
 mod shim;
 mod stats;
 mod supervise;
+mod task;
 mod timeline;
 mod verify;
 mod view;
@@ -26,10 +27,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{CommandFactory, Parser, Subcommand};
-use vetflow_core::{
-    Backfill, Content, Control, HistoryEntry, Replay, ReplayInfo, RunFilter, RunState, StepEntry,
-    Store,
-};
+use vetflow_core::{Backfill, Content, Control, Replay, ReplayInfo, RunFilter, RunState, Store};
 
 #[derive(Parser)]
 #[command(name = "vetflow", version, about = "Inspect and control vetflow runs")]
@@ -549,7 +547,7 @@ fn run(cli: &Cli) -> Result {
         } => prune(&mut store, *older_than, *dry_run, cli.json),
         Command::Shred { run } => shred(&mut store, run, cli.json),
         Command::Watch { run } => watch::watch(&store, run.as_deref(), cli.json),
-        Command::Task { target } => task(&store, target, cli.json),
+        Command::Task { target } => task::task(&store, target, cli.json),
         Command::Logs {
             target,
             attempt,
@@ -859,44 +857,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
         let listed = |task: &String| tasks.iter().any(|t| t.task == *task);
         budget.task.as_ref().is_none_or(listed)
     });
-    let any_cached = tasks.iter().any(|t| t.cached);
-    let mut headers = vec!["TASK", "STATE", "PREV", "ATTEMPT", "STARTED", "DURATION"];
-    if any_cached {
-        headers.push("CACHE");
-    }
-    let any_labels = tasks.iter().any(|t| !t.labels.is_empty());
-    if any_labels {
-        headers.push("LABELS");
-    }
-    if !step_usage.is_empty() {
-        headers.extend(["TOKENS", "COST"]);
-    }
-    let rows: Vec<Vec<String>> = tasks
-        .into_iter()
-        .map(|t| {
-            let used = step_usage.get(t.task.as_str());
-            let mut row = vec![
-                t.task,
-                t.state,
-                output::or_dash(t.previous),
-                t.attempt.to_string(),
-                output::or_dash(t.started_at.map(output::time)),
-                output::or_dash(t.attempt_ms.map(output::duration)),
-            ];
-            if any_cached {
-                row.push(output::or_dash(t.cached.then(|| "hit".to_owned())));
-            }
-            if any_labels {
-                let labels = t.labels.join(", ");
-                row.push(output::or_dash((!labels.is_empty()).then_some(labels)));
-            }
-            if !step_usage.is_empty() {
-                row.push(output::or_dash(used.map(|u| view::tokens(u).to_string())));
-                row.push(output::or_dash(used.and_then(|u| u.cost).map(output::cost)));
-            }
-            row
-        })
-        .collect();
+    let (headers, rows) = view::task_table(tasks, &step_usage);
     print!("{}", output::table(&headers, &rows));
     if !counts.is_empty() {
         println!("\n{}", counts.join("\n"));
@@ -933,154 +894,6 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
         }
     }
     Ok(())
-}
-
-fn task(store: &Store, target: &str, json: bool) -> Result {
-    let (run, name) = target
-        .split_once('/')
-        .ok_or("expected <run>/<task>, for example 01JF3K8Q/summarize")?;
-    let run_id = store.resolve_run(run)?;
-    let history: Vec<_> = store
-        .history(&run_id)?
-        .into_iter()
-        .filter(|e| e.task.as_deref() == Some(name))
-        .collect();
-    let row = view::tasks(&history, now_ms())
-        .pop()
-        .ok_or_else(|| format!("run {run_id} has no task `{name}`"))?;
-    let content = store.content(&run_id)?;
-    // Only what a task spawned is pending with content, the input it was given.
-    let input = match history.iter().find(|e| e.state == "pending") {
-        Some(HistoryEntry {
-            output: Some(hash), ..
-        }) if content == Content::Readable => Some(store.get_blob(&run_id, hash)?),
-        _ => None,
-    };
-    let output = match history.iter().rev().find_map(|e| e.output.as_deref()) {
-        Some(hash)
-            if content == Content::Readable && (row.state == "done" || row.state == "verified") =>
-        {
-            Some(store.get_blob(&run_id, hash)?)
-        }
-        _ => None,
-    };
-    let verdicts: Vec<_> = store
-        .verdicts(&run_id)?
-        .into_iter()
-        .filter(|v| v.task == name)
-        .collect();
-    let steps = store.steps(&run_id, name)?;
-    if json {
-        let out = serde_json::json!({
-            "run": run_id,
-            "task": row,
-            "history": history,
-            "steps": steps,
-            "verdicts": verdicts,
-            "input": input,
-            "output": output,
-            "content": content,
-        });
-        println!("{}", serde_json::to_string_pretty(&out)?);
-        return Ok(());
-    }
-    println!(
-        "{run_id}/{name}  {}  attempt {}  took {}  total {}\n",
-        row.state,
-        row.attempt,
-        output::or_dash(row.attempt_ms.map(output::duration)),
-        output::or_dash(row.duration_ms.map(output::duration)),
-    );
-    if !row.labels.is_empty() {
-        println!("labelled {}\n", row.labels.join(", "));
-    }
-    if let Some(why) = unreadable(&content) {
-        println!("{why}\n");
-    }
-    let rows: Vec<Vec<String>> = history
-        .into_iter()
-        .map(|e| {
-            vec![
-                output::time(e.at),
-                e.attempt.to_string(),
-                e.state,
-                e.actor,
-                e.reason.unwrap_or_default(),
-            ]
-        })
-        .collect();
-    print!(
-        "{}",
-        output::table(&["AT", "ATTEMPT", "STATE", "ACTOR", "REASON"], &rows)
-    );
-    if !steps.is_empty() {
-        println!("\nsteps\n{}", steps_table(steps).trim_end());
-    }
-    if !verdicts.is_empty() {
-        let rows: Vec<Vec<String>> = verdicts
-            .into_iter()
-            .map(|v| {
-                vec![
-                    output::time(v.at),
-                    v.attempt.to_string(),
-                    v.verifier,
-                    if v.passed { "passed" } else { "rejected" }.to_string(),
-                    v.feedback.unwrap_or_default(),
-                ]
-            })
-            .collect();
-        println!(
-            "
-verdicts"
-        );
-        print!(
-            "{}",
-            output::table(&["AT", "ATTEMPT", "VERIFIER", "VERDICT", "FEEDBACK"], &rows)
-        );
-    }
-    if let Some(value) = input {
-        println!("\nspawned with\n{}", serde_json::to_string_pretty(&value)?);
-    }
-    if let Some(value) = output {
-        println!("\noutput\n{}", serde_json::to_string_pretty(&value)?);
-    }
-    Ok(())
-}
-
-/// The calls a task made, with what they used when any step recorded it.
-fn steps_table(steps: Vec<StepEntry>) -> String {
-    let any_usage = steps.iter().any(|s| s.usage.is_some());
-    let mut headers = vec!["AT", "ATTEMPT", "STEP", "TOOK"];
-    if any_usage {
-        headers.extend(["TOKENS", "COST"]);
-    }
-    headers.push("RESULT");
-    let rows: Vec<Vec<String>> = steps
-        .into_iter()
-        .map(|s| {
-            let mut row = vec![
-                output::time(s.started_at),
-                s.attempt.to_string(),
-                s.step,
-                output::duration(s.took_ms),
-            ];
-            if any_usage {
-                row.push(output::or_dash(
-                    s.usage.map(|u| view::tokens(&u).to_string()),
-                ));
-                row.push(output::or_dash(
-                    s.usage.and_then(|u| u.cost).map(output::cost),
-                ));
-            }
-            row.push(match (s.failed, s.error) {
-                (false, _) => "stored".to_owned(),
-                (true, Some(error)) => format!("failed, {error}"),
-                (true, None) => "failed".to_owned(),
-            });
-            row
-        })
-        .collect();
-    output::table(&headers, &rows)
 }
 
 /// The command that starts this same `vetflow`, which is `python -m vetflow`

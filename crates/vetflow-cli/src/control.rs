@@ -5,9 +5,7 @@ use vetflow_core::{Control, RunState, Store, TaskState};
 
 use crate::{Result, view};
 
-/// Validates the target and queues `action`. Only a retry may target a
-/// finished run, only a failed or cancelled task can be retried, and only a
-/// waiting one approved or rejected.
+/// Queues `action` and prints what it asked for.
 pub fn request(
     store: &mut Store,
     run: &str,
@@ -17,8 +15,33 @@ pub fn request(
     json: bool,
 ) -> Result {
     let run_id = store.resolve_run(run)?;
+    let requested = queue(store, &run_id, task, action, reason)?;
+    if json {
+        let out = serde_json::json!({
+            "run": run_id,
+            "task": task,
+            "requested": action.as_str(),
+            "reason": reason,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!("{requested}");
+    }
+    Ok(())
+}
+
+/// Queues `action` when its target can take it, and returns what it asked for.
+/// Only a retry may target a finished run, only a failed or cancelled task can be
+/// retried, and only a waiting one approved or rejected.
+pub fn queue(
+    store: &mut Store,
+    run_id: &str,
+    task: Option<&str>,
+    action: Control,
+    reason: Option<&str>,
+) -> Result<String> {
     if action != Control::Retry
-        && let Some(state) = store.run_state(&run_id)?.filter(|s| s.is_terminal())
+        && let Some(state) = store.run_state(run_id)?.filter(|s| s.is_terminal())
     {
         let hint = if state == RunState::Succeeded {
             ""
@@ -28,7 +51,7 @@ pub fn request(
         return Err(format!("run {run_id} already finished as {state}{hint}").into());
     }
     if let Some(name) = task {
-        let states = store.task_states(&run_id)?;
+        let states = store.task_states(run_id)?;
         let Some(current) = states.iter().find(|t| t.task == name) else {
             return Err(format!("run {run_id} has no task `{name}`").into());
         };
@@ -41,7 +64,7 @@ pub fn request(
             .into());
         }
         if action == Control::Retry {
-            let rows = view::tasks(&store.history(&run_id)?, 0);
+            let rows = view::tasks(&store.history(run_id)?, 0);
             let row = |name: &str| rows.iter().find(|row| row.task == name);
             if let Some(mapped) = row(name).and_then(|row| row.instance_of.as_deref())
                 && let Some(state) = row(mapped).map(|row| row.state.as_str())
@@ -68,23 +91,10 @@ pub fn request(
             .into());
         }
     }
-    store.request(&run_id, action, task, &actor(), reason)?;
-    if json {
-        let out = serde_json::json!({
-            "run": run_id,
-            "task": task,
-            "requested": action.as_str(),
-            "reason": reason,
-        });
-        println!("{}", serde_json::to_string_pretty(&out)?);
-    } else {
-        let target = task.map_or(run_id.clone(), |t| format!("{run_id}/{t}"));
-        println!(
-            "requested {} for {target}",
-            action.as_str().replace('_', " ")
-        );
-    }
-    Ok(())
+    store.request(run_id, action, task, &actor(), reason)?;
+    let target = task.map_or(run_id.to_owned(), |t| format!("{run_id}/{t}"));
+    let action = action.as_str().replace('_', " ");
+    Ok(format!("requested {action} for {target}"))
 }
 
 /// Who asked, as `user:<name>` in the history.

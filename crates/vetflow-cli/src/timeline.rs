@@ -27,18 +27,8 @@ pub fn timeline(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let history = store.history(&run_id)?;
     let now = now_ms();
     let run = view::run(&history, now);
-    let tasks = view::tasks(&history, now);
-    let every_task = tasks.len();
-    let tasks = if all { tasks } else { view::fold(tasks) };
-    let hidden = every_task - tasks.len();
-    let mut attempts = attempts(&history);
-    let rows: Vec<(String, Vec<Attempt>)> = tasks
-        .into_iter()
-        .map(|row| {
-            let attempts = attempts.remove(row.task.as_str()).unwrap_or_default();
-            (row.task, attempts)
-        })
-        .collect();
+    let (rows, hidden) = rows(&history, all, now);
+    let (start, end) = span(&run, now);
     if json {
         let tasks: Vec<_> = rows
             .iter()
@@ -55,13 +45,44 @@ pub fn timeline(store: &Store, run: &str, all: bool, json: bool) -> Result {
         view::run_state(run.state, run.tolerated_failures),
         output::or_dash(run.duration_ms.map(output::duration)),
     );
-    let start = run.started_at.unwrap_or(now);
-    let end = run.finished_at.unwrap_or(now);
-    print!("{}", draw(&rows, start, end, bar_width(&rows)));
+    let columns = console::Term::stdout().size_checked().map(|size| size.1);
+    let width = columns.map_or(WIDTH, |columns| bar_width(&rows, columns.into()));
+    print!("{}", draw(&rows, start, end, width));
     if hidden > 0 {
         println!("\n{hidden} that succeeded or have not started are not drawn, `--all` draws them");
     }
     Ok(())
+}
+
+/// The bars of a run in `columns` columns, without most of the instances of its
+/// large mapped tasks.
+pub fn text(history: &[HistoryEntry], now: i64, columns: usize) -> String {
+    let (rows, _) = rows(history, false, now);
+    let (start, end) = span(&view::run(history, now), now);
+    draw(&rows, start, end, bar_width(&rows, columns))
+}
+
+/// When the scale of the bars starts and ends.
+fn span(run: &view::RunRow, now: i64) -> (i64, i64) {
+    let start = run.started_at.unwrap_or(now);
+    (start, run.finished_at.unwrap_or(now))
+}
+
+/// The tasks to draw with their attempts, and how many are left out.
+fn rows(history: &[HistoryEntry], all: bool, now: i64) -> (Vec<(String, Vec<Attempt>)>, usize) {
+    let tasks = view::tasks(history, now);
+    let every_task = tasks.len();
+    let tasks = if all { tasks } else { view::fold(tasks) };
+    let hidden = every_task - tasks.len();
+    let mut attempts = attempts(history);
+    let rows = tasks
+        .into_iter()
+        .map(|row| {
+            let attempts = attempts.remove(row.task.as_str()).unwrap_or_default();
+            (row.task, attempts)
+        })
+        .collect();
+    (rows, hidden)
 }
 
 /// The attempts of each task, oldest first.
@@ -88,14 +109,9 @@ fn attempts(history: &[HistoryEntry]) -> BTreeMap<&str, Vec<Attempt>> {
 }
 
 /// The columns left for the bars next to the names and the times.
-fn bar_width(rows: &[(String, Vec<Attempt>)]) -> usize {
-    let Some((_, columns)) = console::Term::stdout().size_checked() else {
-        return WIDTH;
-    };
+fn bar_width(rows: &[(String, Vec<Attempt>)], columns: usize) -> usize {
     let times = "  1h00m".len();
-    usize::from(columns)
-        .saturating_sub(name_width(rows) + 2 + times)
-        .max(20)
+    columns.saturating_sub(name_width(rows) + 2 + times).max(20)
 }
 
 fn name_width(rows: &[(String, Vec<Attempt>)]) -> usize {

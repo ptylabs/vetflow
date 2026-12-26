@@ -55,6 +55,11 @@ pub fn cost(cost: f64) -> String {
     format!("{cost:.4}")
 }
 
+/// The first 12 characters of a run id, enough to tell runs apart.
+pub fn short(run_id: &str) -> &str {
+    run_id.get(..12).unwrap_or(run_id)
+}
+
 pub fn or_dash(value: Option<String>) -> String {
     value.unwrap_or_else(|| "-".into())
 }

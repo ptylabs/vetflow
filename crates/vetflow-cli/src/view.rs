@@ -1,6 +1,6 @@
 //! Turns the history of a run into current and previous states and timings.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
 use vetflow_core::{BudgetEntry, HistoryEntry, RunState, TaskState, Usage};
@@ -187,6 +187,53 @@ fn mapped_task(rows: &[TaskRow], index: &HashMap<&str, usize>, name: &str) -> Op
         let mapped = *index.get(&name[..at])?;
         rows[mapped].instances.is_some().then_some(mapped)
     })
+}
+
+/// The columns and rows of a table of tasks. A column that no task needs, such as
+/// the cache, is left out.
+pub fn task_table(
+    tasks: Vec<TaskRow>,
+    step_usage: &BTreeMap<String, Usage>,
+) -> (Vec<&'static str>, Vec<Vec<String>>) {
+    let any_cached = tasks.iter().any(|t| t.cached);
+    let mut headers = vec!["TASK", "STATE", "PREV", "ATTEMPT", "STARTED", "DURATION"];
+    if any_cached {
+        headers.push("CACHE");
+    }
+    let any_labels = tasks.iter().any(|t| !t.labels.is_empty());
+    if any_labels {
+        headers.push("LABELS");
+    }
+    if !step_usage.is_empty() {
+        headers.extend(["TOKENS", "COST"]);
+    }
+    let rows: Vec<Vec<String>> = tasks
+        .into_iter()
+        .map(|t| {
+            let used = step_usage.get(t.task.as_str());
+            let mut row = vec![
+                t.task,
+                t.state,
+                output::or_dash(t.previous),
+                t.attempt.to_string(),
+                output::or_dash(t.started_at.map(output::time)),
+                output::or_dash(t.attempt_ms.map(output::duration)),
+            ];
+            if any_cached {
+                row.push(output::or_dash(t.cached.then(|| "hit".to_owned())));
+            }
+            if any_labels {
+                let labels = t.labels.join(", ");
+                row.push(output::or_dash((!labels.is_empty()).then_some(labels)));
+            }
+            if !step_usage.is_empty() {
+                row.push(output::or_dash(used.map(|u| tokens(u).to_string())));
+                row.push(output::or_dash(used.and_then(|u| u.cost).map(output::cost)));
+            }
+            row
+        })
+        .collect();
+    (headers, rows)
 }
 
 /// How many instances of a mapped task are listed one by one.
