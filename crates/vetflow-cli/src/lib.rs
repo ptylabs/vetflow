@@ -9,6 +9,7 @@ mod logs;
 mod manifest;
 mod output;
 mod projects;
+mod remote;
 mod run;
 mod serve;
 mod service;
@@ -44,6 +45,13 @@ struct Cli {
     /// Print JSON instead of tables.
     #[arg(long, global = true)]
     json: bool,
+    /// Do it on the store of another machine, one that `vetflow remote add`
+    /// remembers. See `vetflow remote`.
+    #[arg(long, global = true, value_name = "NAME", conflicts_with = "store")]
+    host: Option<String>,
+    /// Leave out what is encrypted, for someone who may not see it.
+    #[arg(long, global = true, hide = true)]
+    metadata_only: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -348,6 +356,12 @@ enum Command {
         #[command(subcommand)]
         action: ServiceAction,
     },
+    /// Your key and the machines you know. Its subcommands let others use the
+    /// store of this machine, and remember the ones that `--host` reaches.
+    Remote {
+        #[command(subcommand)]
+        action: Option<remote::RemoteAction>,
+    },
     /// Print the completion script for a shell. It needs no store.
     Completions { shell: clap_complete::Shell },
     /// Run a program as a `process` task, with its input as JSON on stdin
@@ -402,7 +416,8 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let cli = match Cli::try_parse_from(args) {
+    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(err) => {
             // `--help` and `--version` also arrive here, with exit code 0.
@@ -411,8 +426,12 @@ where
             return u8::try_from(err.exit_code()).unwrap_or(2);
         }
     };
-    match run(&cli) {
-        Ok(()) => 0,
+    let ended = match &cli.host {
+        Some(host) => remote::call(host, &cli, &args),
+        None => run(&cli).map(|()| 0),
+    };
+    match ended {
+        Ok(code) => code,
         Err(err) => {
             eprintln!("error: {err}");
             1
@@ -460,6 +479,7 @@ fn run(cli: &Cli) -> Result {
             max_runs,
             metrics,
         } => return serve::serve(&path, folder, *max_runs, *metrics),
+        Command::Remote { action } => return remote::remote(&path, action.as_ref(), cli.json),
         Command::Service { action } => {
             return match action {
                 ServiceAction::Install { dry_run } => service::install(&path, *dry_run),
@@ -469,6 +489,9 @@ fn run(cli: &Cli) -> Result {
         _ => {}
     }
     let mut store = open(&path)?;
+    if cli.metadata_only {
+        store = store.without_key();
+    }
     match &cli.command {
         Command::Runs {
             project,
@@ -635,6 +658,7 @@ fn run(cli: &Cli) -> Result {
         | Command::Supervise
         | Command::Serve { .. }
         | Command::Service { .. }
+        | Command::Remote { .. }
         | Command::Completions { .. }
         | Command::Shim { .. } => {
             unreachable!("handled before opening the store")

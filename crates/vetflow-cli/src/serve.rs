@@ -53,7 +53,7 @@ pub fn serve(
 
 /// Cancels `shutdown` on Ctrl-C, or on SIGTERM, which is how the supervisor
 /// and service managers ask a process to stop.
-async fn stop_on_signal(shutdown: CancellationToken) {
+pub async fn stop_on_signal(shutdown: CancellationToken) {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
