@@ -39,7 +39,8 @@ def main() -> None:
         python = bin_dir / "python"
         # With both extras, so the judge tests run and the extras are checked.
         with_extras = f"{wheel}[anthropic,openai]"
-        run([python, "-m", "pip", "install", "--quiet", with_extras, "pytest"])
+        tools = ["pytest", "componentize-py>=0.26,<0.27"]
+        run([python, "-m", "pip", "install", "--quiet", with_extras, *tools])
 
         work = tmp / "work"
         shutil.copytree(ROOT / "python" / "tests", work / "python" / "tests")

@@ -76,7 +76,9 @@ def agent(extract: list[int]) -> dict: ...
 The component is an ordinary command for WASI 0.2, which in Rust is a `main` built with
 `cargo build --release --target wasm32-wasip2`, and it reads and prints the same JSON.
 What it may use has to be listed as folders, and a relative one starts where the flow
-runs. Its contents are part of the version of the task. The first attempt compiles it,
+runs. [`examples/components`](https://github.com/ptylabs/vetflow/tree/main/examples/components)
+has one in Rust and one in Python, which `componentize-py` builds. The contents of a
+component are part of the version of the task. The first attempt compiles it,
 which can take a second or two and counts for the `timeout`.
 
 Limit: neither can receive `vf.Context` or `vf.Feedback`, so they make no
