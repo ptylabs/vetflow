@@ -15,10 +15,10 @@ use pyo3::types::{PyCFunction, PyDict, PyString, PyTuple};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use vetflow_core::{
-    After, Backfill, Budget, CancellationToken, Daemon, EarlierRuns, Engine, Error, Flow, Journal,
-    Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Replay, RunIf, RunReport,
-    Schedule, SecretRef, Spawned, Spawner, Step, Task, TaskCtx, TaskError, Turn, Turns, Usage,
-    Verdict, VerifyCtx,
+    After, Backfill, Budget, CancellationToken, Daemon, EarlierRuns, Engine, Error, Event, Flow,
+    Journal, Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Replay, RunIf,
+    RunReport, Schedule, SecretRef, Spawned, Spawner, Step, Task, TaskCtx, TaskError, Turn, Turns,
+    Usage, Verdict, VerifyCtx,
 };
 
 create_exception!(
@@ -448,6 +448,7 @@ fn send_event(
     py: Python<'_>,
     project: &str,
     name: &str,
+    key: Option<String>,
     data: &str,
     actor: &str,
     store: Option<PathBuf>,
@@ -455,8 +456,12 @@ fn send_event(
     let store = store_or_default(store)?;
     let data: Value = serde_json::from_str(data)
         .map_err(|err| PyValueError::new_err(format!("data is not JSON: {err}")))?;
+    let mut event = Event::new(name).data(data);
+    if let Some(key) = key {
+        event = event.key(key);
+    }
     // The store may be busy for a moment.
-    py.detach(|| vetflow_core::Store::open(store)?.send_event(project, name, &data, actor))
+    py.detach(|| vetflow_core::Store::open(store)?.send_event(project, &event, actor))
         .map_err(to_py_err)?;
     Ok(())
 }

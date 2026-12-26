@@ -1081,18 +1081,22 @@ impl Store {
 
     /// Unfinished runs of a project nobody executes, oldest first, with their
     /// flow. A paused run, or one that waits for a person, shows up again once
-    /// a request for it arrives, such as a resume or a decision.
+    /// a request for it arrives, such as a resume or a decision, and one that waits for
+    /// an event once that comes, or once it can no longer.
     pub(crate) fn free_runs(&self, project: &str) -> Result<Vec<(String, String)>, Error> {
-        let mut stmt = self.conn.prepare(
+        let wait_is_over = events::wait_is_over();
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT a.run_id, r.flow FROM active_runs a JOIN runs r ON r.id = a.run_id
              WHERE a.lease_until <= ?1 AND r.project = ?2
                AND NOT (
                  (SELECT t.state FROM transitions t WHERE t.run_id = a.run_id AND t.task IS NULL
                   ORDER BY t.seq DESC LIMIT 1) IN ('paused', 'waiting')
                  AND NOT EXISTS (SELECT 1 FROM controls c
-                                 WHERE c.run_id = a.run_id AND c.applied_at IS NULL))
-             ORDER BY a.run_id",
-        )?;
+                                 WHERE c.run_id = a.run_id AND c.applied_at IS NULL)
+                 AND NOT EXISTS (SELECT 1 FROM event_waits w
+                                 WHERE w.run_id = a.run_id AND {wait_is_over}))
+             ORDER BY a.run_id"
+        ))?;
         let rows = stmt.query_map(params![now_ms(), project], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -2628,7 +2632,7 @@ fn run_state(conn: &Connection, run_id: &str) -> Result<Option<RunState>, Error>
 
 /// Fails with [`Error::LeaseLost`] unless `owner` holds the run. Meant for a
 /// transaction that already took the write lock.
-fn ensure_owner(conn: &Connection, run_id: &str, owner: &str) -> Result<(), Error> {
+pub(crate) fn ensure_owner(conn: &Connection, run_id: &str, owner: &str) -> Result<(), Error> {
     let holds: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM active_runs WHERE run_id = ?1 AND owner = ?2)",
         [run_id, owner],

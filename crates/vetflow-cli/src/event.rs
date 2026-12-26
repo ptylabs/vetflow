@@ -1,7 +1,7 @@
 //! `vetflow event`: tells the flows of a project that something happened.
 
 use serde_json::Value;
-use vetflow_core::Store;
+use vetflow_core::{Event, Store};
 
 use crate::{Result, control};
 
@@ -9,6 +9,7 @@ pub fn send(
     store: &mut Store,
     name: &str,
     project: Option<&str>,
+    key: Option<&str>,
     data: Option<&str>,
     json: bool,
 ) -> Result {
@@ -22,7 +23,11 @@ pub fn send(
         Some(project) => project.to_owned(),
         None => only_project(store)?,
     };
-    let event = store.send_event(&project, name, &data, &control::actor())?;
+    let mut event = Event::new(name).data(data);
+    if let Some(key) = key {
+        event = event.key(key);
+    }
+    let event = store.send_event(&project, &event, &control::actor())?;
     if json {
         let out = serde_json::json!({ "event": event, "name": name, "project": project });
         println!("{}", serde_json::to_string_pretty(&out)?);

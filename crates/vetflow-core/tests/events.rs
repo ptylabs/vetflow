@@ -9,7 +9,8 @@ mod common;
 use common::TempStore;
 use tokio::task::JoinHandle;
 use vetflow_core::{
-    CancellationToken, Daemon, Engine, Error, Flow, Overlap, RunFilter, Schedule, Store, Task,
+    CancellationToken, Daemon, Engine, Error, Event, Flow, Overlap, RunFilter, Schedule, Store,
+    Task,
 };
 
 /// The data of the events whose run executed, in order.
@@ -66,7 +67,8 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 
 fn send(store: &TempStore, project: &str, name: &str, data: Value) {
     let mut s = Store::open(&store.0).unwrap();
-    s.send_event(project, name, &data, "ana").unwrap();
+    s.send_event(project, &Event::new(name).data(data), "ana")
+        .unwrap();
 }
 
 #[tokio::test]
@@ -214,7 +216,7 @@ async fn the_data_of_an_event_is_sealed_and_goes_with_its_run() {
 fn an_event_that_cannot_be_kept_is_refused() {
     let store = TempStore::new();
     let mut s = Store::open(&store.0).unwrap();
-    let nameless = s.send_event("shop", "", &Value::Null, "ana");
+    let nameless = s.send_event("shop", &Event::new(""), "ana");
     assert_eq!(
         nameless.unwrap_err().to_string(),
         "invalid event without a name"
@@ -223,6 +225,6 @@ fn an_event_that_cannot_be_kept_is_refused() {
     for _ in 0..200 {
         deep = json!([deep]);
     }
-    let refused = s.send_event("shop", "deep", &deep, "ana");
+    let refused = s.send_event("shop", &Event::new("deep").data(deep), "ana");
     assert!(matches!(refused, Err(Error::TooDeep(_))), "{refused:?}");
 }

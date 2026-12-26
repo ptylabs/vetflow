@@ -18,7 +18,7 @@ use crate::labels::{self, Labels};
 use crate::verify::Verifier;
 use crate::{
     Budget, EarlierRuns, Error, Journal, Logger, OnReject, Policy, Pool, RunReport, RunState,
-    Secret, SecretRef, Spawner, Turn, Turns, Verdict, VerifyCtx, shape,
+    Secret, SecretRef, Spawner, Turn, Turns, Verdict, VerifyCtx, WaitFor, shape,
 };
 
 /// Error returned by a task body. Any `std::error::Error` converts into it.
@@ -436,6 +436,8 @@ pub struct Task {
     /// The flow it runs in place of a body.
     pub(crate) inner: Option<Inner>,
     inner_params: Option<ParamsFn>,
+    /// The event it waits for in place of a body.
+    pub(crate) wait: Option<WaitFor>,
     pub(crate) labels: Vec<String>,
     /// Labels of what it reads that its output no longer has.
     pub(crate) removes: Vec<String>,
@@ -476,6 +478,7 @@ impl Task {
             spawned: None,
             inner: None,
             inner_params: None,
+            wait: None,
             labels: Vec::new(),
             removes: Vec::new(),
             sends_to: None,
@@ -502,6 +505,21 @@ impl Task {
             flow,
             result: result.into(),
         });
+        task
+    }
+
+    /// Waits for an event, whose data is the output of the task. While nothing else
+    /// can go on the run is `waiting` and no process has it, and a daemon takes it
+    /// again when the event is sent with [`Store::send_event`](crate::Store::send_event)
+    /// or when the time to wait has passed.
+    ///
+    /// It takes dependencies, conditions and verifiers. One that rejects the event
+    /// with [`OnReject::Retry`] makes the task wait for the next one.
+    pub fn wait_for(name: impl Into<String>, event: WaitFor) -> Self {
+        let mut task = Self::new(name, |_| async {
+            Err(TaskError::fatal("an event has no body of its own"))
+        });
+        task.wait = Some(event);
         task
     }
 
@@ -869,6 +887,27 @@ impl Task {
         Some(format!("task `{name}` is a flow, so it cannot have {what}"))
     }
 
+    /// Why it cannot wait for an event, if it does.
+    fn unfit_for_wait(&self) -> Option<String> {
+        let name = &self.name;
+        let wait = self.wait.as_ref()?;
+        if wait.event.is_empty() {
+            return Some(format!("task `{name}` waits for an event without a name"));
+        }
+        let options = [
+            (self.retries > 0, "retries"),
+            (self.timeout.is_some(), "a timeout, use `WaitFor::within`"),
+            (self.pool.is_some(), "a pool"),
+            (self.cache, "a cache entry"),
+            (!self.secrets.is_empty(), "secrets"),
+            (self.item().is_some(), "instances"),
+        ];
+        let (_, what) = options.into_iter().find(|(is_set, _)| *is_set)?;
+        Some(format!(
+            "task `{name}` waits for an event, so it cannot have {what}"
+        ))
+    }
+
     /// Why what it declares about labels makes no sense, if it does not.
     fn unfit_labels(&self) -> Option<String> {
         let name = &self.name;
@@ -1198,7 +1237,11 @@ impl Flow {
             }
         }
         for task in &self.tasks {
-            if let Some(why) = task.unfit_for_flow().or_else(|| task.unfit_labels()) {
+            let why = task
+                .unfit_for_flow()
+                .or_else(|| task.unfit_for_wait())
+                .or_else(|| task.unfit_labels());
+            if let Some(why) = why {
                 return invalid(why);
             }
             let inside = |other: &&Task| {

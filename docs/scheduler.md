@@ -146,7 +146,8 @@ vf.send_event("invoice.created", {"id": 1204, "total": 80.5})
 ```
 
 ```rust,ignore
-store.send_event("shop", "invoice.created", &json!({ "id": 1204 }), "billing")?;
+let created = Event::new("invoice.created").data(json!({ "id": 1204 }));
+store.send_event("shop", &created, "billing")?;
 ```
 
 An event belongs to a project, like the flows. The command takes the one that is

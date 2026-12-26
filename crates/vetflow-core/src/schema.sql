@@ -228,19 +228,34 @@ CREATE TABLE events (
     seq      INTEGER PRIMARY KEY AUTOINCREMENT,
     project  TEXT NOT NULL,
     name     TEXT NOT NULL,
+    key      TEXT,                          -- a keyed hash of what it is about, if it says
     data     BLOB NOT NULL,                 -- JSON, sealed with a key made from id_key
     actor    TEXT NOT NULL,
     at       INTEGER NOT NULL               -- unix ms
 );
 CREATE INDEX events_by_name ON events(project, name, seq);
 
--- The runs that each event started.
+-- The runs that each event started or that received it while they waited.
 CREATE TABLE event_runs (
     event   INTEGER NOT NULL REFERENCES events(seq) ON DELETE CASCADE,
     run_id  TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
     PRIMARY KEY (event, run_id)
 );
 CREATE INDEX event_runs_by_run ON event_runs(run_id);
+
+-- The tasks that wait for an event. A row stays while its task needs what came of
+-- it, so that a process that takes over the run goes on from there.
+CREATE TABLE event_waits (
+    run_id  TEXT NOT NULL REFERENCES active_runs(run_id) ON DELETE CASCADE,
+    task    TEXT NOT NULL,
+    name    TEXT NOT NULL,                  -- of the event
+    key     TEXT,                           -- NULL for any
+    since   INTEGER NOT NULL,               -- unix ms, those sent earlier do not count
+    until   INTEGER,                        -- unix ms, NULL to wait for ever
+    event   INTEGER REFERENCES events(seq) ON DELETE SET NULL,
+    over    INTEGER NOT NULL DEFAULT 0,     -- 1 once it came, or the time passed
+    PRIMARY KEY (run_id, task)
+);
 
 -- The files that a trigger is done with, for one that starts runs when files
 -- change. Another mark for the same file means that it changed.

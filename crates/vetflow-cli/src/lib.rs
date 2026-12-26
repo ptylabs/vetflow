@@ -104,13 +104,18 @@ enum Command {
         params: Option<String>,
     },
     /// Tell the flows of a project that something happened. Those with a schedule
-    /// on that event start a run each, now or when a process serves them.
+    /// on that event start a run each, and the runs that wait for it go on, now or
+    /// when a process serves them.
     Event {
         /// Name of the event, such as `invoice.created`.
         name: String,
         /// Data for the runs, any JSON. They get it in the parameter `event`.
         #[arg(long, value_name = "JSON")]
         data: Option<String>,
+        /// What it is about, such as the number of an order, for the runs that only
+        /// wait for one about the same.
+        #[arg(long)]
+        key: Option<String>,
         /// Project of the flows, when running processes serve several or none.
         #[arg(long)]
         project: Option<String>,
@@ -506,11 +511,13 @@ fn run(cli: &Cli) -> Result {
         Command::Event {
             name,
             data,
+            key,
             project,
         } => event::send(
             &mut store,
             name,
             project.as_deref(),
+            key.as_deref(),
             data.as_deref(),
             cli.json,
         ),

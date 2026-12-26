@@ -45,6 +45,7 @@ pub use chain::Break;
 pub use daemon::Daemon;
 pub use earlier::EarlierRuns;
 pub use engine::{Engine, RunReport};
+pub use events::{Event, WaitFor};
 pub use flow::{Flow, Map, RunIf, Spawned, Task, TaskCtx, TaskError};
 pub use journal::{Journal, OpenStep, Step, StepCtx, StepEntry};
 pub use keys::KeyLocation;
