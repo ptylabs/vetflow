@@ -125,9 +125,10 @@ impl Engine {
     /// Starts a new run and drives it to a terminal state.
     pub async fn run(&self, flow: &Flow, params: Value) -> Result<RunReport, Error> {
         flow.plan()?;
-        let run_id =
-            Store::open(&self.store_path)?.create_run(&flow.project, &flow.name, &params, None)?;
-        self.resume(flow, &run_id).await
+        let mut store = Store::open(&self.store_path)?;
+        let run_id = store.create_run(&flow.project, &flow.name, &params, None)?;
+        self.resume_in(store, flow, &run_id, Shutdown::never())
+            .await
     }
 
     /// Runs the finished run `run_id` again as a new one, whose steps are
@@ -151,7 +152,7 @@ impl Engine {
             starts_at(flow, from)?;
         }
         let id = store.replay(run_id, &replay)?;
-        self.resume(flow, &id).await
+        self.resume_in(store, flow, &id, Shutdown::never()).await
     }
 
     /// Continues a run interrupted by a crash or shutdown. Finished tasks keep
@@ -170,8 +171,20 @@ impl Engine {
         run_id: &str,
         shutdown: Shutdown,
     ) -> Result<RunReport, Error> {
-        let plan = flow.plan()?;
+        // A flow that cannot run is refused without touching the store.
+        flow.plan()?;
         let store = Store::open(&self.store_path)?;
+        self.resume_in(store, flow, run_id, shutdown).await
+    }
+
+    async fn resume_in(
+        &self,
+        store: Store,
+        flow: &Flow,
+        run_id: &str,
+        shutdown: Shutdown,
+    ) -> Result<RunReport, Error> {
+        let plan = flow.plan()?;
         belongs_to(&store, run_id, flow)?;
         if let Some(state) = store.run_state(run_id)?.filter(|s| s.is_terminal()) {
             return Err(Error::RunFinished(run_id.into(), state));
@@ -186,10 +199,13 @@ impl Engine {
         }
         let history = exec.store.history(run_id)?;
         let tries = tries_by_task(&history);
-        exec.open_budgets(&history)?;
-        exec.save_dependencies()?;
-        if snapshot.is_empty() {
-            exec.begin()?;
+        let is_new = snapshot.is_empty();
+        exec.stored_together(|exec| {
+            exec.open_budgets(&history)?;
+            exec.save_dependencies()?;
+            if is_new { exec.begin() } else { Ok(()) }
+        })?;
+        if is_new {
             return exec.drive_and_tell(shutdown).await;
         }
         exec.restore_inner_flows(&history)?;
@@ -994,17 +1010,25 @@ impl<'f> Exec<'f> {
         self.close()
     }
 
+    /// Makes all that `change` writes one transaction, and none of it when it fails.
+    fn stored_together(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.store.begin()?;
+        let stored = change(self).and_then(|()| self.store.commit());
+        if stored.is_err() {
+            self.store.roll_back();
+        }
+        stored
+    }
+
     /// Stores what has happened and launches what can run now, all in one transaction,
     /// since a disk takes as long to store one change as many. Nothing outside hears of
     /// a change before it is stored. A body only starts after its attempt is in the
     /// history, and a step only goes on after its answer is.
     fn turn(&mut self, news: News, stopping: bool, has_to_stop: bool) -> Result<(), Error> {
-        self.store.begin()?;
-        let stored = self.take_turn(news, stopping, has_to_stop);
-        if let Err(err) = stored.and_then(|()| self.store.commit()) {
-            self.store.roll_back();
-            return Err(err);
-        }
+        self.stored_together(|exec| exec.take_turn(news, stopping, has_to_stop))?;
         std::mem::take(&mut self.turn_stored).cancel();
         for step in self.steps_to_tell.drain(..) {
             // Fails only when the attempt was stopped while it waited.
