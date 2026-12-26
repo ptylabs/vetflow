@@ -57,6 +57,9 @@ pub struct RunReport {
     pub tasks: BTreeMap<String, TaskState>,
     /// Outputs of the tasks that have one, `waiting` ones included.
     pub outputs: BTreeMap<String, Value>,
+    /// The tasks that wait for a person, with who is expected to decide. That is
+    /// `None` for an output that a verifier escalated and no approver is named for.
+    pub asked: BTreeMap<String, Option<String>>,
 }
 
 impl Engine {
@@ -503,6 +506,8 @@ struct Exec<'f> {
     full_pools: HashSet<String>,
     /// Whether the run's last recorded state is `waiting`.
     waiting: bool,
+    /// Whether that state was recorded by this process, and not by one before.
+    stopped_to_wait: bool,
     run_cancelled: bool,
     /// Whether a task ended without running since the last step.
     ended_early: bool,
@@ -587,6 +592,7 @@ impl<'f> Exec<'f> {
             paused: false,
             full_pools: HashSet::new(),
             waiting: false,
+            stopped_to_wait: false,
             run_cancelled: false,
             ended_early: false,
             running: JoinSet::new(),
@@ -815,11 +821,16 @@ impl<'f> Exec<'f> {
         self.accounts.insert(Some(i), account);
     }
 
-    /// Drives the run and then calls the hook of how it ended, if it did.
+    /// Drives the run and then calls the hook of how it ended, or the one that says
+    /// that it waits for a person.
     async fn drive_and_tell(&mut self, shutdown: Shutdown) -> Result<RunReport, Error> {
         let report = self.drive(shutdown).await?;
         // A replay is for looking at a run again, which is news to nobody.
+        // A run that waited already has told it.
+        let is_news =
+            report.state != RunState::Waiting || (self.stopped_to_wait && !report.asked.is_empty());
         if self.replay.is_none()
+            && is_news
             && let Some(hook) = self.flow.hook_for(report.state)
         {
             hooks::call(hook, &self.flow.name, report.clone()).await;
@@ -2967,6 +2978,7 @@ impl<'f> Exec<'f> {
     fn leave_waiting(&mut self) -> Result<RunReport, Error> {
         if !self.waiting {
             self.waiting = true;
+            self.stopped_to_wait = true;
             self.record_run(RunState::Waiting, None, SCHEDULER)?;
         }
         Ok(self.report(RunState::Waiting))
@@ -3062,9 +3074,15 @@ impl<'f> Exec<'f> {
 
     fn report(&mut self, state: RunState) -> RunReport {
         let names = self.nodes.iter().map(|node| node.name.clone());
+        let nodes = self.nodes.iter().zip(&self.slots);
+        let waiting = nodes.filter(|(_, slot)| matches!(slot, Slot::Waiting { .. }));
+        let asked = waiting
+            .map(|(node, _)| (node.name.clone(), node.task.approval.clone()))
+            .collect();
         RunReport {
             run_id: self.run_id.clone(),
             state,
+            asked,
             tasks: names.clone().zip(self.task_states()).collect(),
             outputs: names
                 .zip(self.outputs.iter_mut().map(Option::take))

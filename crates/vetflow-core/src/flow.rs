@@ -980,6 +980,7 @@ pub struct Flow {
     pub(crate) tasks: Vec<Task>,
     on_success: Option<Hook>,
     on_failure: Option<Hook>,
+    on_waiting: Option<Hook>,
 }
 
 impl Flow {
@@ -995,6 +996,7 @@ impl Flow {
             tasks: Vec::new(),
             on_success: None,
             on_failure: None,
+            on_waiting: None,
         }
     }
 
@@ -1076,11 +1078,25 @@ impl Flow {
         self
     }
 
+    /// Calls `hook` when all that a run has left waits for a person, so that they
+    /// hear about it. [`RunReport::asked`] says which tasks wait and for whom.
+    /// It works like [`Flow::on_failure`], and is called again each time the run
+    /// goes on and stops once more.
+    pub fn on_waiting<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(RunReport) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), TaskError>> + Send + 'static,
+    {
+        self.on_waiting = Some(Arc::new(move |report| Box::pin(hook(report))));
+        self
+    }
+
     /// What to call for a run that is now in `state`.
     pub(crate) fn hook_for(&self, state: RunState) -> Option<&Hook> {
         match state {
             RunState::Succeeded => self.on_success.as_ref(),
             RunState::Failed => self.on_failure.as_ref(),
+            RunState::Waiting => self.on_waiting.as_ref(),
             _ => None,
         }
     }

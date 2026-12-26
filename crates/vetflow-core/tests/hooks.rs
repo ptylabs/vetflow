@@ -8,8 +8,8 @@ mod common;
 
 use common::TempStore;
 use vetflow_core::{
-    CancellationToken, Control, Daemon, Engine, Flow, Replay, RunReport, RunState, Store, Task,
-    TaskError,
+    CancellationToken, Control, Daemon, Engine, Flow, OnReject, Replay, RunReport, RunState, Store,
+    Task, TaskError, Verdict, WaitFor,
 };
 
 fn engine(store: &TempStore) -> Engine {
@@ -129,4 +129,72 @@ async fn a_hook_that_fails_panics_or_hangs_changes_nothing() {
     });
     let report = engine(&store).run(&hanging, json!({})).await.unwrap();
     assert_eq!(report.state, RunState::Succeeded);
+}
+
+#[tokio::test]
+async fn a_run_that_waits_for_a_person_says_so_each_time_it_stops() {
+    let store = TempStore::new();
+    let (sender, calls) = channel();
+    let one = |name: &str| Task::new(name, |_| async { Ok(json!(1)) });
+    let flow = Flow::new("news")
+        .task(one("draft").approve("the editor"))
+        .task(one("print").after(["draft"]).approve("the printer"))
+        .task(Task::wait_for("paid", WaitFor::event("paid")).after(["print"]))
+        .on_waiting(move |report| {
+            sender.send(("waiting", report)).unwrap();
+            async { Ok(()) }
+        });
+    let engine = engine(&store);
+    let run = engine.run(&flow, json!({})).await.unwrap().run_id;
+    let asked = |calls: &Receiver<(&'static str, RunReport)>| {
+        let (_, report) = calls.try_recv().ok()?;
+        assert_eq!(report.state, RunState::Waiting);
+        Some(report.asked.into_iter().collect::<Vec<_>>())
+    };
+    let by = |task: &str, who: &str| Some(vec![(task.to_owned(), Some(who.to_owned()))]);
+    assert_eq!(asked(&calls), by("draft", "the editor"));
+    // Another process that looks at it finds nothing new to tell.
+    engine.resume(&flow, &run).await.unwrap();
+    assert_eq!(asked(&calls), None);
+
+    let mut s = Store::open(&store.0).unwrap();
+    let mut approve = |task| {
+        s.request(&run, Control::Approve, Some(task), "ana", None)
+            .unwrap();
+    };
+    approve("draft");
+    engine.resume(&flow, &run).await.unwrap();
+    assert_eq!(asked(&calls), by("print", "the printer"));
+    // From here it waits for an event, which is nobody's turn.
+    approve("print");
+    let report = engine.resume(&flow, &run).await.unwrap();
+    assert_eq!(report.state, RunState::Waiting);
+    assert!(report.asked.is_empty());
+    assert_eq!(asked(&calls), None);
+}
+
+#[tokio::test]
+async fn an_escalated_output_asks_for_someone_and_an_event_for_nobody() {
+    let store = TempStore::new();
+    let (sender, calls) = channel();
+    let waiting = |task: Task| {
+        let sender = sender.clone();
+        Flow::new("news").task(task).on_waiting(move |report| {
+            sender.send(report.asked).unwrap();
+            async { Ok(()) }
+        })
+    };
+    let escalated = Task::new("draft", |_| async { Ok(json!(1)) })
+        .verify("length", |_| async {
+            Ok(Verdict::Reject("too short".into()))
+        })
+        .on_reject(OnReject::Escalate);
+    let engine = engine(&store);
+    engine.run(&waiting(escalated), json!({})).await.unwrap();
+    assert_eq!(calls.try_recv().unwrap(), [("draft".into(), None)].into());
+
+    let paid = Task::wait_for("paid", WaitFor::event("paid"));
+    let run = engine.run(&waiting(paid), json!({})).await.unwrap();
+    assert_eq!(run.state, RunState::Waiting);
+    assert!(calls.try_recv().is_err());
 }
