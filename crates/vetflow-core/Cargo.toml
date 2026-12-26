@@ -12,7 +12,7 @@ categories.workspace = true
 rust-version.workspace = true
 
 [package.metadata.docs.rs]
-features = ["schema", "wasm"]
+features = ["schema", "telemetry", "wasm"]
 
 [lints]
 workspace = true
@@ -35,6 +35,7 @@ schema = ["dep:jsonschema"]
 keyring = ["dep:keyring"]
 # Task::wasm, which runs WebAssembly components. Off by default, since the
 # runtime brings about a hundred crates and a compiler.
+telemetry = ["dep:rustls", "dep:ureq"]
 wasm = ["dep:wasmtime", "dep:wasmtime-wasi"]
 default = ["keyring"]
 
@@ -48,6 +49,7 @@ glob.workspace = true
 jiff.workspace = true
 keyring = { workspace = true, optional = true }
 rusqlite.workspace = true
+rustls = { workspace = true, optional = true }
 secrecy.workspace = true
 snow.workspace = true
 serde.workspace = true
@@ -58,6 +60,7 @@ tokio = { workspace = true, features = ["io-util", "net", "process"] }
 tokio-util.workspace = true
 tracing.workspace = true
 ulid.workspace = true
+ureq = { workspace = true, optional = true }
 zeroize.workspace = true
 wasmtime = { workspace = true, optional = true }
 wasmtime-wasi = { workspace = true, optional = true }

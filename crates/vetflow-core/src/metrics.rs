@@ -296,7 +296,7 @@ pub(crate) async fn listen(address: SocketAddr) -> Result<TcpListener, Error> {
 
 /// The task that an instance such as `fetch[3]` belongs to, so that a long list
 /// does not make a series per element.
-fn without_instance(task: &str) -> &str {
+pub(crate) fn without_instance(task: &str) -> &str {
     match task.split_once('[') {
         Some((mapped, _)) if task.ends_with(']') => mapped,
         _ => task,

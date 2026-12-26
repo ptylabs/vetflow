@@ -21,6 +21,12 @@ allow = [
     "Zlib",
 ]
 
+[[licenses.exceptions]]
+# The certificates of the public authorities, which are data and not code. Only
+# builds for Android have them.
+crate = "webpki-root-certs"
+allow = ["CDLA-Permissive-2.0"]
+
 [bans]
 # Two versions of the same crate are often unavoidable in the dependencies of
 # our dependencies, so they are reported without failing the check.

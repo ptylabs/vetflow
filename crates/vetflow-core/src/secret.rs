@@ -21,6 +21,11 @@ impl Secret {
         Self(SecretString::from(REDACTED))
     }
 
+    #[cfg(feature = "telemetry")]
+    pub(crate) fn new(value: String) -> Self {
+        Self(SecretString::from(value))
+    }
+
     pub fn expose(&self) -> &str {
         self.0.expose_secret()
     }
