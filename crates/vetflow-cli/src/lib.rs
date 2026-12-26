@@ -101,6 +101,16 @@ enum Command {
     },
     /// The flows that running processes serve, and when each one runs next.
     Flows,
+    /// The schedules of every flow, with the runs each one started and why
+    /// those that ended did.
+    Schedules {
+        /// Begin the schedules of this flow that ended again.
+        #[arg(long, value_name = "FLOW")]
+        restart: Option<String>,
+        /// Only those of this project.
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// List runs, newest first.
     Runs {
         /// Only runs of this project.
@@ -449,6 +459,9 @@ fn run(cli: &Cli) -> Result {
             backfill::backfill(&mut store, &project, flow, &backfill, *parallel, cli.json)
         }
         Command::Flows => run::flows(&store, cli.json),
+        Command::Schedules { restart, project } => {
+            run::schedules(&store, restart.as_deref(), project.as_deref(), cli.json)
+        }
         Command::Show { run, all } => show(&store, run, *all, cli.json),
         // Clap takes either a run or --all, so no run means every run.
         Command::Key { action } => match action {

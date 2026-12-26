@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use vetflow_core::{
-    Budget, CancellationToken, Daemon, Engine, Flow, Map, OnReject, RunFilter, RunState, Spawned,
-    StepCtx, Store, Task, TaskError, TaskState, Usage, Verdict,
+    Budget, CancellationToken, Daemon, Engine, Flow, Map, OnReject, RunFilter, RunState, Schedule,
+    Spawned, StepCtx, Store, Task, TaskError, TaskState, Usage, Verdict,
 };
 
 struct TempStore(PathBuf);
@@ -1598,6 +1598,48 @@ async fn backfill_asks_for_the_intervals_that_are_missing() {
 
     let (ok, _, stderr) = backfill(&["2026-10-01"]);
     assert!(!ok && stderr.contains("before 2026-11-01"), "{stderr}");
+    shutdown.cancel();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn schedules_shows_the_ones_that_ended_and_begins_them_again() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-cli-schedules-{}.db", std::process::id())),
+    );
+    drop(Store::open(&store.0).unwrap());
+    let flow = Flow::new("etl")
+        .in_project("shop")
+        .task(Task::new("load", |_| async { Ok(Value::Null) }));
+    let once = Schedule::cron("* * * * * *", "UTC").unwrap().max_runs(1);
+    let shutdown = CancellationToken::new();
+    let daemon = tokio::spawn(
+        Daemon::new(Engine::new(&store.0).poll_interval(Duration::from_millis(10)))
+            .tick(Duration::from_millis(20))
+            .flow(flow, [once])
+            .run(shutdown.clone()),
+    );
+    let runs_and_end = async |runs: usize| {
+        let deadline = Instant::now() + COMMAND_LIMIT;
+        loop {
+            let listed = json_of(&store.0, &["schedules"]);
+            let all_runs = json_of(&store.0, &["runs"]);
+            let ended = listed[0]["ended_why"] == "it has started 1 run";
+            if ended && all_runs.as_array().unwrap().len() == runs {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{listed}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    runs_and_end(1).await;
+    let (ok, stdout, _) = vetflow(&store.0, &["schedules"]);
+    assert!(ok && stdout.contains("cron * * * * * * UTC"), "{stdout}");
+    let (ok, _, stderr) = vetflow(&store.0, &["schedules", "--restart", "other"]);
+    assert!(!ok && stderr.contains("has no schedules"), "{stderr}");
+    let (ok, _, stderr) = vetflow(&store.0, &["schedules", "--restart", "etl"]);
+    assert!(ok, "{stderr}");
+    runs_and_end(2).await;
     shutdown.cancel();
     daemon.await.unwrap().unwrap();
 }

@@ -34,6 +34,9 @@ struct ScheduleEntry {
     on_overlap: OverlapEntry,
     #[serde(default)]
     interval: bool,
+    until: Option<String>,
+    max_runs: Option<u32>,
+    until_succeeded: Option<u32>,
 }
 
 fn utc() -> String {
@@ -256,14 +259,24 @@ fn load(
             OverlapEntry::Wait => Overlap::Wait,
             OverlapEntry::Allow => Overlap::Allow,
         };
-        match Schedule::cron(&schedule.cron, &schedule.tz) {
+        let cron = Schedule::cron(&schedule.cron, &schedule.tz);
+        let cron = match &schedule.until {
+            Some(last) => cron.and_then(|cron| cron.until(last)),
+            None => cron,
+        };
+        match cron {
             Ok(cron) => {
-                let cron = cron.params(params).on_overlap(overlap);
-                schedules.push(if schedule.interval {
-                    cron.interval()
-                } else {
-                    cron
-                });
+                let mut cron = cron.params(params).on_overlap(overlap);
+                if schedule.interval {
+                    cron = cron.interval();
+                }
+                if let Some(runs) = schedule.max_runs {
+                    cron = cron.max_runs(runs);
+                }
+                if let Some(times) = schedule.until_succeeded {
+                    cron = cron.until_succeeded(times);
+                }
+                schedules.push(cron);
             }
             Err(err) => problems.push(at(Some(entry.span()), &err.to_string())),
         }
@@ -388,6 +401,9 @@ tz = "Europe/Madrid"
 params = { target = "offsite" }
 on_overlap = "wait"
 interval = true
+until = "2027-03-31"
+max_runs = 40
+until_succeeded = 30
 
 [[task]]
 name = "dump"
