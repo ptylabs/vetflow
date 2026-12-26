@@ -109,10 +109,11 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_ms();
+        // Whoever asks is alive, also when a slow disk let its lease lapse.
         let taken: u32 = tx.query_row(
             "SELECT COUNT(*) FROM pool_slots JOIN active_runs USING (run_id)
-             WHERE pool = ?1 AND lease_until > ?2",
-            params![pool.name, now],
+             WHERE pool = ?1 AND (lease_until > ?2 OR run_id = ?3)",
+            params![pool.name, now, run_id],
             |r| r.get(0),
         )?;
         let waiting = waiting_since(&tx, &pool.name, run_id)?;
@@ -399,5 +400,18 @@ mod tests {
         assert_eq!(turns.within(ms(100), work).await, None);
         let took = started.elapsed();
         assert!((ms(250)..ms(600)).contains(&took), "{took:?}");
+    }
+
+    #[test]
+    fn a_run_counts_its_own_slots_also_once_its_lease_lapsed() {
+        let mut store = Store::open(":memory:").unwrap();
+        let run = store.create_run("p", "f", &serde_json::Value::Null, None);
+        let run = run.unwrap();
+        // Nobody has claimed it, so it has no lease in force.
+        let pool = Pool::new("api", 1);
+        assert!(store.enter_pool(&pool, &run, "a", 0).unwrap());
+        assert!(!store.enter_pool(&pool, &run, "b", 0).unwrap());
+        store.leave_pool(&run, "a").unwrap();
+        assert!(store.enter_pool(&pool, &run, "b", 0).unwrap());
     }
 }

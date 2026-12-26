@@ -70,7 +70,8 @@ async fn runs_that_share_a_pool_never_go_past_its_slots() {
         })
     };
     let (a, b) = (flow("a"), flow("b"));
-    let engine = engine(&store.0);
+    // With the usual lease, which a disk that stops for a moment does not let lapse.
+    let engine = Engine::new(&store.0).poll_interval(Duration::from_millis(10));
     let (a, b) = tokio::join!(engine.run(&a, json!({})), engine.run(&b, json!({})));
     assert_eq!(a.unwrap().state, RunState::Succeeded);
     assert_eq!(b.unwrap().state, RunState::Succeeded);
