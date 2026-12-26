@@ -18,7 +18,7 @@ use crate::budget::{Account, Accounts, AttemptUse, Declared, INTERRUPTED, Spent}
 use crate::channel::RunKey;
 use crate::events::Heard;
 use crate::flow::{Inner, Planned};
-use crate::flow::{Plan, Retry, RunIf, TaskCtx, TaskError, TaskFn, is_instance, panic_message};
+use crate::flow::{Plan, Retry, RunIf, TaskCtx, TaskError, is_instance, panic_message};
 use crate::hooks;
 use crate::journal::{Journal, SaveStep};
 use crate::logs::{LogLine, Logger};
@@ -28,6 +28,7 @@ use crate::spawn::{Request, too_many};
 use crate::store::{Control, ControlRequest, MAX_NESTING, Transition, millis, now_ms, too_deep};
 use crate::verify::NewVerdict;
 use crate::wake::{Doorbell, rung};
+use crate::workers::{Placed, WantedTask, freed};
 use crate::{
     Budget, EarlierRuns, Error, Flow, HistoryEntry, Map, OnReject, Replay, RunState, Secret,
     SecretRef, Spawner, Store, Task, TaskState, Turns, Verdict, VerifyCtx, WaitFor, Workers,
@@ -40,6 +41,8 @@ const POLICY: &str = "policy";
 const REPLAY: &str = "replay";
 /// The reject policy, after a verifier rejected an output.
 const VERIFIER: &str = "verifier";
+/// The actor of an attempt that runs on another machine is this and the name of its worker.
+const WORKER: &str = "worker:";
 
 #[derive(Clone)]
 pub struct Engine {
@@ -310,6 +313,8 @@ impl Shutdown {
 struct Tries {
     failures: u32,
     rejections: u32,
+    /// Workers that were lost since this process took the run.
+    lost: u32,
 }
 
 enum Slot {
@@ -456,6 +461,14 @@ enum Stop {
     Cancel { actor: String, reason: String },
 }
 
+/// Where an attempt runs.
+enum Place {
+    Here,
+    Worker(Placed),
+    /// Why it cannot run.
+    Nowhere(String),
+}
+
 enum Outcome {
     Ok(Value),
     /// The verdicts on an output, stopped at the first rejection.
@@ -537,6 +550,8 @@ struct Exec<'f> {
     replay: Option<Arc<Replaying>>,
     /// The other machines that run tasks of this process.
     workers: Option<Workers>,
+    /// What each task that waits for a worker last wrote about it in its log.
+    waits_for_worker: HashMap<usize, String>,
 }
 
 fn belongs_to(store: &Store, run_id: &str, flow: &Flow) -> Result<(), Error> {
@@ -615,6 +630,7 @@ impl<'f> Exec<'f> {
             earlier: Vec::new(),
             replay: None,
             workers: None,
+            waits_for_worker: HashMap::new(),
         }
     }
 
@@ -924,6 +940,7 @@ impl<'f> Exec<'f> {
                 }
                 () = tokio::time::sleep(wait) => None,
                 () = rung(self.doorbell.as_ref()) => None,
+                () = freed(self.workers.as_ref()) => None,
             };
             self.keep_lease()?;
             while let Some(save) = step {
@@ -2242,6 +2259,15 @@ impl<'f> Exec<'f> {
             self.full_pools.insert(pool.name.clone());
             return Ok(());
         }
+        let placed = match self.place(i, next_attempt)? {
+            Some(placed) => placed,
+            None => {
+                if pool.is_some() {
+                    self.store.leave_pool(&self.run_id, &self.nodes[i].name)?;
+                }
+                return Ok(());
+            }
+        };
         // What it waited for, which is its output in place of a body.
         let heard = match &task.wait {
             Some(wait) => match self.hear(i, &inputs, wait)? {
@@ -2314,7 +2340,12 @@ impl<'f> Exec<'f> {
         let secrets = Arc::new(OnceLock::new());
         let to_redact = Arc::clone(&secrets);
         let sources = task.secrets.clone();
-        let body = self.body_of(i);
+        let body = Arc::clone(&task.body);
+        let workers = self.workers.clone();
+        let actor = match &placed {
+            Place::Worker(placed) => format!("{WORKER}{}", placed.worker),
+            _ => SCHEDULER.into(),
+        };
         // Those of a task for another machine are read there.
         let has_no_secrets = replays_only || task.on.is_some();
         let work = async move {
@@ -2327,16 +2358,18 @@ impl<'f> Exec<'f> {
             ctx.logger.secrets = ctx.secrets.values().cloned().collect();
             ctx.journal.secrets = ctx.logger.secrets.clone();
             let _ = to_redact.set(ctx.logger.secrets.clone());
-            match heard {
-                Some(event) => event,
-                None => body(ctx).await,
+            match (heard, placed, workers) {
+                (Some(event), ..) => event,
+                (None, Place::Worker(placed), Some(workers)) => workers.run(placed, &ctx).await,
+                (None, Place::Nowhere(why), _) => Err(TaskError::fatal(why)),
+                (None, ..) => body(ctx).await,
             }
         };
         let timeout = task.timeout;
         let token = cancel.clone();
         // Before the body starts, so that whatever it does has an attempt in
         // the history, and a process that lost the run never starts it.
-        self.record_task(i, next_attempt, TaskState::Running, None, SCHEDULER, None)?;
+        self.record_task(i, next_attempt, TaskState::Running, None, &actor, None)?;
         let of_attempt = turns.clone();
         let handle = self.running.spawn(async move {
             let _clock = accounts.start_clock();
@@ -2385,26 +2418,48 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// What runs task `i`, which is its own body or a worker.
-    fn body_of(&self, i: usize) -> TaskFn {
+    /// Where the next attempt of task `i` runs, or `None` while no worker is free for
+    /// it, which its log then says.
+    fn place(&mut self, i: usize, next_attempt: u32) -> Result<Option<Place>, Error> {
         let task = self.nodes[i].task;
-        let Some(label) = task.on.clone() else {
-            return Arc::clone(&task.body);
+        let Some(label) = &task.on else {
+            return Ok(Some(Place::Here));
         };
-        let (workers, task) = (self.workers.clone(), task.clone());
-        let (project, flow) = (self.flow.project.clone(), self.flow.name.clone());
-        Arc::new(move |ctx| {
-            let (workers, task, label) = (workers.clone(), task.clone(), label.clone());
-            let (project, flow) = (project.clone(), flow.clone());
-            Box::pin(async move {
-                let workers = workers.ok_or_else(|| {
-                    TaskError::fatal(format!(
-                        "it is for a worker with `{label}`, and only a daemon that waits for workers has them"
-                    ))
-                })?;
-                workers.run(&label, &task, (&project, &flow), &ctx).await
-            })
-        })
+        if self.replay.as_ref().is_some_and(|replay| !replay.info.live) {
+            let why = "a task for another machine cannot run in a replay without new calls";
+            return Ok(Some(Place::Nowhere(why.into())));
+        }
+        let Some(workers) = &self.workers else {
+            let why = format!(
+                "it is for a worker with `{label}`, and only a daemon that waits for workers has them"
+            );
+            return Ok(Some(Place::Nowhere(why)));
+        };
+        let wanted = WantedTask {
+            project: &self.flow.project,
+            flow: &self.flow.name,
+            name: &self.nodes[i].name,
+            version: &task.version,
+        };
+        match workers.find(label, &wanted) {
+            Ok(placed) => {
+                self.waits_for_worker.remove(&i);
+                Ok(Some(Place::Worker(placed)))
+            }
+            Err(why) => {
+                if self.waits_for_worker.get(&i) != Some(&why) {
+                    let line = LogLine {
+                        task: self.nodes[i].name.clone(),
+                        attempt: next_attempt,
+                        line: why.clone(),
+                        at: now_ms(),
+                    };
+                    self.store.add_logs(&self.run_id, &[line])?;
+                    self.waits_for_worker.insert(i, why);
+                }
+                Ok(None)
+            }
+        }
     }
 
     /// What task `i` has got of the event it waits for. It is an error of the task when
@@ -2646,6 +2701,27 @@ impl<'f> Exec<'f> {
                 let hash = checking
                     .ok_or_else(|| Error::Corrupt("verdicts for an unchecked output".into()))?;
                 self.apply_verdicts(i, attempt, tries, &hash, verdicts)?;
+            }
+            Outcome::Err {
+                message,
+                retry: Retry::Elsewhere,
+            } if tries.lost + 1 < MAX_LOST => {
+                self.slots[i] = Slot::Pending {
+                    next_attempt: attempt + 1,
+                    tries: Tries {
+                        lost: tries.lost + 1,
+                        ..tries
+                    },
+                    not_before: None,
+                };
+                self.record_task(
+                    i,
+                    attempt,
+                    TaskState::Pending,
+                    Some(&message),
+                    SCHEDULER,
+                    None,
+                )?;
             }
             Outcome::Err { message, retry } => {
                 let task = &self.nodes[i].name;
@@ -3313,6 +3389,9 @@ fn kind_of(value: &Value) -> &'static str {
     }
 }
 
+/// How many workers a task may lose before that counts as a failure, since what its body
+/// does may be what brings them down.
+const MAX_LOST: u32 = 3;
 /// Outputs above this many bytes of JSON get a note in the history and the log.
 const LARGE_OUTPUT: usize = 1024 * 1024;
 

@@ -46,9 +46,6 @@ const SILENCE: Duration = Duration::from_secs(30);
 const GRACE: Duration = Duration::from_secs(10);
 /// How long a worker waits at most before it tries to connect again.
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
-/// How many workers one attempt may lose before it fails, since what the body does may
-/// be what brings them down.
-const MAX_LOST: usize = 3;
 /// How deep a value may nest to fit in a [`Word`], which adds some levels to the 127
 /// that can be read.
 const MAX_DEPTH: usize = 120;
@@ -166,10 +163,45 @@ struct Inner {
 /// A worker with nothing to do.
 struct Idle {
     name: String,
+    key: PublicKey,
     takes: Vec<String>,
     tasks: Arc<Vec<TaskId>>,
     /// Asks for its connection.
     ask: oneshot::Sender<oneshot::Sender<Lent>>,
+}
+
+/// Returns when a worker becomes free, and never without workers. One that does so while
+/// nobody waits is found by the next look.
+pub(crate) async fn freed(workers: Option<&Workers>) {
+    match workers {
+        Some(workers) => workers.0.freed.notified().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// A task as the daemon has it, to look for the same one on the workers.
+pub(crate) struct WantedTask<'a> {
+    pub project: &'a str,
+    pub flow: &'a str,
+    /// The task or its instance, as `fetch[3]`.
+    pub name: &'a str,
+    pub version: &'a str,
+}
+
+impl WantedTask<'_> {
+    /// Whether that is this task, in the same version or in another.
+    fn is(&self, id: &TaskId) -> bool {
+        (id.project.as_str(), id.flow.as_str()) == (self.project, self.flow)
+            && (id.task == self.name || is_instance(self.name, &id.task))
+    }
+}
+
+/// A worker that is kept for one attempt.
+pub(crate) struct Placed {
+    pub worker: String,
+    key: PublicKey,
+    id: TaskId,
+    lent: oneshot::Receiver<Lent>,
 }
 
 /// The connection of a worker, for one attempt. It is closed unless it is given back.
@@ -256,6 +288,11 @@ impl Workers {
         Ok(guest.filter(|(_, guest)| guest.roles.contains(&Role::Worker)))
     }
 
+    /// Whether nobody has taken that right away since it came in.
+    fn may_work(&self, key: &PublicKey) -> bool {
+        self.guest(key).is_ok_and(|guest| guest.is_some())
+    }
+
     /// Talks to one worker while it has nothing to do, and lends its connection to
     /// the tasks that ask for it.
     async fn attend(&self, stream: TcpStream, identity: &Identity) -> Result<(), Error> {
@@ -276,6 +313,7 @@ impl Workers {
             let (ask, asked) = oneshot::channel();
             self.offer(Idle {
                 name: name.clone(),
+                key,
                 takes: takes.clone(),
                 tasks: Arc::clone(&tasks),
                 ask,
@@ -316,8 +354,7 @@ impl Workers {
                     _ => return None,
                 },
                 () = pulse.beat() => {
-                    let allowed = self.guest(key).is_ok_and(|guest| guest.is_some());
-                    if !allowed || !pulse.send(channel).await {
+                    if !self.may_work(key) || !pulse.send(channel).await {
                         return None;
                     }
                 }
@@ -334,90 +371,56 @@ impl Workers {
         self.0.freed.notify_waiters();
     }
 
-    /// Runs one attempt on the first free worker that takes `label` and has the same
-    /// task. When a worker is lost it starts again on another, as it would after a crash
-    /// of this process, and the steps that were stored are not repeated.
-    pub(crate) async fn run(
-        &self,
-        label: &str,
-        task: &Task,
-        flow: (&str, &str),
-        ctx: &TaskCtx,
-    ) -> Result<Value, TaskError> {
-        if ctx.journal.replay.is_some() {
-            return Err(TaskError::fatal(
-                "a task for another machine cannot run in a replay without new calls",
-            ));
-        }
-        let mut recorded = (*ctx.journal.recorded).clone();
-        for _ in 0..MAX_LOST {
-            let (worker, id, lent) = self.borrow(label, task, flow, ctx).await;
-            ctx.log(format!("runs on the worker {worker}"));
-            let Lent { mut channel, back } = lent;
-            match self.talk(&mut channel, id, ctx, &mut recorded).await {
-                Some(result) => {
-                    let _ = back.send(channel);
-                    return result;
-                }
-                None => ctx.log(format!("the worker {worker} was lost")),
-            }
-        }
-        Err(TaskError::msg(format!(
-            "{MAX_LOST} workers were lost while they ran it"
-        )))
-    }
-
-    /// Waits for a worker, which does not count against the timeout of the task.
-    async fn borrow(
-        &self,
-        label: &str,
-        task: &Task,
-        (project, flow): (&str, &str),
-        ctx: &TaskCtx,
-    ) -> (String, TaskId, Lent) {
-        let _waiting = ctx.turns.start_waiting();
-        let same = |id: &TaskId| {
-            id.project == project
-                && id.flow == flow
-                && (id.task == ctx.task || is_instance(&ctx.task, &id.task))
-        };
-        let mut said = "";
-        loop {
-            // Taken before the look, so that one freed in between is not missed.
-            let freed = self.0.freed.notified();
-            tokio::pin!(freed);
-            freed.as_mut().enable();
-            let mut why = "waits for a worker";
-            let found = {
-                let mut idle = self.idle();
-                let position = idle.iter().position(|worker| {
-                    if !worker.takes.iter().any(|takes| takes == label) {
-                        return false;
-                    }
-                    let theirs = worker.tasks.iter().find(|id| same(id));
-                    if theirs.is_some_and(|id| id.version != task.version) {
-                        why = "waits for a worker that has the same version of it";
-                    }
-                    theirs.is_some_and(|id| id.version == task.version)
-                });
-                position.map(|position| idle.remove(position))
-            };
-            if let Some(worker) = found {
-                let (lend, lent) = oneshot::channel();
-                let id = worker.tasks.iter().find(|id| same(id)).cloned();
-                if let (Some(id), Ok(())) = (id, worker.ask.send(lend))
-                    && let Ok(lent) = lent.await
-                {
-                    return (worker.name, id, lent);
-                }
+    /// A free worker that takes `label` and has the same task, or why there is none.
+    pub(crate) fn find(&self, label: &str, task: &WantedTask<'_>) -> Result<Placed, String> {
+        let mut idle = self.idle();
+        let mut why = "waits for a worker";
+        let mut position = 0;
+        while let Some(worker) = idle.get(position) {
+            position += 1;
+            if !worker.takes.iter().any(|takes| takes == label) {
                 continue;
             }
-            if said != why {
-                ctx.log(format!("{why} with `{label}`"));
-                said = why;
+            let Some(id) = worker.tasks.iter().find(|id| task.is(id)).cloned() else {
+                continue;
+            };
+            if id.version != task.version {
+                why = "waits for a worker that has the same version of it";
+                continue;
             }
-            freed.await;
+            position -= 1;
+            let worker = idle.remove(position);
+            let (lend, lent) = oneshot::channel();
+            // It fails for one that has just gone.
+            if worker.ask.send(lend).is_ok() {
+                return Ok(Placed {
+                    worker: worker.name,
+                    key: worker.key,
+                    id,
+                    lent,
+                });
+            }
         }
+        Err(format!("{why} with `{label}`"))
+    }
+
+    /// Runs one attempt on that worker.
+    pub(crate) async fn run(&self, placed: Placed, ctx: &TaskCtx) -> Result<Value, TaskError> {
+        let Placed {
+            worker,
+            key,
+            id,
+            lent,
+        } = placed;
+        let lost =
+            || TaskError::with_retry(format!("the worker {worker} was lost"), Retry::Elsewhere);
+        let Lent { mut channel, back } = lent.await.map_err(|_| lost())?;
+        let result = self
+            .talk(&mut channel, id, &key, ctx)
+            .await
+            .ok_or_else(lost)?;
+        let _ = back.send(channel);
+        result
     }
 
     /// Follows the attempt on the worker to its end, or gives `None` when the worker is
@@ -426,11 +429,10 @@ impl Workers {
         &self,
         channel: &mut Channel,
         id: TaskId,
+        key: &PublicKey,
         ctx: &TaskCtx,
-        recorded: &mut HashMap<Call, Result<Value, String>>,
     ) -> Option<Result<Value, TaskError>> {
-        let answers = recorded
-            .iter()
+        let answers = (ctx.journal.recorded.iter())
             .filter_map(|(call, answer)| Some((call.clone(), answer.clone().ok()?)));
         let start = Start {
             id,
@@ -458,7 +460,7 @@ impl Workers {
             let word = tokio::select! {
                 biased;
                 word = channel.recv() => word.ok()??,
-                () = pulse.beat() => match pulse.send(channel).await {
+                () = pulse.beat() => match self.may_work(key) && pulse.send(channel).await {
                     true => continue,
                     false => return None,
                 },
@@ -467,9 +469,6 @@ impl Workers {
                 Word::Alive => {}
                 Word::Log { line } => ctx.log(line),
                 Word::Step { id, step } => {
-                    if let Ok(answer) = &step.result {
-                        recorded.insert(step.call.clone(), Ok(answer.clone()));
-                    }
                     if let Err(err) = store(ctx, step).await {
                         return Some(Err(err));
                     }
