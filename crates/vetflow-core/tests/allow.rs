@@ -1,6 +1,8 @@
 //! `process` tasks with `Allow`, whose program is this same test binary and
 //! tries to reach what it was not given.
 #![cfg(unix)]
+// Only Linux can keep a program inside, so elsewhere nothing starts it.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
