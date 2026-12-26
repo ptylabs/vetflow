@@ -75,7 +75,10 @@ struct TaskEntry {
 #[serde(deny_unknown_fields)]
 struct PoolEntry {
     name: String,
-    slots: u32,
+    slots: Option<u32>,
+    starts: Option<u32>,
+    /// The time that `starts` is for, a minute when left out.
+    every: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -217,7 +220,25 @@ fn load(
         };
         let retry_delay = duration(&task.retry_delay, &mut problems);
         let timeout = duration(&task.timeout, &mut problems);
-        flow = flow.task(build_task(task, folder, shim, retry_delay, timeout));
+        let mut pool = None;
+        if let Some(entry) = &task.pool {
+            let every = duration(&entry.every, &mut problems).unwrap_or(MINUTE);
+            pool = match (entry.slots, entry.starts) {
+                (Some(slots), None) => Some(Pool::new(&entry.name, slots)),
+                (Some(slots), Some(starts)) => {
+                    Some(Pool::new(&entry.name, slots).and_rate(starts, every))
+                }
+                (None, Some(starts)) => Some(Pool::rate(&entry.name, starts, every)),
+                (None, None) => {
+                    problems.push(at(
+                        span.clone(),
+                        &format!("the pool of task `{}` needs slots or starts", task.name),
+                    ));
+                    None
+                }
+            };
+        }
+        flow = flow.task(build_task(task, folder, shim, retry_delay, timeout, pool));
     }
 
     let mut schedules = Vec::new();
@@ -260,12 +281,15 @@ fn load(
     }
 }
 
+const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn build_task(
     task: &TaskEntry,
     folder: &Path,
     shim: &Shim,
     retry_delay: Option<std::time::Duration>,
     timeout: Option<std::time::Duration>,
+    pool: Option<Pool>,
 ) -> Task {
     let (program, shim_args) = shim
         .command
@@ -295,8 +319,8 @@ fn build_task(
     if let Some(limit) = timeout {
         built = built.timeout(limit);
     }
-    if let Some(pool) = &task.pool {
-        built = built.pool(Pool::new(&pool.name, pool.slots));
+    if let Some(pool) = pool {
+        built = built.pool(pool);
     }
     built
 }
@@ -371,7 +395,7 @@ cmd = ["pg_dump", "--file", "db.sql"]
 retries = 2
 retry_delay = "30s"
 timeout = "10m"
-pool = { name = "db", slots = 2 }
+pool = { name = "db", slots = 2, starts = 50, every = "1m" }
 env = { PGHOST = "localhost" }
 
 [[task]]
@@ -391,6 +415,12 @@ allow = { read = ["."], write = ["/srv/out"], hosts = ["example.com:443"], netwo
         let found = problems("bad.toml", "[[task]]\nname = \"a\"\ncmd = \"not a list\"\n");
         assert_eq!(found.len(), 1);
         assert!(found[0].starts_with("3: invalid type"), "{found:?}");
+
+        let found = problems(
+            "bad.toml",
+            "[[task]]\nname = \"a\"\ncmd = [\"true\"]\npool = { name = \"db\" }\n",
+        );
+        assert!(found[0].ends_with("needs slots or starts"), "{found:?}");
 
         let found = problems("bad.toml", "\n\nschedules = []\n");
         assert!(

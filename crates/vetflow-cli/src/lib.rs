@@ -816,7 +816,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     for wait in &pool_waits {
         let waited = output::duration(now.saturating_sub(wait.since));
         println!(
-            "\n{} has waited {waited} for a slot of the pool {}",
+            "\n{} has waited {waited} for its turn in the pool {}",
             wait.task, wait.pool
         );
     }
