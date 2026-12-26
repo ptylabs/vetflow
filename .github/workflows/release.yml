@@ -180,4 +180,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "$TAG" -m "$TAG"
           git push origin "$TAG"
-          gh release create "$TAG" dist/* --title "$TAG" --generate-notes
+          # What the changelog says of this version, then the pull requests.
+          awk -v heading="## ${TAG#v}," 'index($0, "## ") == 1 { on = index($0, heading) == 1; next } on' CHANGELOG.md \
+            | sed "s|](docs/|](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/|g" > notes.md
+          gh release create "$TAG" dist/* --title "$TAG" --notes-file notes.md --generate-notes

@@ -17,7 +17,7 @@ SOURCE = Path(__file__).parents[2] / "crates/vetflow-core/tests/fixtures/compone
 CLIENT = Path(__file__).parents[2] / "examples/protocol/client.py"
 PATH = {"PATH": os.defpath}
 
-on_unix = pytest.mark.skipif(sys.platform == "win32", reason="programs need Unix")
+on_unix = pytest.mark.skipif(sys.platform == "win32", reason="the client is for Unix")
 
 
 class Total(pydantic.BaseModel):
@@ -54,7 +54,6 @@ def test_a_program_speaks_the_protocol_by_itself(tmp_path: Path) -> None:
     assert str(logs).count("asking the model") == 1
 
 
-@on_unix
 def test_a_program_does_the_work_of_a_task(tmp_path: Path) -> None:
     program = script(
         tmp_path,
@@ -100,7 +99,6 @@ def test_a_program_does_the_work_of_a_task(tmp_path: Path) -> None:
     assert cached
 
 
-@on_unix
 def test_an_output_that_breaks_the_hint_fails_or_goes_back(tmp_path: Path) -> None:
     @vf.task(runner=vf.process(sys.executable, script(tmp_path, "print('[1]')")))
     def wrong() -> Total: ...

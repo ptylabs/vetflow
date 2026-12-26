@@ -21,7 +21,10 @@ With `channel=True` vetflow starts the program without the shim. In Rust,
 
 ## The socket
 
-The program starts with a Unix socket open as file descriptor 3, connected to vetflow.
+The program starts with a Unix socket open as file descriptor 3, connected to vetflow. On
+Windows, which has no such descriptors, its standard input is a named pipe that does the
+same, open to read and to write. It was opened for overlapped operations, so the program
+has to use it that way.
 Everything in both directions goes in frames. A frame is its length, as two bytes with
 the high one first, and then that many bytes, up to 65,535.
 
@@ -83,7 +86,9 @@ The program can then send any number of these.
 | `log` | `line` | A line for the log of the attempt |
 | `step` | `name`, `request` | It reached a step, whose answer may be stored |
 
-It ends with one of these, and then closes the socket and exits.
+It ends with one of these, and then closes the socket and exits. On Windows it waits
+before that until vetflow closes the pipe, because Windows drops what nobody has read yet
+when a program goes.
 
 | `type` | Fields | Meaning |
 | --- | --- | --- |

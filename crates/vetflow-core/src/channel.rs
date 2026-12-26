@@ -1,6 +1,6 @@
 //! The runner channel between the engine and a task in another process. The
 //! handshake is described in `docs/security.md`. On the wire, the engine first
-//! sends a plain JSON bootstrap on file descriptor 3,
+//! sends a plain JSON bootstrap,
 //! `{"protocol": "vetflow-runner", "public_key": "<hex>", "token": "<hex>"}`.
 //! The task opens a Noise `IK` handshake whose first message carries `hello`,
 //! and the engine answers `welcome` or closes the socket. After that every
@@ -9,9 +9,6 @@
 //! Every frame is a 2-byte big-endian length and that many bytes. A message
 //! longer than one frame is split, and the first plaintext byte of each frame
 //! says whether more follows.
-
-// The engine side is only used by the `process` runner, which needs Unix.
-#![cfg_attr(not(unix), allow(dead_code))]
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -304,37 +301,69 @@ where
     .await
 }
 
-/// Opens the channel from inside a program that vetflow started as a
-/// `process` task, on the socket it inherited as file descriptor 3. Call it
-/// once, at the start of the program, before it opens any file.
+/// What a program that vetflow started has to talk to it.
 #[cfg(unix)]
-pub async fn connect_inherited(
-    runner: &str,
-) -> Result<Channel<tokio::net::UnixStream>, ChannelError> {
-    use std::os::fd::{FromRawFd, OwnedFd};
+pub type Inherited = tokio::net::UnixStream;
+#[cfg(windows)]
+pub type Inherited = tokio::net::windows::named_pipe::NamedPipeClient;
+
+/// Opens the channel from inside a program that vetflow started as a `process` task.
+/// It is the socket that the program inherited as file descriptor 3 or, on Windows,
+/// the pipe it has as stdin. Call it once, at the start of the program, before it opens
+/// any file.
+pub async fn connect_inherited(runner: &str) -> Result<Channel<Inherited>, ChannelError> {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     static TAKEN: AtomicBool = AtomicBool::new(false);
-    // `/dev/fd/3` exists exactly while descriptor 3 is open, on Linux as a
-    // link and on macOS as a device.
-    if std::fs::symlink_metadata("/dev/fd/3").is_err() {
+    if !may_be_inherited() {
         return Err(refused(
-            "no channel on file descriptor 3, this program was not started by vetflow",
+            "there is no channel here, this program was not started by vetflow",
         ));
     }
     if TAKEN.swap(true, Ordering::SeqCst) {
-        return Err(refused(
-            "the channel on file descriptor 3 was already taken",
-        ));
+        return Err(refused("the channel was already taken"));
     }
-    // SAFETY: descriptor 3 is open, as checked above, and it is the socket
+    connect(take_inherited()?, runner).await
+}
+
+/// `/dev/fd/3` exists exactly while descriptor 3 is open, on Linux as a link and on
+/// macOS as a device.
+#[cfg(unix)]
+fn may_be_inherited() -> bool {
+    std::fs::symlink_metadata("/dev/fd/3").is_ok()
+}
+
+#[cfg(windows)]
+fn may_be_inherited() -> bool {
+    use std::io::IsTerminal;
+
+    !std::io::stdin().is_terminal()
+}
+
+#[cfg(unix)]
+fn take_inherited() -> std::io::Result<Inherited> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    // SAFETY: descriptor 3 is open, as checked before, and it is the socket
     // vetflow handed to this program for the channel. The flag makes sure
     // only one owner ever takes it, so it is closed once.
     #[allow(unsafe_code)]
     let fd = unsafe { OwnedFd::from_raw_fd(3) };
     let socket = std::os::unix::net::UnixStream::from(fd);
     socket.set_nonblocking(true)?;
-    connect(tokio::net::UnixStream::from_std(socket)?, runner).await
+    tokio::net::UnixStream::from_std(socket)
+}
+
+#[cfg(windows)]
+fn take_inherited() -> std::io::Result<Inherited> {
+    use std::os::windows::io::{AsHandle, IntoRawHandle};
+
+    let pipe = std::io::stdin().as_handle().try_clone_to_owned()?;
+    // SAFETY: the handle is a copy that was just made, so this is its only owner.
+    #[allow(unsafe_code)]
+    unsafe {
+        Inherited::from_raw_handle(pipe.into_raw_handle())
+    }
 }
 
 /// The handshake itself, separate from the bootstrap so that tests can send

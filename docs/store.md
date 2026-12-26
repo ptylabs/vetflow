@@ -68,7 +68,9 @@ directly is an error that names both formats, and leaves the file as it was.
 
 This means an upgrade that changes the format starts with an empty history
 and an empty cache. While vetflow is before 1.0 that is the price of changing
-the format freely, and the release notes say when it happens.
+the format freely, and the
+[changelog](https://github.com/ptylabs/vetflow/blob/main/CHANGELOG.md) says when it
+happens. From 1.0 on [stores are kept](stability.md#the-store).
 
 ## Reading while a run writes
 

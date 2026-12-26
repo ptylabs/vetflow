@@ -3,16 +3,19 @@
     python scripts/bump_version.py patch|minor|major [--dry-run]
 
 It starts a branch from an up-to-date origin/main, raises the workspace
-version in Cargo.toml, lets cargo update Cargo.lock, commits, pushes and opens
-the pull request with the GitHub CLI. Merging that pull request releases the
-version, since the Release workflow publishes every version of main that has
-no tag yet. With --dry-run it only prints the version it would open.
+version in Cargo.toml, lets cargo update Cargo.lock, gives the unreleased part
+of CHANGELOG.md the version and the date, commits, pushes and opens the pull
+request with the GitHub CLI. Merging that pull request releases the version,
+since the Release workflow publishes every version of main that has no tag
+yet. With --dry-run it only prints the version it would open.
 
 It refuses when the current version has not been released yet, and when the
 store schema changed since the last release without a new STORE_FORMAT, since
-a new schema under the old format would break existing stores.
+a new schema under the old format would break existing stores. It also refuses
+when the changelog says nothing about what is unreleased.
 """
 
+import datetime
 import re
 import subprocess
 import sys
@@ -20,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CARGO_TOML = ROOT / "Cargo.toml"
+CHANGELOG = ROOT / "CHANGELOG.md"
 SCHEMA = "crates/vetflow-core/src/schema.sql"
 STORE_FORMAT = "crates/vetflow-core/src/schema.rs"
 
@@ -29,6 +33,9 @@ DEPENDENCY_LINE = re.compile(
     r'^(vetflow-(?:core|cli) = \{ path = "[^"]+", version = )"[^"]+"((?:, [^}]*)? \})$',
     re.MULTILINE,
 )
+
+# The heading of what is unreleased, when something other than a version follows it.
+UNRELEASED = re.compile(r"^## Unreleased\n\n(?!## )", re.MULTILINE)
 
 
 def git(*args: str) -> str:
@@ -78,6 +85,9 @@ def main() -> None:
             f"{SCHEMA} changed since {tag}, raise STORE_FORMAT in {STORE_FORMAT} first"
         )
 
+    if not UNRELEASED.search(git("show", "origin/main:CHANGELOG.md")):
+        sys.exit("CHANGELOG.md has nothing under `## Unreleased`, say what changed")
+
     version = next_version(tuple(int(n) for n in found.groups()), level)
     if dry_run:
         print(f"would open the pull request for {current} -> {version}")
@@ -91,6 +101,8 @@ def main() -> None:
     if bumped != 2:
         sys.exit(f"expected two workspace dependencies to bump, found {bumped}")
     CARGO_TOML.write_text(text)
+    released = f"## {version}, {datetime.date.today()}\n\n"
+    CHANGELOG.write_text(UNRELEASED.sub(released, CHANGELOG.read_text(), count=1))
     subprocess.run(["cargo", "update", "--workspace"], cwd=ROOT, check=True)
 
     git("commit", "--quiet", "-am", f"chore: version {version}")

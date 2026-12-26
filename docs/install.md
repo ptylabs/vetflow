@@ -99,5 +99,6 @@ projects share this one.
 Until 1.0, a new minor version of vetflow can change the API and the store
 format. A new store format means a new file, such as `store-v8.db`, and
 the old one stays untouched, so an upgrade never damages existing runs, but it
-does not carry them over either. The release notes on GitHub say when this
-happens.
+does not carry them over either. The
+[changelog](https://github.com/ptylabs/vetflow/blob/main/CHANGELOG.md) says when this
+happens, and [What a version promises](stability.md) what 1.0 changes.

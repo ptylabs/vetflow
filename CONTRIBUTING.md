@@ -61,6 +61,8 @@ By contributing you agree that your work is released under the
   `feat/daemon-cron` or `fix/resume-retries`.
 - Keep pull requests small and focused on one feature or fix. If a change
   covers several things, split it into several pull requests.
+- When the change matters to people who use vetflow, add a line to the
+  `Unreleased` part of [CHANGELOG.md](CHANGELOG.md), written for them.
 - Pull requests are merged with a merge commit, never squashed, so every
   commit stays in the history.
 
@@ -103,10 +105,16 @@ default store's file name carries the format, so a vetflow with the new format
 starts its own file and older ones keep theirs. Raise it once per release at
 most, even if `schema.sql` changes several times before it.
 
+`tests/kept.rs` of that crate has a store of each format since the first that is
+kept. It fails when the tables change without a new number, when a new format has no
+store there, and when an old store no longer opens. The top of the file says how to
+write the new one.
+
 ## Checks
 
 Every check lives in `scripts/check.py`, and CI runs that same script, so a
-change that passes it locally passes CI too. Run all of it, or one group:
+change that passes it locally passes CI too. Run all of it, with several groups at the
+same time, or only some of them:
 
 ```sh
 python3 scripts/check.py

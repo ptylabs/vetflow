@@ -1,29 +1,22 @@
 //! The `process` runner: a task whose body is another program. It starts with
-//! an empty environment, in a temporary folder, with stdin closed and the
-//! runner channel on file descriptor 3.
+//! an empty environment, in a temporary folder, with the runner channel on file
+//! descriptor 3 and stdin closed. Windows has no such descriptors, so there the
+//! channel is its stdin, a named pipe that nobody else can open.
 
 use std::collections::BTreeMap;
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
-#[cfg(unix)]
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-#[cfg(unix)]
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
 
-#[cfg(unix)]
 use crate::channel::{self, Message};
-#[cfg(unix)]
 use crate::{Logger, OpenStep, Step, Usage};
 use crate::{Task, TaskCtx, TaskError};
 
 /// How long the program has to complete the handshake once it starts.
-#[cfg(unix)]
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the last output lines may take to arrive after the program ends.
-#[cfg(unix)]
 const OUTPUT_GRACE: Duration = Duration::from_secs(1);
 
 /// The program a `process` task runs.
@@ -98,6 +91,19 @@ impl Allow {
         self.network = true;
         self
     }
+
+    /// Why one of the hosts cannot be on the list, if one cannot.
+    #[cfg(any(target_os = "linux", feature = "wasm"))]
+    pub(crate) fn unfit_host(&self) -> Option<String> {
+        let fits = |host: &&String| {
+            host.rsplit_once(':')
+                .is_some_and(|(name, port)| !name.is_empty() && port.parse::<u16>().is_ok())
+        };
+        let host = self.hosts.iter().find(|host| !fits(host))?;
+        Some(format!(
+            "`{host}` is not a host with its port, such as example.com:443"
+        ))
+    }
 }
 
 impl Process {
@@ -162,18 +168,9 @@ impl Task {
     }
 }
 
-#[cfg(not(unix))]
-async fn run(_: &Process, _: TaskCtx) -> Result<Value, TaskError> {
-    Err(TaskError::fatal(
-        "process tasks need Linux or macOS for now, since the channel is passed as a file descriptor",
-    ))
-}
-
-#[cfg(unix)]
 async fn run(process: &Process, ctx: TaskCtx) -> Result<Value, TaskError> {
     use std::process::Stdio;
 
-    let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
     // Kept until the attempt ends, then deleted with what the program left.
     let scratch = tempfile::Builder::new().prefix("vetflow-task-").tempdir()?;
     let dir = process.dir.as_deref().unwrap_or(scratch.path());
@@ -183,11 +180,18 @@ async fn run(process: &Process, ctx: TaskCtx) -> Result<Value, TaskError> {
         .env_clear()
         .envs(&process.env)
         .current_dir(dir)
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    pass_as_fd_3(&mut command, theirs);
+    #[cfg(windows)]
+    if let (false, Some(root)) = (
+        process.env.contains_key("SystemRoot"),
+        std::env::var_os("SystemRoot"),
+    ) {
+        // Without it Windows cannot load the libraries that nearly every program needs.
+        command.env("SystemRoot", root);
+    }
+    let ours = open_channel(&mut command).await?;
     if process.allow.is_some() && !process.env.contains_key("TMPDIR") {
         command.env("TMPDIR", scratch.path());
     }
@@ -247,7 +251,6 @@ async fn run(process: &Process, ctx: TaskCtx) -> Result<Value, TaskError> {
 }
 
 /// A program to start with no more access than `allow` gives.
-#[cfg(unix)]
 struct Limited<'a> {
     program: &'a str,
     #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
@@ -261,10 +264,9 @@ struct Limited<'a> {
 /// What lets a program reach the hosts on its list and no others.
 #[cfg(target_os = "linux")]
 type Egress = (crate::proxy::Proxy, crate::divert::Diverted);
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 type Egress = ();
 
-#[cfg(unix)]
 type Spawned = (std::io::Result<tokio::process::Child>, Option<Egress>);
 
 #[cfg(target_os = "linux")]
@@ -275,7 +277,7 @@ impl Limited<'_> {
         logger: Logger,
     ) -> Result<Spawned, TaskError> {
         let Allow { hosts, network, .. } = self.allow;
-        if let Some(why) = hosts.iter().find_map(|host| crate::proxy::unfit(host)) {
+        if let Some(why) = self.allow.unfit_host() {
             return Err(self.cannot(&why));
         }
         if hosts.is_empty() || *network {
@@ -327,7 +329,7 @@ type LimitedChild = (
     Option<std::os::fd::OwnedFd>,
 );
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 impl Limited<'_> {
     async fn spawn(
         &self,
@@ -338,7 +340,6 @@ impl Limited<'_> {
     }
 }
 
-#[cfg(unix)]
 impl Limited<'_> {
     fn cannot(&self, why: &str) -> TaskError {
         TaskError::fatal(format!("cannot limit {}: {why}", self.program))
@@ -347,13 +348,10 @@ impl Limited<'_> {
 
 /// Runs the attempt over the channel. `None` means the program closed it
 /// without a result, which the exit status then explains.
-#[cfg(unix)]
 async fn talk(
-    socket: std::os::unix::net::UnixStream,
+    socket: impl AsyncRead + AsyncWrite + Unpin,
     ctx: &TaskCtx,
 ) -> Result<Option<Value>, TaskError> {
-    socket.set_nonblocking(true)?;
-    let socket = tokio::net::UnixStream::from_std(socket)?;
     let token = channel::new_token();
     let mut channel = tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
@@ -448,7 +446,6 @@ async fn talk(
 }
 
 /// The step the program was making a call for, with what the call used.
-#[cfg(unix)]
 fn ended(open: &mut Option<OpenStep>, usage: Option<Usage>) -> Result<OpenStep, TaskError> {
     let step = open
         .take()
@@ -459,14 +456,12 @@ fn ended(open: &mut Option<OpenStep>, usage: Option<Usage>) -> Result<OpenStep, 
     Ok(step)
 }
 
-#[cfg(unix)]
 async fn wait_for_all(readers: [tokio::task::JoinHandle<()>; 2]) {
     for reader in readers {
         let _ = reader.await;
     }
 }
 
-#[cfg(unix)]
 async fn log_lines<R: AsyncRead + Unpin>(stream: R, logger: Logger) {
     let mut lines = BufReader::new(stream).lines();
     while let Ok(Some(line)) = lines.next_line().await {
@@ -474,15 +469,49 @@ async fn log_lines<R: AsyncRead + Unpin>(stream: R, logger: Logger) {
     }
 }
 
-/// Makes the program find `socket` as file descriptor 3.
+/// Opens the channel, with one end for the program that `command` will start, which
+/// finds it as file descriptor 3.
 #[cfg(unix)]
-fn pass_as_fd_3(command: &mut tokio::process::Command, socket: std::os::unix::net::UnixStream) {
+async fn open_channel(
+    command: &mut tokio::process::Command,
+) -> std::io::Result<tokio::net::UnixStream> {
     use command_fds::{CommandFdExt, FdMapping};
 
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
     command
+        .stdin(std::process::Stdio::null())
         .fd_mappings(vec![FdMapping {
-            parent_fd: socket.into(),
+            parent_fd: theirs.into(),
             child_fd: 3,
         }])
         .expect("only descriptor 3 is mapped, so mappings cannot collide");
+    ours.set_nonblocking(true)?;
+    tokio::net::UnixStream::from_std(ours)
+}
+
+/// Opens the channel, with one end for the program that `command` will start, which
+/// finds it as its stdin. Both ends are taken here, before anything goes through, so
+/// nobody else can get in.
+#[cfg(windows)]
+async fn open_channel(
+    command: &mut tokio::process::Command,
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    // The program reads and writes at the same time, which needs FILE_FLAG_OVERLAPPED.
+    const OVERLAPPED: u32 = 0x4000_0000;
+    let name = channel::to_hex(&channel::new_token());
+    let name = format!(r"\\.\pipe\vetflow-{name}");
+    let ours = tokio::net::windows::named_pipe::ServerOptions::new()
+        .first_pipe_instance(true)
+        .max_instances(1)
+        .create(&name)?;
+    let theirs = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(OVERLAPPED)
+        .open(&name)?;
+    ours.connect().await?;
+    command.stdin(std::process::Stdio::from(theirs));
+    Ok(ours)
 }

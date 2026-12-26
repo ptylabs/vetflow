@@ -425,9 +425,11 @@ fn keys(it: &Setup, checker: &mut Checker, run: &str) {
     // Signed with the key of who runs the tests, which nobody knows here.
     checker.check_list("vetflow verify", &it.json(&["verify", "--all"]));
     // Somebody else does not know who turned down the offer either.
+    let home = it.folder.path().join("else");
     let mut elsewhere = it.command(&["verify", run]);
-    let out = elsewhere.env("XDG_DATA_HOME", it.folder.path().join("else"));
-    let list = serde_json::from_slice(&out.output().unwrap().stdout).unwrap();
+    elsewhere.env("XDG_DATA_HOME", &home).env("HOME", &home);
+    let out = elsewhere.output().unwrap();
+    let list = serde_json::from_slice(&out.stdout).unwrap();
     checker.check_list("vetflow verify", &list);
     let store = rusqlite::Connection::open(&it.store).unwrap();
     let change = "UPDATE transitions SET at = at + 1 WHERE run_id = ?1 AND task = 'ask'";

@@ -1,0 +1,3 @@
+# The same line endings on every system. Some tests compare a file with what they write.
+* text=auto eol=lf
+*.store binary

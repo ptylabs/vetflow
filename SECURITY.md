@@ -19,8 +19,10 @@ published with credit to you, unless you prefer to stay anonymous.
 
 ## Supported versions
 
-vetflow has no stable release yet. Fixes go to `main` and ship in the next
-tagged version; older pre-release tags are not patched.
+The latest version gets the fixes, in a new patch version. Until 1.0 no older
+version does. From 1.0 on, when a new major version appears, the latest minor
+version of the one before gets them for another six months.
+[What a version promises](docs/stability.md) has the rest.
 
 ## Scope
 

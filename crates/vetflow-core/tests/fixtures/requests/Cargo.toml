@@ -1,0 +1,12 @@
+# The component of the tests that make requests. It is not part of the workspace, since it
+# is built for `wasm32-wasip2` by those tests.
+[package]
+name = "requests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+wasip2 = "1.0.4"
+
+[workspace]

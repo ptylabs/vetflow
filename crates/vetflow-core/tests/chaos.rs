@@ -343,7 +343,12 @@ fn processes_running_flows_on_one_store_at_once_all_finish() {
 fn two_processes_resuming_one_crashed_run_never_both_drive_it() {
     let folder = new_folder();
     let mut crashed = start_child(&folder, None);
-    std::thread::sleep(Duration::from_millis(900));
+    while !folder.join("journal").exists() {
+        assert!(crashed.try_wait().unwrap().is_none(), "it ended too soon");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Halfway through its first tasks.
+    std::thread::sleep(Duration::from_millis(500));
     crashed.kill().unwrap();
     crashed.wait().unwrap();
     std::thread::sleep(LEASE + Duration::from_millis(300));

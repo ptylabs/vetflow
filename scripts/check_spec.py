@@ -12,6 +12,7 @@ newer.
 """
 
 import hashlib
+import os
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,8 @@ TLA_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 TLA_URL = (
     f"https://github.com/tlaplus/tlaplus/releases/download/v{TLA_VERSION}/tla2tools.jar"
 )
+# Threads of TLC. The other checks may run at the same time.
+WORKERS = min(4, os.cpu_count() or 1)
 # What TLC exits with when it finds an invariant broken.
 SAFETY_VIOLATION = 12
 
@@ -59,7 +62,7 @@ def _run_tlc(jar: Path, model: Path, config: Path, metadir: str) -> int:
         str(jar),
         "tlc2.TLC",
         "-workers",
-        "auto",
+        str(WORKERS),
         "-deadlock",
         "-metadir",
         metadir,

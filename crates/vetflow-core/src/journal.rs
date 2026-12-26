@@ -206,6 +206,11 @@ pub struct OpenStep {
 }
 
 impl OpenStep {
+    #[cfg(feature = "wasm")]
+    pub(crate) fn name(&self) -> &str {
+        &self.call.step
+    }
+
     /// What the call can tell about itself while it runs.
     pub fn ctx(&self) -> StepCtx {
         StepCtx {

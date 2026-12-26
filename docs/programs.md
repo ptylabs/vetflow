@@ -44,7 +44,10 @@ the program by accident, and it runs in a new empty folder unless `folder` names
 
 The command is part of the version of the task, so another argument is not answered
 from the cache. The file of a script is not, so give the task another `version` when
-the script changes. Programs run on Linux and macOS for now.
+the script changes.
+
+Programs run on Linux, macOS and Windows. The environment is empty on Windows too, except
+for `SystemRoot`, without which hardly any program starts there.
 
 ## Code that you do not trust
 
@@ -76,15 +79,17 @@ def agent(extract: list[int]) -> dict: ...
 
 The component is an ordinary command for WASI 0.2, which in Rust is a `main` built with
 `cargo build --release --target wasm32-wasip2`, and it reads and prints the same JSON.
-What it may use has to be listed as folders, and a relative one starts where the flow
-runs. [`examples/components`](https://github.com/ptylabs/vetflow/tree/main/examples/components)
+What it may read or write has to be listed as folders, and a relative one starts where
+the flow runs. The `hosts` that it may ask for something get its requests through
+`wasi:http`, which is what `fetch` uses in a component written in JavaScript. [`examples/components`](https://github.com/ptylabs/vetflow/tree/main/examples/components)
 has one in Rust and one in Python, which `componentize-py` builds. The contents of a
 component are part of the version of the task. The first attempt compiles it,
 which can take a second or two and counts for the `timeout`.
 
-Limit: neither can receive `vf.Context` or `vf.Feedback`, and a component can have the
-whole network but not a list of hosts. Neither makes [steps](steps.md) either, except a
-program that speaks [the protocol](protocol.md) itself, with `channel=True`.
+Limit: neither can receive `vf.Context` or `vf.Feedback`, and
+a program behind the shim makes no [steps](steps.md). One that speaks
+[the protocol](protocol.md) itself, with `channel=True`, does, and so does
+[a component](steps.md#in-a-webassembly-component).
 
 In Rust they are `Task::process` and `Task::wasm`, which
 [Runners](design/runners.md) explains.

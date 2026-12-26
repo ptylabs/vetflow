@@ -1,7 +1,6 @@
 //! `process` tasks that fail before or during the handshake, and programs that
 //! speak the channel themselves. The exchange with any other program is tested
 //! through `vetflow shim`.
-#![cfg(unix)]
 
 use std::path::Path;
 use std::time::Duration;
@@ -11,7 +10,7 @@ mod common;
 
 use common::TempStore;
 use vetflow_core::channel::{Message, connect_inherited};
-use vetflow_core::{Engine, Flow, Process, RunState, Store, Task, TaskError, TaskState, Usage};
+use vetflow_core::{Engine, Flow, Process, RunState, Store, Task, TaskError, Usage};
 
 fn engine(store: &TempStore) -> Engine {
     Engine::new(&store.0).poll_interval(Duration::from_millis(10))
@@ -28,6 +27,7 @@ fn failure(store: &TempStore, run_id: &str, task: &str) -> (String, u32) {
     (last.reason.clone().unwrap(), last.attempt)
 }
 
+#[cfg(unix)]
 fn log(store: &TempStore, run_id: &str, task: &str) -> Vec<String> {
     Store::open(&store.0)
         .unwrap()
@@ -38,18 +38,23 @@ fn log(store: &TempStore, run_id: &str, task: &str) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_program_that_never_answers_fails_the_handshake_once() {
+    // A paused clock jumps over the 5 seconds. On Windows it would stand still, because
+    // the output of a program is read there in a thread that blocks.
+    if cfg!(unix) {
+        tokio::time::pause();
+    }
     let store = TempStore::new();
-    let flow =
-        Flow::new("f").task(Task::process("silent", Process::new("sleep").arg("30")).retries(2));
+    let flow = Flow::new("f").task(own_program("silent", Path::new("unused")).retries(2));
     let report = engine(&store).run(&flow, json!({})).await.unwrap();
     assert_eq!(report.state, RunState::Failed);
-    let (reason, attempt) = failure(&store, &report.run_id, "silent");
+    let (reason, attempt) = failure(&store, &report.run_id, "agent");
     assert_eq!(reason, "handshake: no answer within 5s");
     assert_eq!(attempt, 1, "a failed handshake is not retried");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_program_starts_empty_in_its_own_folder_and_its_output_is_logged() {
     let store = TempStore::new();
@@ -62,7 +67,7 @@ async fn a_program_starts_empty_in_its_own_folder_and_its_output_is_logged() {
             .env("GIVEN", "yes"),
     ));
     let report = engine(&store).run(&flow, json!({})).await.unwrap();
-    assert_eq!(report.tasks["plain"], TaskState::Failed);
+    assert_eq!(report.state, RunState::Failed);
     let (reason, _) = failure(&store, &report.run_id, "plain");
     assert_eq!(
         reason,
@@ -119,6 +124,9 @@ async fn program() {
     let Ok(mode) = std::env::var(MODE) else {
         return;
     };
+    if mode == "silent" {
+        std::thread::sleep(Duration::from_secs(30));
+    }
     let calls = std::env::var(CALLS).unwrap();
     let call = |name: &str| {
         let before = std::fs::read_to_string(&calls).unwrap_or_default();
@@ -217,7 +225,7 @@ async fn a_program_takes_the_answers_of_the_attempts_before() {
     let store = Store::open(&store.0).unwrap();
     let history = store.history(&report.run_id).unwrap();
     let first = history.iter().find_map(|h| h.reason.clone()).unwrap();
-    assert!(first.ends_with("exit status: 9"), "{first}");
+    assert!(first.ends_with(": 9"), "{first}");
     let steps = store.steps(&report.run_id, "agent").unwrap();
     let seen: Vec<_> = steps
         .iter()

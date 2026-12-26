@@ -2,9 +2,10 @@
 
     python3 scripts/check.py [group] ...
 
-The groups are the keys of `CHECKS`. With no group it runs them all. It stops
-at the first command that fails and exits with its code. CI runs one group per
-job, and the pre-push hook in .githooks runs them all, so a push that would
+The groups are the keys of `CHECKS`, and they run one after the other until a
+command fails. With no group it runs them all, several at the same time as
+`LANES` says, and prints what each lane wrote once it ends. CI runs one group
+per job, and the pre-push hook in .githooks runs them all, so a push that would
 fail CI never leaves the machine.
 """
 
@@ -12,6 +13,8 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -101,6 +104,8 @@ CHECKS = {
             "run",
             "--locked",
             "pytest",
+            # Four files at the same time, since many tests only wait.
+            *("--numprocesses=4", "--dist=loadfile"),
             "--cov",
             f"--cov-fail-under={PYTHON_COVERAGE}",
         ],
@@ -125,6 +130,46 @@ CHECKS = {
 }
 
 
+# What runs at the same time when everything runs. The Python tests and those of the
+# installed package use the same port, so they go one after the other.
+LANES = [
+    ["rust"],
+    ["python", "installed"],
+    ["postgres"],
+    ["docs", "deny", "semver", "spec"],
+]
+
+
+def run_everything() -> None:
+    """Runs every lane to its end, also when another one has failed."""
+    in_lanes = sorted(group for lane in LANES for group in lane)
+    assert in_lanes == sorted(CHECKS), "each group goes in one lane"
+    started = time.monotonic()
+    failed = []
+    with tempfile.TemporaryDirectory(prefix="vetflow-check-") as folder:
+        running = {}
+        for lane in LANES:
+            log = Path(folder) / lane[0]
+            with log.open("w") as output:
+                running[log] = subprocess.Popen(
+                    [sys.executable, __file__, *lane],
+                    stdout=output,
+                    stderr=subprocess.STDOUT,
+                )
+        while running:
+            ended = [log for log, lane in running.items() if lane.poll() is not None]
+            for log in ended:
+                code = running.pop(log).returncode
+                took = time.monotonic() - started
+                print(log.read_text(), end="")
+                print(f"== {log.name} ended with {code} after {took:.0f} s", flush=True)
+                if code != 0:
+                    failed.append(log.name)
+            time.sleep(0.2)
+    if failed:
+        sys.exit(f"check.py: failed in {', '.join(failed)}")
+
+
 def run(command: list[str]) -> None:
     if shutil.which(command[0]) is None:
         sys.exit(f"check.py: {command[0]} is not installed, see CONTRIBUTING.md")
@@ -135,7 +180,9 @@ def run(command: list[str]) -> None:
 
 
 def main() -> None:
-    groups = sys.argv[1:] or list(CHECKS)
+    groups = sys.argv[1:]
+    if not groups:
+        return run_everything()
     unknown = [group for group in groups if group not in CHECKS]
     if unknown:
         names = " | ".join(CHECKS)

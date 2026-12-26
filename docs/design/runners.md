@@ -26,16 +26,18 @@ let notify = Task::process("notify", Process::new("node").arg("notify.js").dir("
     .secret("token", SecretRef::env("SLACK_TOKEN"));
 ```
 
-The program starts with an empty environment, with stdin closed and, unless
-`.dir()` says otherwise, in a new empty folder that is deleted when the
-attempt ends. `.env(name, value)` sets a variable, but secrets never go
+The program starts with stdin closed and an empty environment, which on
+Windows still has `SystemRoot`. Unless `.dir()` says otherwise, it runs in a
+new empty folder that is deleted when the attempt ends. `.env(name, value)` sets a variable, but secrets never go
 there. Everything the program writes to stdout or stderr goes to the
 attempt's log, which `vetflow logs` shows. The command is part of the task's
 version, so changing it runs the task again instead of answering from the
 cache.
 
 The program talks to vetflow on file descriptor 3, a socket that only it
-inherits. vetflow first sends the run's public key and a token that is valid
+inherits. On Windows it is a named pipe with a random name that takes a single
+connection, already made when the program starts and given to it as its stdin.
+vetflow first sends the run's public key and a token that is valid
 for this attempt only. The program then opens a Noise handshake towards that
 key and presents the token, and only after the handshake do the inputs and
 the secrets travel, encrypted. The program answers with log lines and ends
@@ -161,9 +163,7 @@ output as messages without a shim in between. `Channel::step` gives it
 attempt already made. It makes one step at a time. A program behind the shim has
 no way to make a step yet.
 
-Limit: the socket is passed as a file descriptor, so `process` tasks run on
-Linux and macOS only for now. A message on the channel, such as the inputs or
-the output, can be up to 64 MiB.
+Limit: a message on the channel, such as the inputs or the output, can be up to 64 MiB.
 
 ## WebAssembly components
 
@@ -198,11 +198,17 @@ the task. Its stderr goes to the log, and an exit status other than 0 fails the
 attempt. In Rust that is a normal `main`, built with
 `cargo build --release --target wasm32-wasip2`.
 
-`.allow()` takes the same list as a process, with two differences. The paths
-have to be folders, and a list of hosts is not possible yet, only the whole
-network with `network`. The component finds each folder under the path you
-wrote, and a relative one starts at the current folder of the program that
-runs the flow.
+`.allow()` takes the same list as a process. The paths have to be folders. The
+component finds each one under the path you wrote, and a relative one starts at
+the current folder of the program that runs the flow.
+
+The hosts work on every system and in another way than with a process. The
+component asks for something through `wasi:http`, and vetflow makes the request
+when the host and the port are on the list, with the certificates that the
+machine trusts. The component never opens a connection or looks up a name, and
+the log says what was refused. A request without TLS, such as one to a model on
+this machine, needs its port on the list, as in `localhost:11434`. Only
+`network`, which allows every host, also lets it open sockets.
 
 It may use 512 MiB of memory unless `max_memory` says otherwise, and the
 `timeout` of the task stops it even in the middle of a computation. The first
@@ -210,5 +216,7 @@ attempt also compiles the component, which counts towards that time. The
 component is read when the task is made and its contents are part of the
 version of the task, so a new build is not answered from the cache.
 
-Limit: a component cannot make [steps](../steps.md) yet, and manifests cannot
-declare these tasks.
+A component makes [steps](../steps.md#in-a-webassembly-component) by importing an
+interface of vetflow, so a retry does not repeat its calls.
+
+Limit: manifests cannot declare these tasks.

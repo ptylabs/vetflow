@@ -15,12 +15,6 @@ pub fn shim(command: &[String], log_stdout: bool) -> Result {
     runtime.block_on(run(command, log_stdout))
 }
 
-#[cfg(not(unix))]
-async fn run(_: &[String], _: bool) -> Result {
-    Err("vetflow shim needs Linux or macOS for now".into())
-}
-
-#[cfg(unix)]
 async fn run(command: &[String], log_stdout: bool) -> Result {
     use vetflow_core::TaskError;
     use vetflow_core::channel::{self, Message};
@@ -54,14 +48,15 @@ async fn run(command: &[String], log_stdout: bool) -> Result {
         Err(message) => TaskError::msg(message).into(),
     };
     channel.send(&message).await?;
+    // Until vetflow has read it all, since Windows drops what is left in a pipe when
+    // the program at one end is gone.
+    while let Ok(Some(_)) = channel.recv().await {}
     Ok(())
 }
 
 /// Most a program may print as its output, the same as a channel message.
-#[cfg(unix)]
 const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
 
-#[cfg(unix)]
 async fn run_program(
     program: &str,
     args: &[String],

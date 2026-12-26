@@ -35,8 +35,8 @@ def allow(
     of ``vf.wasm`` may use, and it reaches nothing else.
 
     ``read`` and ``write`` are paths, and a folder counts with everything in it.
-    ``hosts`` are the ones it may open https connections to, with their port, as
-    in ``"api.example.com:443"``. ``network`` lets it connect anywhere.
+    ``hosts`` are the ones it may talk to over https, with their port, as in
+    ``"api.example.com:443"``. ``network`` lets it connect anywhere.
     """
     for option, given in (("read", read), ("write", write), ("hosts", hosts)):
         if isinstance(given, str | os.PathLike):
@@ -150,10 +150,11 @@ def process(
     Its environment is empty except for ``env``, so give it a ``PATH`` when it is
     not in ``/bin`` or ``/usr/bin``. It runs in ``folder``, or in a new empty one that
     is deleted afterwards. With ``allow``, made with ``vf.allow``, it can only
-    reach what that lists, which needs Linux. Programs run on Linux and macOS.
+    reach what that lists, which needs Linux.
 
     With ``channel`` the program does not get that document. It speaks the protocol
-    of vetflow on file descriptor 3, and then it can also make steps.
+    of vetflow on file descriptor 3, or on its stdin on Windows, and then it can also
+    make steps.
     """
     return Process(
         (os.fspath(program), *args),
@@ -177,8 +178,8 @@ def wasm(
     ``component`` is the file of a command for WASI 0.2. It gets and gives the same
     JSON as a program of ``vf.process``. It reaches no files and no network
     unless ``allow``, made with ``vf.allow``, says so, on every system. The paths in it
-    have to be folders, and it cannot have ``hosts`` yet. ``max_memory`` is how many
-    bytes it may use.
+    have to be folders, and it reaches the ``hosts`` with the requests of ``wasi:http``.
+    ``max_memory`` is how many bytes it may use.
     """
     if not isinstance(max_memory, int) or max_memory < 1:
         raise ValueError(f"max_memory must be a number of bytes, not {max_memory!r}")

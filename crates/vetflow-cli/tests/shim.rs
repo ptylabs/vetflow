@@ -1,5 +1,4 @@
 //! These also test the whole exchange on the runner channel.
-#![cfg(unix)]
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -37,6 +36,15 @@ fn shimmed(command: &[&str]) -> Process {
     process
 }
 
+const COUNT: &str = r#"
+let text = "";
+process.stdin.on("data", (chunk) => (text += chunk));
+process.stdin.on("end", () => {
+  console.error("read the input");
+  console.log(JSON.stringify({ length: text.length }));
+});
+"#;
+
 const NODE: &str = r#"
 let text = "";
 process.stdin.on("data", (chunk) => (text += chunk));
@@ -52,19 +60,12 @@ process.stdin.on("end", () => {
 "#;
 
 #[tokio::test]
-async fn a_shell_and_a_node_script_run_as_tasks() {
+async fn scripts_run_as_tasks() {
     let store = TempStore::new();
     let key = std::env::temp_dir().join(format!("vetflow-shim-key-{}", ulid::Ulid::generate()));
     std::fs::write(&key, "sk-test-123").unwrap();
     let flow = Flow::new("scripts")
-        .task(Task::process(
-            "count",
-            shimmed(&[
-                "/bin/sh",
-                "-c",
-                r#"input=$(cat); echo "read the input" >&2; printf '{"length": %d}' "${#input}""#,
-            ]),
-        ))
+        .task(Task::process("count", shimmed(&["node", "-e", COUNT])))
         .task(
             Task::process("node", shimmed(&["node", "-e", NODE]))
                 .after(["count"])
@@ -100,9 +101,12 @@ async fn a_shell_and_a_node_script_run_as_tasks() {
 async fn a_failing_program_or_one_that_prints_no_json_fails_its_task() {
     let store = TempStore::new();
     let flow = Flow::new("bad")
-        .task(Task::process("exits", shimmed(&["/bin/sh", "-c", "exit 3"])).retries(1))
-        .task(Task::process("prose", shimmed(&["/bin/echo", "hello"])))
-        .task(Task::process("quiet", shimmed(&["/bin/sh", "-c", ":"])));
+        .task(Task::process("exits", shimmed(&["node", "-e", "process.exit(3)"])).retries(1))
+        .task(Task::process(
+            "prose",
+            shimmed(&["node", "-e", "console.log('hello')"]),
+        ))
+        .task(Task::process("quiet", shimmed(&["node", "-e", ""])));
     let report = Engine::new(&store.0)
         .poll_interval(Duration::from_millis(10))
         .run(&flow, json!({}))
@@ -121,14 +125,16 @@ async fn a_failing_program_or_one_that_prints_no_json_fails_its_task() {
             .clone()
     };
     let exits = failed("exits");
-    assert_eq!(
-        exits.reason.as_deref(),
-        Some("/bin/sh exited with exit status: 3")
+    let why = exits.reason.unwrap();
+    // It is an exit status on Unix and an exit code on Windows.
+    assert!(
+        why.starts_with("node exited with exit ") && why.ends_with(": 3"),
+        "{why}"
     );
     assert_eq!(exits.attempt, 2, "an error after the handshake is retried");
     let prose = failed("prose").reason.unwrap();
     assert!(
-        prose.starts_with("/bin/echo printed something that is not JSON"),
+        prose.starts_with("node printed something that is not JSON"),
         "{prose}"
     );
 }
