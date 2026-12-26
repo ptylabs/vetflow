@@ -168,6 +168,7 @@ impl TaskCtx {
     }
 
     /// A copy of the logger, for code that runs apart from the body.
+    #[doc(hidden)]
     pub fn logger(&self) -> Logger {
         self.logger.clone()
     }
@@ -196,6 +197,7 @@ impl TaskCtx {
     }
 
     /// A copy of what reads other runs, for code that runs apart from the body.
+    #[doc(hidden)]
     pub fn earlier_runs(&self) -> EarlierRuns {
         self.earlier.clone()
     }
@@ -227,6 +229,7 @@ impl TaskCtx {
     }
 
     /// A copy of what takes turns, for code that runs apart from the body.
+    #[doc(hidden)]
     pub fn turns(&self) -> Turns {
         self.turns.clone()
     }
@@ -240,6 +243,7 @@ impl TaskCtx {
     }
 
     /// A copy of the spawner, for code that runs apart from the body.
+    #[doc(hidden)]
     pub fn spawner(&self) -> Spawner {
         self.spawner.clone()
     }

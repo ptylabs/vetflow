@@ -41,6 +41,7 @@ const CHUNK: usize = MAX_FRAME - TAG - 1;
 /// other side buffer without end. Bigger data travels as a file path.
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 
+/// Why two ends of a channel could not talk.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ChannelError {
@@ -54,6 +55,8 @@ pub enum ChannelError {
     Refused(String),
 }
 
+/// Only for this crate, so it is no part of what vetflow promises.
+#[doc(hidden)]
 impl From<snow::Error> for ChannelError {
     fn from(err: snow::Error) -> Self {
         Self::Noise(err.to_string())
@@ -169,6 +172,7 @@ pub(crate) fn params() -> NoiseParams {
     NOISE.parse().expect("a valid Noise pattern")
 }
 
+/// An open channel with the engine, which a program that runs as a task answers through.
 pub struct Channel<S> {
     stream: S,
     noise: TransportState,

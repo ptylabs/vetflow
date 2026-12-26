@@ -46,6 +46,7 @@ const VERIFIER: Actor<'static> = Actor::named("verifier");
 /// The actor of an attempt that runs on another machine is this and the name of its worker.
 const WORKER: &str = "worker:";
 
+/// Runs flows and keeps what happens to them in a store.
 #[derive(Clone)]
 pub struct Engine {
     pub(crate) store_path: PathBuf,

@@ -67,11 +67,13 @@ impl VerifyCtx {
     }
 
     /// A copy of what takes turns, for code that runs apart from the verifier.
+    #[doc(hidden)]
     pub fn turns(&self) -> Turns {
         self.turns.clone()
     }
 
     /// A copy of the journal, for code that runs apart from the verifier.
+    #[doc(hidden)]
     pub fn journal(&self) -> Journal {
         self.journal.clone()
     }

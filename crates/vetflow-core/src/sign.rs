@@ -61,6 +61,7 @@ impl Request {
     }
 }
 
+/// A request with the signature of who makes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedRequest {
     pub request: Request,

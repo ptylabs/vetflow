@@ -183,6 +183,7 @@ pub struct TaskSnapshot {
     pub output: Option<String>,
 }
 
+/// What a run was created with.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RunInfo {
@@ -337,6 +338,7 @@ pub struct Pruned {
     pub events: usize,
 }
 
+/// A run as [`Store::runs`] lists it.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[non_exhaustive]
 pub struct RunSummary {
@@ -352,6 +354,7 @@ pub struct RunSummary {
     pub tolerated_failures: u32,
 }
 
+/// One change of state of a run or of one of its tasks.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub struct HistoryEntry {
@@ -401,6 +404,7 @@ pub(crate) struct Transition<'a> {
     pub labels: &'a [String],
 }
 
+/// Where runs are kept, to look at them and to ask for changes.
 pub struct Store {
     pub(crate) conn: Connection,
     /// The file of the store or the address of its server, `None` for one in memory.

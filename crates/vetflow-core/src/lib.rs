@@ -51,25 +51,21 @@ pub use backfill::{Backfill, Covered, Interval};
 pub use budget::{Budget, BudgetEntry, Spent};
 pub use chain::Break;
 pub use daemon::Daemon;
-pub use earlier::EarlierRuns;
 pub use engine::{Engine, RunReport};
 pub use events::{Event, WaitFor};
 pub use flow::{Flow, Map, RunIf, Spawned, Task, TaskCtx, TaskError};
-pub use journal::{Journal, OpenStep, Step, StepCtx, StepEntry};
+pub use journal::{StepCtx, StepEntry};
 pub use keys::KeyLocation;
 pub use labels::Policy;
-pub use location::{
-    absolute_store, default_store, is_server, older_default_stores, shown_store, user_folder,
-};
-pub use logs::{LogEntry, Logger};
-pub use pool::{Pool, PoolWait, Turn, Turns};
+pub use location::{default_store, older_default_stores, user_folder};
+pub use logs::LogEntry;
+pub use pool::{Pool, PoolWait, Turn};
 pub use process::{Allow, Process};
 pub use replay::{Replay, ReplayInfo};
 pub use schedule::{After, Outcome, Overlap, Schedule};
 pub use schema::STORE_FORMAT;
 pub use secret::{Secret, SecretRef};
 pub use sign::{Doubt, ReasonKey, Request, SignedRequest, Signers, Unproven};
-pub use spawn::Spawner;
 pub use sql::StoreError;
 pub use state::{RunState, TaskState};
 pub use stats::{FlowStats, Percentiles, TaskStats, UsageStats};
@@ -84,6 +80,18 @@ pub use verify::{OnReject, Usage, Verdict, VerdictEntry, VerifyCtx};
 #[cfg(feature = "wasm")]
 pub use wasm::Wasm;
 pub use workers::{Worker, Workers};
+
+// For the Python package and the command line, which are released together with this
+// crate. It is no part of what vetflow promises to anyone else.
+#[doc(hidden)]
+pub use {
+    earlier::EarlierRuns,
+    journal::{Journal, OpenStep, Step},
+    location::{absolute_store, is_server, shown_store},
+    logs::Logger,
+    pool::Turns,
+    spawn::Spawner,
+};
 
 /// Errors of the engine and the store. A failed task is a task state, not an error.
 #[derive(Debug, thiserror::Error)]
@@ -118,7 +126,7 @@ pub enum Error {
     #[error("run {0} was taken over by another process")]
     LeaseLost(String),
     #[error("store: {0}")]
-    Store(#[from] StoreError),
+    Store(#[source] StoreError),
     #[error("serialisation: {0}")]
     Json(#[from] serde_json::Error),
     #[error(
