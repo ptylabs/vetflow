@@ -206,12 +206,16 @@ CREATE TABLE triggers (
     flow       TEXT NOT NULL,
     name       TEXT NOT NULL,               -- the schedule, and a keyed hash of its params
     title      TEXT NOT NULL,               -- the schedule as people read it
-    due_at     INTEGER,                     -- unix ms, NULL once it ended
+    due_at     INTEGER,                     -- unix ms, NULL once it ended or while it waits for runs
     started    INTEGER NOT NULL DEFAULT 0,  -- runs it has started
     succeeded  INTEGER NOT NULL DEFAULT 0,  -- how many of them succeeded
     wanted     INTEGER,                     -- it ends once so many succeeded
     ended_at   INTEGER,                     -- unix ms, NULL while it goes on
     ended_why  TEXT,
+    -- For one that waits for runs of a flow to end, the last transition it has
+    -- looked at, and the ids of those that count so far, as a JSON array.
+    seen       INTEGER NOT NULL DEFAULT 0,
+    after_runs TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (project, flow, name)
 );
 

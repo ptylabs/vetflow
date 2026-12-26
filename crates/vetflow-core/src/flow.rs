@@ -17,8 +17,8 @@ use crate::hooks::Hook;
 use crate::labels::{self, Labels};
 use crate::verify::Verifier;
 use crate::{
-    Budget, Error, Journal, Logger, OnReject, Policy, Pool, RunReport, RunState, Secret, SecretRef,
-    Spawner, Verdict, VerifyCtx, shape,
+    Budget, EarlierRuns, Error, Journal, Logger, OnReject, Policy, Pool, RunReport, RunState,
+    Secret, SecretRef, Spawner, Verdict, VerifyCtx, shape,
 };
 
 /// Error returned by a task body. Any `std::error::Error` converts into it.
@@ -113,6 +113,7 @@ pub struct TaskCtx {
     pub(crate) logger: Logger,
     pub(crate) spawner: Spawner,
     pub(crate) journal: Journal,
+    pub(crate) earlier: EarlierRuns,
     /// The run's key pair, for the channel of `process` tasks.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) run_key: Arc<RunKey>,
@@ -164,6 +165,25 @@ impl TaskCtx {
     /// Limit: a `process` task cannot spawn.
     pub fn spawn(&self, task: &str, input: impl Serialize) -> Result<(), TaskError> {
         self.spawner.spawn(task, input)
+    }
+
+    /// What `task` returned in another run, such as one of `after_runs`, which
+    /// [`Schedule::after`](crate::Schedule::after) gives. Fails when that task did
+    /// not succeed, and when its output has a label that this task neither
+    /// declares nor reads from its own dependencies.
+    pub async fn output_of<T: serde::de::DeserializeOwned>(
+        &self,
+        run_id: &str,
+        task: &str,
+    ) -> Result<T, TaskError> {
+        let (earlier, run_id, task) = (self.earlier.clone(), run_id.to_owned(), task.to_owned());
+        let output = tokio::task::spawn_blocking(move || earlier.output_of(&run_id, &task));
+        Ok(T::deserialize(output.await??)?)
+    }
+
+    /// A copy of what reads other runs, for code that runs apart from the body.
+    pub fn earlier_runs(&self) -> EarlierRuns {
+        self.earlier.clone()
     }
 
     /// Ends the schedule that started this run, for a flow whose work is done,

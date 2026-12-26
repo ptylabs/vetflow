@@ -27,8 +27,8 @@ use crate::store::{Control, ControlRequest, MAX_NESTING, Transition, millis, now
 use crate::verify::NewVerdict;
 use crate::wake::{Doorbell, rung};
 use crate::{
-    Budget, Error, Flow, HistoryEntry, Map, OnReject, Replay, RunState, Secret, SecretRef, Spawner,
-    Store, Task, TaskState, Verdict, VerifyCtx,
+    Budget, EarlierRuns, Error, Flow, HistoryEntry, Map, OnReject, Replay, RunState, Secret,
+    SecretRef, Spawner, Store, Task, TaskState, Verdict, VerifyCtx,
 };
 
 const SCHEDULER: &str = "scheduler";
@@ -2187,6 +2187,10 @@ impl<'f> Exec<'f> {
             },
             spawner: spawner.clone(),
             journal,
+            earlier: EarlierRuns {
+                store: self.store.path().map(Into::into),
+                labels: Arc::new(self.labels_of(i, TaskState::Running).to_vec()),
+            },
             run_key: Arc::clone(&self.run_key),
         };
         let secrets = Arc::new(OnceLock::new());

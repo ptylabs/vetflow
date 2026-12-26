@@ -92,6 +92,9 @@ impl Daemon {
             let now = Timestamp::now();
             let mut due = Vec::new();
             for schedule in schedules {
+                if let Some(why) = schedule.unfit(&flow.project, &flow.name) {
+                    return Err(Error::InvalidSchedule(why));
+                }
                 let name = store.trigger_name(schedule)?;
                 if due.iter().any(|trigger: &Trigger<'_>| trigger.name == name) {
                     return Err(Error::InvalidSchedule(format!(
@@ -103,7 +106,8 @@ impl Daemon {
                 due.push(Trigger {
                     name,
                     title: schedule.name(),
-                    next: next_ms(schedule, now),
+                    next: schedule.first(now),
+                    waits: schedule.anchor(&flow.project, &flow.name).is_some(),
                     ends: &schedule.ends,
                 });
             }
@@ -155,7 +159,7 @@ impl Daemon {
                     (run_id, result)
                 });
             }
-            let wait = self.wait(&store)?;
+            let wait = self.wait(&mut store)?;
             tokio::select! {
                 () = shutdown.cancelled() => {}
                 Some(done) = running.join_next() => {
@@ -183,8 +187,10 @@ impl Daemon {
                 if due > now.as_millisecond() {
                     continue;
                 }
+                let anchor = schedule.anchor(&flow.project, &flow.name);
+                let after = store.after_runs(&flow.project, &flow.name, &name)?;
                 let params = match Timestamp::from_millisecond(due) {
-                    Ok(at) => schedule.run_params_at(at),
+                    Ok(at) => schedule.run_params_at(at, &after),
                     Err(_) => schedule.run_params().clone(),
                 };
                 let cause = format!("{} {}", schedule.name(), schedule.run_params());
@@ -194,10 +200,11 @@ impl Daemon {
                     name: &name,
                     cause: &cause,
                     due,
-                    next: next_ms(schedule, now),
+                    next: schedule.following(now),
                     params: &params,
                     overlap: schedule.overlap(),
                     ends: &schedule.ends,
+                    forgets_runs: anchor.is_some_and(|anchor| !anchor.queues),
                 })?;
                 match fired {
                     Fired::Started(run_id) => {
@@ -218,7 +225,7 @@ impl Daemon {
 
     /// Time until the next due schedule, at most one tick. One still due is
     /// waiting for an unfinished run, so it is checked again on the next tick.
-    fn wait(&self, store: &Store) -> Result<Duration, Error> {
+    fn wait(&self, store: &mut Store) -> Result<Duration, Error> {
         let mut wait = self.tick;
         for (flow, schedules) in &self.flows {
             for schedule in schedules {
@@ -249,21 +256,23 @@ fn free_runs(
     Ok(runs)
 }
 
-/// When a schedule comes due after `now`, in Unix milliseconds.
-fn next_ms(schedule: &Schedule, now: Timestamp) -> Option<i64> {
-    schedule.next_after(now).map(|next| next.as_millisecond())
-}
-
-/// When the trigger of a schedule fires, `None` once it ended.
+/// When the trigger of a schedule fires, `None` once it ended or while it waits
+/// for runs of another flow.
 fn due(
-    store: &Store,
+    store: &mut Store,
     flow: &Flow,
     schedule: &Schedule,
     name: &str,
     now: Timestamp,
 ) -> Result<Option<i64>, Error> {
-    let next = || next_ms(schedule, now);
-    store.trigger_due(&flow.project, &flow.name, name, next, &schedule.ends)
+    let trigger = [flow.project.as_str(), flow.name.as_str(), name];
+    let anchor = schedule.anchor(&flow.project, &flow.name);
+    store.trigger_due(
+        trigger,
+        schedule.first(now),
+        anchor.as_ref(),
+        &schedule.ends,
+    )
 }
 
 fn finished(

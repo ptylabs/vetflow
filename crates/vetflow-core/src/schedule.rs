@@ -1,6 +1,7 @@
 //! When a flow starts on its own.
 
 use std::str::FromStr;
+use std::time::Duration;
 
 use croner::Cron;
 use jiff::civil::{Date, DateTime};
@@ -8,13 +9,12 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
-use crate::{Error, Interval};
+use crate::{Error, Interval, RunState};
 
 /// What a due schedule does while the flow still has an unfinished run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overlap {
     /// Let that occurrence go.
-    #[default]
     Skip,
     /// Start one run once the flow has no unfinished run, however many occurrences passed.
     Wait,
@@ -22,16 +22,122 @@ pub enum Overlap {
     Allow,
 }
 
-/// A repeating start time for a flow, with the parameters of its runs.
+/// When the runs of a flow start, and their parameters.
 #[derive(Debug, Clone)]
 pub struct Schedule {
-    cron: Cron,
+    when: When,
     tz: TimeZone,
     name: String,
     params: Value,
-    overlap: Overlap,
+    overlap: Option<Overlap>,
     interval: bool,
     pub(crate) ends: Ends,
+}
+
+#[derive(Debug, Clone)]
+enum When {
+    Cron(Box<Cron>),
+    At(Timestamp),
+    /// Since the last time it started a run.
+    Every(Duration),
+    /// Since the last run of the flow ended.
+    EveryAfterEnd(Duration),
+    After(After),
+}
+
+/// How a run of another flow has to end to start one, for [`Schedule::after`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Succeeded,
+    Failed,
+    /// However it ends, cancelled too.
+    Ended,
+}
+
+impl Outcome {
+    pub(crate) fn matches(self, state: RunState) -> bool {
+        match self {
+            Self::Succeeded => state == RunState::Succeeded,
+            Self::Failed => state == RunState::Failed,
+            Self::Ended => state.is_terminal(),
+        }
+    }
+}
+
+/// Runs of another flow that start one of this, for [`Schedule::after`].
+///
+/// ```
+/// # use std::time::Duration;
+/// # use vetflow_core::{After, Outcome, Schedule};
+/// let half_an_hour = Duration::from_secs(30 * 60);
+/// let after = After::new("export", Outcome::Succeeded).delay(half_an_hour);
+/// let daily = After::new("readings", Outcome::Succeeded).count(4);
+/// # let _ = (Schedule::after(after), Schedule::after(daily));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct After {
+    flow: String,
+    project: Option<String>,
+    outcome: Outcome,
+    count: u32,
+    delay: Duration,
+}
+
+impl After {
+    /// Each run of `flow`, in the same project, that ends like `outcome`.
+    pub fn new(flow: impl Into<String>, outcome: Outcome) -> Self {
+        Self {
+            flow: flow.into(),
+            project: None,
+            outcome,
+            count: 1,
+            delay: Duration::ZERO,
+        }
+    }
+
+    pub fn in_project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+
+    /// Starts one run for every so many of them.
+    pub fn count(mut self, count: u32) -> Self {
+        self.count = count;
+        self
+    }
+
+    /// Waits this long after the last one ends.
+    pub fn delay(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+}
+
+/// The runs that a schedule waits for, as the store looks for them.
+pub(crate) struct Anchor<'a> {
+    pub project: &'a str,
+    pub flow: &'a str,
+    pub outcome: Outcome,
+    pub count: usize,
+    pub delay: Duration,
+    /// Whether those that end before it has started its run count for the next.
+    pub queues: bool,
+}
+
+/// When a schedule comes due next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// In Unix milliseconds.
+    At(i64),
+    /// Once the runs of its [`Anchor`] have ended.
+    Waiting,
+    Never,
+}
+
+impl From<Option<Timestamp>> for Next {
+    fn from(next: Option<Timestamp>) -> Self {
+        next.map_or(Self::Never, |at| Self::At(at.as_millisecond()))
+    }
 }
 
 /// When a schedule stops for good, by whichever comes first.
@@ -46,7 +152,7 @@ pub(crate) struct Ends {
 impl Ends {
     /// Why a schedule that has started so many runs, and would come due next at
     /// `next`, is over, if it is.
-    pub fn why(&self, started: u32, succeeded: u32, next: Option<i64>) -> Option<String> {
+    pub fn why(&self, started: u32, succeeded: u32, next: Next) -> Option<String> {
         if self.runs.is_some_and(|most| started >= most) {
             let runs = if started == 1 { "run" } else { "runs" };
             return Some(format!("it has started {started} {runs}"));
@@ -55,10 +161,10 @@ impl Ends {
             return Some(format!("{succeeded} of its runs succeeded"));
         }
         match (next, &self.until) {
-            (Some(next), Some((last, text))) if next > last.as_millisecond() => {
+            (Next::At(next), Some((last, text))) if next > last.as_millisecond() => {
                 Some(format!("it was set until {text}"))
             }
-            (None, _) => Some("it never comes due again".into()),
+            (Next::Never, _) => Some("it never comes due again".into()),
             _ => None,
         }
     }
@@ -70,19 +176,81 @@ impl Schedule {
     /// runs once that day.
     pub fn cron(expr: &str, tz: &str) -> Result<Self, Error> {
         let invalid = |why: String| Error::InvalidSchedule(format!("`{expr}` in {tz}, {why}"));
+        let cron = Cron::from_str(expr).map_err(|e| invalid(e.to_string()))?;
         let schedule = Self {
-            cron: Cron::from_str(expr).map_err(|e| invalid(e.to_string()))?,
             tz: TimeZone::get(tz).map_err(|e| invalid(e.to_string()))?,
-            name: format!("cron {expr} {tz}"),
-            params: json!({}),
-            overlap: Overlap::default(),
-            interval: false,
-            ends: Ends::default(),
+            ..Self::new(When::Cron(Box::new(cron)), format!("cron {expr} {tz}"))
         };
         if schedule.next_after(Timestamp::now()).is_none() {
             return Err(invalid("it never happens".into()));
         }
         Ok(schedule)
+    }
+
+    /// Once, at a time such as `2026-12-24T09:00` in an IANA time zone. A daemon
+    /// that was not running then starts the run when it starts, unless it had
+    /// never seen the schedule before.
+    pub fn at(time: &str, tz: &str) -> Result<Self, Error> {
+        let invalid = |why: String| Error::InvalidSchedule(format!("`{time}` in {tz}, {why}"));
+        let zone = TimeZone::get(tz).map_err(|e| invalid(e.to_string()))?;
+        let at = time
+            .parse::<Timestamp>()
+            .ok()
+            .or_else(|| moment(time, &zone))
+            .ok_or_else(|| invalid("it is not a time such as 2026-12-24T09:00".into()))?;
+        Ok(Self {
+            tz: zone,
+            ..Self::new(When::At(at), format!("at {time} {tz}"))
+        })
+    }
+
+    /// Now, and then again this long after each run it starts. A day is always 24
+    /// hours, also across a clock change.
+    pub fn every(every: Duration) -> Self {
+        Self::new(When::Every(every), format!("every {}", length(every)))
+    }
+
+    /// Now, and then again this long after the last run of the flow ends, whoever
+    /// started that one.
+    pub fn every_after_end(every: Duration) -> Self {
+        let name = format!("{} after the last run ends", length(every));
+        Self::new(When::EveryAfterEnd(every), name)
+    }
+
+    /// When runs of another flow end. The run gets their ids in the param
+    /// `after_runs`, a list, and [`TaskCtx::output_of`](crate::TaskCtx::output_of)
+    /// reads what they returned. Only those that end after the daemon first sees
+    /// this schedule count, each one once, also when no daemon was running then.
+    pub fn after(after: After) -> Self {
+        let which = match after.outcome {
+            Outcome::Succeeded => "succeeded ",
+            Outcome::Failed => "failed ",
+            Outcome::Ended => "",
+        };
+        let flow = match &after.project {
+            Some(project) => format!("{project}/{}", after.flow),
+            None => after.flow.clone(),
+        };
+        let mut name = match after.count {
+            1 => format!("after each {which}run of {flow}"),
+            count => format!("after {count} {which}runs of {flow}"),
+        };
+        if !after.delay.is_zero() {
+            name = format!("{} {name}", length(after.delay));
+        }
+        Self::new(When::After(after), name)
+    }
+
+    fn new(when: When, name: String) -> Self {
+        Self {
+            when,
+            tz: TimeZone::UTC,
+            name,
+            params: json!({}),
+            overlap: None,
+            interval: false,
+            ends: Ends::default(),
+        }
     }
 
     /// Parameters given to every run this schedule starts.
@@ -92,13 +260,13 @@ impl Schedule {
     }
 
     /// What to do when the flow still has an unfinished run as this comes due.
-    /// Skips by default.
+    /// A cron or a [`Schedule::every`] skips by default, and the others wait.
     pub fn on_overlap(mut self, overlap: Overlap) -> Self {
-        self.overlap = overlap;
+        self.overlap = Some(overlap);
         self
     }
 
-    /// Gives each run the params `interval_start` and `interval_end`, which are the
+    /// For a cron, gives each run the params `interval_start` and `interval_end`, which are the
     /// occurrence before the one that starts it and that one. They have the form
     /// of a [`Backfill`](crate::Backfill), so the runs of a schedule at midnight
     /// count as the days of a backfill in the same time zone.
@@ -131,22 +299,100 @@ impl Schedule {
 
     /// First occurrence strictly after `t`, or `None` if there are no more.
     pub fn next_after(&self, t: Timestamp) -> Option<Timestamp> {
-        let local = t.to_zoned_datetime(self.tz.clone());
-        let next = self.cron.find_next_occurrence(&local, false).ok()?;
-        Some(next.timestamp())
+        match &self.when {
+            When::Cron(cron) => {
+                let local = t.to_zoned_datetime(self.tz.clone());
+                let next = cron.find_next_occurrence(&local, false).ok()?;
+                Some(next.timestamp())
+            }
+            When::At(at) => (*at > t).then_some(*at),
+            When::Every(every) => t.checked_add(*every).ok(),
+            When::EveryAfterEnd(_) | When::After(_) => None,
+        }
+    }
+
+    /// When it comes due for the first time, seen at `now`.
+    pub(crate) fn first(&self, now: Timestamp) -> Next {
+        match self.when {
+            When::Every(_) | When::EveryAfterEnd(_) => Next::At(now.as_millisecond()),
+            When::After(_) => Next::Waiting,
+            When::Cron(_) | When::At(_) => self.next_after(now).into(),
+        }
+    }
+
+    /// When it comes due after it started a run at `now`.
+    pub(crate) fn following(&self, now: Timestamp) -> Next {
+        match self.when {
+            When::EveryAfterEnd(_) | When::After(_) => Next::Waiting,
+            _ => self.next_after(now).into(),
+        }
+    }
+
+    /// The runs it waits for, for a flow of that project and name.
+    pub(crate) fn anchor<'a>(&'a self, project: &'a str, flow: &'a str) -> Option<Anchor<'a>> {
+        match &self.when {
+            When::After(after) => Some(Anchor {
+                project: after.project.as_deref().unwrap_or(project),
+                flow: &after.flow,
+                outcome: after.outcome,
+                count: usize::try_from(after.count).unwrap_or(usize::MAX),
+                delay: after.delay,
+                queues: true,
+            }),
+            When::EveryAfterEnd(every) => Some(Anchor {
+                project,
+                flow,
+                outcome: Outcome::Ended,
+                count: 1,
+                delay: *every,
+                queues: false,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Why it makes no sense for a flow, if it does not.
+    pub(crate) fn unfit(&self, project: &str, flow: &str) -> Option<String> {
+        let name = &self.name;
+        match &self.when {
+            When::Every(every) | When::EveryAfterEnd(every) if every.is_zero() => {
+                Some(format!("{name}, which leaves no time in between"))
+            }
+            When::After(after) if after.count == 0 => Some(format!("{name}, which are none")),
+            When::After(after)
+                if after.flow == flow && after.project.as_deref().unwrap_or(project) == project =>
+            {
+                Some(format!(
+                    "{name}, which is the flow itself, use `every_after_end` for that"
+                ))
+            }
+            When::Cron(_) => None,
+            _ if self.interval => Some(format!("{name}, and only a cron has intervals")),
+            _ => None,
+        }
     }
 
     pub(crate) fn run_params(&self) -> &Value {
         &self.params
     }
 
-    /// The params of the run that the occurrence at `due` starts.
-    pub(crate) fn run_params_at(&self, due: Timestamp) -> Value {
-        let (true, Value::Object(params)) = (self.interval, &self.params) else {
+    /// The params of the run that the occurrence at `due` starts, after the runs
+    /// it waited for, if any.
+    pub(crate) fn run_params_at(&self, due: Timestamp, after: &[String]) -> Value {
+        let Value::Object(params) = &self.params else {
             return self.params.clone();
         };
+        let cron = match &self.when {
+            When::Cron(cron) if self.interval => cron,
+            When::After(_) => {
+                let mut params = params.clone();
+                params.insert("after_runs".into(), after.into());
+                return params.into();
+            }
+            _ => return self.params.clone(),
+        };
         let end = due.to_zoned_datetime(self.tz.clone());
-        match self.cron.find_previous_occurrence(&end, false) {
+        match cron.find_previous_occurrence(&end, false) {
             Ok(start) => Interval::new(&start, &end, params.clone()).params,
             // The first occurrence there is has nothing before it.
             Err(_) => Interval::new(&end, &end, params.clone()).params,
@@ -154,7 +400,10 @@ impl Schedule {
     }
 
     pub(crate) fn overlap(&self) -> Overlap {
-        self.overlap
+        self.overlap.unwrap_or(match self.when {
+            When::Cron(_) | When::Every(_) => Overlap::Skip,
+            _ => Overlap::Wait,
+        })
     }
 
     /// Readable form, such as `cron 0 3 * * * Europe/Madrid`.
@@ -168,20 +417,28 @@ fn end_of(text: &str, tz: &TimeZone) -> Option<Timestamp> {
     if let Ok(at) = text.parse::<Timestamp>() {
         return Some(at);
     }
-    let day = !text.contains(['T', ' ']);
-    let local = match day {
-        true => {
-            let next = text.parse::<Date>().ok()?.tomorrow().ok()?;
-            next.to_zoned_datetime(tz.clone()).ok()?
-        }
-        false => {
-            let time = text.parse::<DateTime>().ok()?;
-            time.to_zoned_datetime(tz.clone()).ok()?
-        }
-    };
-    match day {
-        true => local.timestamp().checked_sub(1.millisecond()).ok(),
-        false => Some(local.timestamp()),
+    if text.contains(['T', ' ']) {
+        return moment(text, tz);
+    }
+    let next = text.parse::<Date>().ok()?.tomorrow().ok()?;
+    let next = next.to_zoned_datetime(tz.clone()).ok()?;
+    next.timestamp().checked_sub(1.millisecond()).ok()
+}
+
+/// A time such as `2027-03-31T18:00` in a time zone.
+fn moment(text: &str, tz: &TimeZone) -> Option<Timestamp> {
+    let time = text.parse::<DateTime>().ok()?;
+    Some(time.to_zoned_datetime(tz.clone()).ok()?.timestamp())
+}
+
+/// A length of time in its largest whole unit, such as `6h`.
+fn length(time: Duration) -> String {
+    let seconds = time.as_secs();
+    let units = [(86_400, "d"), (3_600, "h"), (60, "m")];
+    match units.iter().find(|(unit, _)| seconds.is_multiple_of(*unit)) {
+        _ if time.subsec_nanos() > 0 || seconds == 0 => format!("{time:?}"),
+        Some((unit, name)) => format!("{}{name}", seconds / unit),
+        None => format!("{seconds}s"),
     }
 }
 
@@ -209,7 +466,7 @@ mod tests {
         let nightly = Schedule::cron("0 0 * * *", "Europe/Madrid").unwrap();
         let nightly = nightly.params(json!({ "city": "Madrid" })).interval();
         // Midnight of 26 October 2026 in Madrid, after a day of 25 hours.
-        let params = nightly.run_params_at("2026-10-25T23:00:00Z".parse().unwrap());
+        let params = nightly.run_params_at("2026-10-25T23:00:00Z".parse().unwrap(), &[]);
         assert_eq!(
             params,
             json!({
@@ -223,7 +480,7 @@ mod tests {
     #[test]
     fn the_last_day_is_included_and_belongs_to_the_time_zone() {
         let nightly = Schedule::cron("0 0 * * *", "Europe/Madrid").unwrap();
-        let ms = |at: &str| Some(at.parse::<Timestamp>().unwrap().as_millisecond());
+        let ms = |at: &str| Next::At(at.parse::<Timestamp>().unwrap().as_millisecond());
         let over = |last: &str, next: &str| {
             let schedule = nightly.clone().until(last).unwrap();
             schedule.ends.why(0, 0, ms(next)).is_some()
