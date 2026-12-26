@@ -23,6 +23,7 @@ mod pool;
 mod process;
 #[cfg(target_os = "linux")]
 mod proxy;
+pub mod remote;
 mod replay;
 #[cfg(target_os = "linux")]
 mod sandbox;
@@ -52,7 +53,7 @@ pub use flow::{Flow, Map, RunIf, Spawned, Task, TaskCtx, TaskError};
 pub use journal::{Journal, OpenStep, Step, StepCtx, StepEntry};
 pub use keys::KeyLocation;
 pub use labels::Policy;
-pub use location::{default_store, older_default_stores};
+pub use location::{default_store, older_default_stores, user_folder};
 pub use logs::{LogEntry, Logger};
 pub use pool::{Pool, PoolWait, Turn, Turns};
 pub use process::{Allow, Process};

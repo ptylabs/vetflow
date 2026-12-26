@@ -33,6 +33,7 @@
 - [Flows of commands](manifests.md)
 - [The supervisor](supervisor.md)
 - [Watching and steering runs](cli.md)
+- [From another machine](remote.md)
 
 # Building an ETL
 

@@ -102,7 +102,7 @@ async fn it_reaches_only_the_folders_it_was_given() {
         std::fs::create_dir(path(name)).unwrap();
         std::fs::write(path(name) + "/file", "x").unwrap();
     }
-    #[cfg_attr(not(unix), expect(unused_mut))]
+    #[cfg_attr(not(unix), expect(unused_mut, clippy::useless_vec))]
     let mut files = vec![
         path("read") + "/file",
         path("write") + "/file",

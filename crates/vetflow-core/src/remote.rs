@@ -1,0 +1,327 @@
+//! Channels between two machines that know each other's key. They use the
+//! handshake and the frames of the runner channel, but here both sides prove
+//! who they are with a key of their own instead of a token.
+//!
+//! The one that connects sends the first message, sealed for the key it
+//! expects at the other side. One that does not hold that key cannot read it,
+//! and one that receives a key it does not know closes without a word.
+
+use std::fmt;
+use std::io::Write;
+use std::path::Path;
+use std::str::FromStr;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use snow::Builder;
+use tokio::io::{AsyncRead, AsyncWrite};
+use zeroize::Zeroizing;
+
+use crate::channel::{
+    self, ChannelError, MAX_FRAME, from_hex, params, read_frame, read_handshake, refused, to_hex,
+    write_frame,
+};
+use crate::keys;
+
+/// The versions of the conversation this build speaks, oldest first.
+const VERSIONS: &[u32] = &[1];
+/// Bound to every handshake, so that one of a runner is never taken for this.
+const PROLOGUE: &[u8] = b"vetflow remote";
+
+/// The public half of an [`Identity`], written as 64 hexadecimal digits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct PublicKey([u8; 32]);
+
+impl PublicKey {
+    fn from_slice(bytes: &[u8]) -> Option<Self> {
+        bytes.try_into().ok().map(Self)
+    }
+}
+
+impl fmt::Display for PublicKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&to_hex(&self.0))
+    }
+}
+
+impl FromStr for PublicKey {
+    type Err = ChannelError;
+
+    fn from_str(text: &str) -> Result<Self, ChannelError> {
+        from_hex(text)
+            .and_then(|bytes| Self::from_slice(&bytes))
+            .ok_or_else(|| refused("a public key is 64 hexadecimal digits"))
+    }
+}
+
+/// The key pair that says who a user of this machine is to other machines.
+pub struct Identity {
+    private: Zeroizing<Vec<u8>>,
+    public: PublicKey,
+}
+
+impl Identity {
+    pub fn generate() -> Result<Self, ChannelError> {
+        let pair = Builder::new(params()).generate_keypair()?;
+        let public = PublicKey::from_slice(&pair.public)
+            .ok_or_else(|| refused("a new key has another length"))?;
+        Ok(Self {
+            private: Zeroizing::new(pair.private),
+            public,
+        })
+    }
+
+    /// The identity kept in `file`, which is made the first time and readable
+    /// only by its owner.
+    pub fn at(file: &Path) -> Result<Self, ChannelError> {
+        if !file.exists() {
+            let new = Self::generate()?;
+            new.write(file)?;
+            return Ok(new);
+        }
+        let text = Zeroizing::new(std::fs::read_to_string(file)?);
+        let mut keys = text.split_whitespace();
+        let private = keys.next().and_then(from_hex).map(Zeroizing::new);
+        let public = keys.next().and_then(|key| key.parse().ok());
+        match (private, public) {
+            (Some(private), Some(public)) if private.len() == 32 => Ok(Self { private, public }),
+            _ => Err(refused(&format!(
+                "{} is not the identity of a vetflow user",
+                file.display()
+            ))),
+        }
+    }
+
+    fn write(&self, file: &Path) -> std::io::Result<()> {
+        let text = Zeroizing::new(format!("{}\n{}\n", to_hex(&self.private), self.public));
+        let mut out = keys::new_private_file(file)?;
+        out.write_all(text.as_bytes())?;
+        out.sync_all()
+    }
+
+    pub fn public_key(&self) -> PublicKey {
+        self.public
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Hello {
+    versions: Vec<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Welcome {
+    version: u32,
+}
+
+/// A conversation between two machines, encrypted and authenticated. Each message
+/// is any value that serialises to JSON.
+pub struct Channel<S>(channel::Channel<S>);
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
+    pub async fn send(&mut self, message: &impl Serialize) -> Result<(), ChannelError> {
+        self.0.send_json(message).await
+    }
+
+    /// The next message, or `None` once the other side has closed.
+    pub async fn recv<T: DeserializeOwned>(&mut self) -> Result<Option<T>, ChannelError> {
+        self.0.recv_json().await
+    }
+}
+
+/// Opens a channel as `identity` to the machine whose key is `other`. The caller
+/// puts a time limit on it.
+pub async fn connect<S>(
+    mut stream: S,
+    identity: &Identity,
+    other: &PublicKey,
+) -> Result<Channel<S>, ChannelError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut noise = Builder::new(params())
+        .prologue(PROLOGUE)?
+        .local_private_key(&identity.private)?
+        .remote_public_key(&other.0)?
+        .build_initiator()?;
+    let hello = serde_json::to_vec(&Hello {
+        versions: VERSIONS.to_vec(),
+    })?;
+    let mut frame = vec![0; MAX_FRAME];
+    let len = noise.write_message(&hello, &mut frame)?;
+    write_frame(&mut stream, &frame[..len]).await?;
+
+    let answer = read_frame(&mut stream).await?.ok_or_else(|| {
+        refused("it closed the connection, so it does not know your key or its own is another")
+    })?;
+    let welcome: Welcome = serde_json::from_slice(&read_handshake(&mut noise, &answer)?)?;
+    if !VERSIONS.contains(&welcome.version) {
+        return Err(refused("it chose a version this vetflow does not speak"));
+    }
+    Ok(Channel(channel::Channel {
+        stream,
+        noise: noise.into_transport_mode()?,
+        version: welcome.version,
+    }))
+}
+
+/// Accepts a machine for which `known` gives something, such as its name and
+/// what it may do. Any other gets no answer at all. The caller puts a time limit on it.
+///
+/// Someone who recorded the first message of a machine can send it again and get
+/// an answer, but cannot read it nor go on, so act only on what [`Channel::recv`] gives.
+pub async fn accept<S, T>(
+    mut stream: S,
+    identity: &Identity,
+    known: impl FnOnce(&PublicKey) -> Option<T>,
+) -> Result<(Channel<S>, T), ChannelError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut noise = Builder::new(params())
+        .prologue(PROLOGUE)?
+        .local_private_key(&identity.private)?
+        .build_responder()?;
+    let frame = read_frame(&mut stream)
+        .await?
+        .ok_or_else(|| refused("it closed the connection before saying hello"))?;
+    let hello = read_handshake(&mut noise, &frame)?;
+    let key = noise
+        .get_remote_static()
+        .and_then(PublicKey::from_slice)
+        .ok_or_else(|| refused("it gave no key"))?;
+    let who = known(&key).ok_or_else(|| refused(&format!("the key {key} is not known")))?;
+
+    let hello: Hello = serde_json::from_slice(&hello)?;
+    let version = VERSIONS
+        .iter()
+        .rev()
+        .find(|version| hello.versions.contains(version))
+        .copied()
+        .ok_or_else(|| refused(&format!("it only speaks the versions {:?}", hello.versions)))?;
+    let welcome = serde_json::to_vec(&Welcome { version })?;
+    let mut frame = vec![0; MAX_FRAME];
+    let len = noise.write_message(&welcome, &mut frame)?;
+    write_frame(&mut stream, &frame[..len]).await?;
+    let channel = Channel(channel::Channel {
+        stream,
+        noise: noise.into_transport_mode()?,
+        version,
+    });
+    Ok((channel, who))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
+
+    fn only(key: PublicKey) -> impl FnOnce(&PublicKey) -> Option<&'static str> {
+        move |given| (*given == key).then_some("laptop")
+    }
+
+    #[tokio::test]
+    async fn two_machines_that_know_each_other_talk() {
+        let (laptop, server) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let (near, far) = duplex(1 << 20);
+        let other = server.public_key();
+        let known = only(laptop.public_key());
+        let client = async {
+            let mut channel = connect(near, &laptop, &other).await.unwrap();
+            channel.send(&"x".repeat(200_000)).await.unwrap();
+            channel.recv::<usize>().await.unwrap()
+        };
+        let host = async {
+            let (mut channel, who) = accept(far, &server, known).await.unwrap();
+            assert_eq!(who, "laptop");
+            let text: String = channel.recv().await.unwrap().unwrap();
+            channel.send(&text.len()).await.unwrap();
+        };
+        let (answer, ()) = tokio::join!(client, host);
+        assert_eq!(answer, Some(200_000));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_key_gets_no_answer() {
+        let (stranger, server) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let (near, far) = duplex(1 << 16);
+        let other = server.public_key();
+        let known = only(server.public_key());
+        let (client, host) = tokio::join!(
+            connect(near, &stranger, &other),
+            accept(far, &server, known)
+        );
+        let why = client.err().unwrap().to_string();
+        assert!(why.contains("does not know your key"), "{why}");
+        let why = host.err().unwrap().to_string();
+        assert!(
+            why.contains(&stranger.public_key().to_string()),
+            "the owner has to see whose key it was: {why}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_with_another_key_cannot_answer() {
+        let (laptop, server) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let impostor = Identity::generate().unwrap();
+        let (near, far) = duplex(1 << 16);
+        let other = server.public_key();
+        let known = only(laptop.public_key());
+        let (client, host) = tokio::join!(
+            connect(near, &laptop, &other),
+            accept(far, &impostor, known)
+        );
+        assert!(client.is_err() && host.is_err());
+    }
+
+    /// A recorded hello is accepted again, since it is a good one, but nothing the
+    /// sender says after it can be.
+    #[tokio::test]
+    async fn a_hello_sent_again_leads_nowhere() {
+        let (laptop, server) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let (near, mut tap) = duplex(1 << 16);
+        let other = server.public_key();
+        let recorded = async {
+            let hello = read_frame(&mut tap).await.unwrap().unwrap();
+            drop(tap);
+            hello
+        };
+        let (_, hello) = tokio::join!(connect(near, &laptop, &other), recorded);
+
+        let (mut thief, far) = duplex(1 << 16);
+        let known = only(laptop.public_key());
+        let host = async {
+            let (mut channel, _) = accept(far, &server, known).await.unwrap();
+            channel.recv::<String>().await
+        };
+        let replay = async {
+            write_frame(&mut thief, &hello).await.unwrap();
+            let len = usize::from(thief.read_u16().await.unwrap());
+            let mut welcome = vec![0; len];
+            thief.read_exact(&mut welcome).await.unwrap();
+            assert!(!String::from_utf8_lossy(&welcome).contains("version"));
+            write_frame(&mut thief, &hello).await.unwrap();
+            thief.shutdown().await.unwrap();
+        };
+        let (heard, ()) = tokio::join!(host, replay);
+        assert!(heard.is_err(), "a message without the key was read");
+    }
+
+    #[test]
+    fn an_identity_is_made_once_and_only_its_owner_reads_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("identity");
+        let first = Identity::at(&file).unwrap().public_key();
+        assert_eq!(Identity::at(&file).unwrap().public_key(), first);
+        assert_eq!(first.to_string().parse::<PublicKey>().unwrap(), first);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        std::fs::write(&file, "something else").unwrap();
+        assert!(Identity::at(&file).is_err());
+    }
+}

@@ -12,6 +12,8 @@ process applies at once. On Linux and macOS the command wakes that process,
 which takes a few milliseconds, and on Windows, or if the wake-up is lost, the
 process finds the request within a quarter of a second.
 
+To use it on the store of another machine, see [From another machine](remote.md).
+
 ## Starting a run
 
 ```sh
