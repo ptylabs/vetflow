@@ -4,16 +4,13 @@
 
 ## Triggers
 
-Cron schedules work today. These triggers are designed.
+Schedules by the clock and after other flows [already work](../scheduler.md).
+These triggers are designed.
 
 ```python
 flow.on_change("data/*.csv")          # file or directory changed
 flow.on_event("invoice.created")      # event pushed through the API or CLI
 ```
-
-Relative schedules, such as "an hour after the last run", are tracked in
-[#25](https://github.com/ptylabs/vetflow/issues/25), and starting a flow after
-another one in [#67](https://github.com/ptylabs/vetflow/issues/67).
 
 ## Commands to come
 

@@ -47,8 +47,8 @@ flow without schedules can be served just to be run on demand.
 
 ## Schedules
 
-A schedule is a cron expression, a time zone and the parameters of the runs
-it starts.
+A schedule is usually a cron expression, a time zone and the parameters of the
+runs it starts. It can also [count from another run](#schedules-without-a-cron).
 
 | Expression | Runs |
 | --- | --- |
@@ -71,6 +71,51 @@ its own parameters, such as one per city.
 A flow passed to the daemon without any schedule is not started by it, but
 its unfinished runs are still continued, which is a way to let a daemon look
 after runs started by hand.
+
+## Schedules without a cron
+
+Some work has no place in the calendar. It has to run once, or some time after
+the last run, or when another flow has finished.
+
+```python
+launch.schedule(at="2027-01-15T09:00", tz="Europe/Madrid")
+sync.schedule(every=timedelta(minutes=20))
+crawl.schedule(every=timedelta(hours=6), since="end")
+report.schedule(after=vf.after(export, delay=timedelta(minutes=30)))
+```
+
+| Python | Rust | A run starts |
+| --- | --- | --- |
+| `at` | `Schedule::at("2027-01-15T09:00", "Europe/Madrid")?` | once, at that time |
+| `every` | `Schedule::every(time)` | when the daemon first sees the schedule, and then that long after each run it starts |
+| `every` with `since="end"` | `Schedule::every_after_end(time)` | the same, but counting from when the last run of the flow ended, whoever started it |
+| `after` | `Schedule::after(After::new("export", Outcome::Succeeded))` | when runs of another flow end |
+
+The time already waited is not lost when the daemon restarts. In Python a length
+of time is a number of seconds or a `timedelta`.
+
+`vf.after` waits for runs that succeeded unless `outcome` is `"failed"` or
+`"ended"`, which means in any way. `delay` waits some more after that, and
+`count` starts one run for every so many of them, such as a daily total after
+four readings. The run can ask for their ids with a parameter called
+`after_runs`, and read what a task returned in them.
+
+```python
+@vf.task
+def total(ctx: vf.Context, after_runs: list[str]) -> float:
+    return sum(ctx.output_of(run, read, returns=float) for run in after_runs)
+
+
+report.schedule(after=vf.after(readings, count=4))
+```
+
+Only runs that end after the daemon first saw the schedule count, each one
+once, and also those that end while no daemon is running. The other flow can be
+served by another process, or run by hand, as long as it uses the same store. It
+is looked for in the same project unless `project` names another. Replays do not
+count. In Rust `ctx.output_of(run, "read")` gives the same, and the ids are in
+`ctx.params["after_runs"]`. When the output has a [data label](labels.md), the
+task that reads it has to declare that label.
 
 ## Schedules that end
 
@@ -207,7 +252,8 @@ next run at the following occurrence after the flow is free. A run counts as
 unfinished whether it is executing, paused or left by a crash, and wherever it
 was started from.
 
-A schedule can choose otherwise.
+A schedule can choose otherwise, and one that starts once, after the last run
+ended or after another flow waits instead of skipping.
 
 ```python
 flow.schedule("* * * * *", on_overlap="wait")

@@ -49,11 +49,26 @@ the folder's name, unless `project` says otherwise. `max_parallel` limits the
 tasks that run at once, four by default.
 
 A `[[schedule]]` has a `cron` expression with five fields, or six when the
-first is seconds, and `tz`, an IANA time zone that is `UTC` when left out.
+first is seconds, and `tz`, an IANA time zone that is `UTC` when left out. In place
+of `cron` it can have one of these, explained in
+[Schedules without a cron](scheduler.md#schedules-without-a-cron).
+
+```toml
+[[schedule]]
+at = "2027-01-15T09:00"
+
+[[schedule]]
+every = "6h"
+since = "end"                 # of the last run, or "start" when left out
+
+[[schedule]]
+after = { flow = "export", outcome = "succeeded", count = 1, delay = "30m" }
+```
+
+Only `flow` is needed in `after`, which can also have a `project`.
 `params` gives the parameters of the runs it starts, and `on_overlap` decides
-what happens when the flow still has a run going, `skip` by default, or
-`wait` or `allow`, as described in
-[Schedules and the daemon](scheduler.md). With `interval = true` each run also
+what happens when the flow still has a run going, `skip`, `wait` or `allow`, as
+described in [Schedules and the daemon](scheduler.md#a-run-that-is-still-going). With `interval = true` each run also
 gets the two ends of [the time it covers](scheduler.md#intervals), and `until`,
 `max_runs` and `until_succeeded` say [when it ends](scheduler.md#schedules-that-end). A flow without a schedule is still
 continued when one of its runs is left unfinished.

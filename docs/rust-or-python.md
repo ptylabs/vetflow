@@ -24,6 +24,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | [Running a run again](replay.md) with its recorded answers | `Engine::replay` | `vf.replay` |
 | Daemon with cron schedules | Yes | Yes, `vf.serve` |
 | Starting a run of a served flow | `Store::start` or `vetflow run` | `vetflow run`, which comes with the package |
+| [Schedules without a cron](scheduler.md#schedules-without-a-cron) | `Schedule::at`, `every`, `every_after_end` and `after`, with `ctx.output_of` | `at`, `every` and `after` of `flow.schedule`, with `vf.after` and `ctx.output_of` |
 | [Schedules that end](scheduler.md#schedules-that-end) | `until`, `max_runs`, `until_succeeded` and `ctx.end_schedule` | The same |
 | [Backfills](scheduler.md#backfills) over past dates | `Engine::backfill` | `vf.backfill` |
 | [Hooks](hooks.md) when a run ends | `Flow::on_success` and `Flow::on_failure` | The same options on the flow, and `vf.webhook` |
