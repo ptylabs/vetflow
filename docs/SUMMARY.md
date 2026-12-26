@@ -34,6 +34,7 @@
 - [The supervisor](supervisor.md)
 - [Watching and steering runs](cli.md)
 - [From another machine](remote.md)
+- [Tasks on another machine](workers.md)
 
 # Building an ETL
 

@@ -54,6 +54,7 @@ vetflow register --name remote -- vetflow remote serve --listen 0.0.0.0:8401
 | `reader` | Parameters, outputs, logs and the reasons of failures. |
 | `operator` | Starting, pausing, resuming, cancelling, retrying and replaying runs, backfills and events. |
 | `approver` | Approving and rejecting what waits for a person. |
+| `worker` | Running tasks with [`vf.work`](workers.md), and nothing else on this list. |
 
 Operators and approvers read content too, since they need it to do their work. An
 operator cannot approve, and an approver cannot start or cancel.
@@ -85,5 +86,5 @@ delete the file `identity` in the folder of vetflow, which is
 
 `remote serve` lets others use the store with the permissions of the user who runs it,
 so run it as the user who owns the store. Whoever can write to the files of that user can also
-allow themselves. It does not run tasks on other machines, it only watches and steers the
-runs of one.
+allow themselves. It only watches and steers the runs of that store. To run a task of a
+flow somewhere else, see [Tasks on another machine](workers.md).
