@@ -901,6 +901,29 @@ impl Store {
         Ok(serde_json::from_slice(&params)?)
     }
 
+    /// The runs of a flow with their states, oldest first, replays aside.
+    pub(crate) fn own_runs(
+        &self,
+        project: &str,
+        flow: &str,
+    ) -> Result<Vec<(String, RunState)>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT r.id, (SELECT t.state FROM transitions t
+                           WHERE t.run_id = r.id AND t.task IS NULL
+                           ORDER BY t.seq DESC LIMIT 1)
+             FROM runs r WHERE r.project = ?1 AND r.flow = ?2 AND r.replay_of IS NULL
+             ORDER BY r.id",
+        )?;
+        let rows = stmt.query_map([project, flow], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (id, state) = row?;
+            Ok((id, parse(&state)?))
+        })
+        .collect()
+    }
+
     /// Whether the content of a run can be read here, and why not.
     pub fn content(&self, run_id: &str) -> Result<Content, Error> {
         self.run_info(run_id)?;
