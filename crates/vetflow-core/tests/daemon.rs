@@ -99,6 +99,39 @@ async fn a_schedule_can_give_each_run_the_interval_it_covers() {
 }
 
 #[tokio::test]
+async fn a_task_ends_the_schedule_of_its_run_and_a_restart_leaves_it_ended() {
+    let store = TempStore::new();
+    let flow = || {
+        Flow::new("study").task(Task::new("collect", |ctx| async move {
+            ctx.end_schedule();
+            Ok(Value::Null)
+        }))
+    };
+    let every_second = || Schedule::cron("* * * * * *", "UTC").unwrap();
+    for _ in 0..2 {
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(
+            daemon(&store)
+                .flow(flow(), [every_second()])
+                .run(shutdown.clone()),
+        );
+        wait_for(&store, "the schedule to end", |s| {
+            let schedules = s.schedules().unwrap();
+            schedules.first().is_some_and(|s| s.ended_at.is_some())
+        })
+        .await;
+        // Long enough for another occurrence.
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        shutdown.cancel();
+        task.await.unwrap().unwrap();
+    }
+    let s = Store::open(&store.0).unwrap();
+    assert_eq!(finished_runs(&s).len(), 1);
+    let why = s.schedules().unwrap().remove(0).ended_why.unwrap();
+    assert!(why.starts_with("ended by `collect` of run"), "{why}");
+}
+
+#[tokio::test]
 async fn continues_a_run_left_behind_by_a_crash() {
     let store = TempStore::new();
     let calls = Arc::new(AtomicUsize::new(0));

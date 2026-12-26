@@ -1,5 +1,7 @@
-//! Tasks that a running task adds to its run with `ctx.spawn`.
+//! What a running task asks of the engine, tasks to add to its run with `ctx.spawn`
+//! and the end of its schedule.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
@@ -11,8 +13,8 @@ use crate::store::{MAX_NESTING, too_deep};
 /// A task to spawn and the input for it.
 pub(crate) type Request = (String, Value);
 
-/// Collects what one attempt spawns. The engine takes it when the attempt
-/// succeeds and forgets it otherwise.
+/// Collects what one attempt spawns, and whether it ends its schedule. The engine
+/// takes it when the attempt succeeds and forgets it otherwise.
 #[derive(Clone)]
 pub struct Spawner {
     /// The name of the task that spawns.
@@ -25,6 +27,7 @@ pub struct Spawner {
     pub(crate) limit: usize,
     /// What each call asked for, `None` once the attempt is over.
     pub(crate) asked: Arc<Mutex<Option<Vec<Request>>>>,
+    pub(crate) ends_schedule: Arc<AtomicBool>,
 }
 
 impl Spawner {
@@ -53,6 +56,11 @@ impl Spawner {
         }
         asked.push((task.to_owned(), input));
         Ok(())
+    }
+
+    /// See [`TaskCtx::end_schedule`](crate::TaskCtx::end_schedule).
+    pub fn end_schedule(&self) {
+        self.ends_schedule.store(true, Ordering::Relaxed);
     }
 
     /// What the attempt spawned, in order. Nothing can be added after this.

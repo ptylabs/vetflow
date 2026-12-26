@@ -15,8 +15,9 @@ use crate::flow::is_instance;
 use crate::journal::{Call, NewStep, StepEntry};
 use crate::keys::{self, Key, KeyLocation};
 use crate::logs::{LogEntry, LogLine};
+use crate::schedule::Ends;
 use crate::verify::{NewVerdict, Usage, Verdict, VerdictEntry};
-use crate::{Error, Overlap, Replay, ReplayInfo, RunState, TaskState, pool, schema};
+use crate::{Error, Overlap, Replay, ReplayInfo, RunState, Schedule, TaskState, pool, schema};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -210,6 +211,21 @@ pub struct ServedFlow {
     pub flow: String,
     /// When its next schedule fires, in Unix milliseconds.
     pub next_run: Option<i64>,
+}
+
+/// A schedule of a flow, as [`Store::schedules`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ScheduleEntry {
+    pub project: String,
+    pub flow: String,
+    /// Such as `cron 0 3 * * * Europe/Madrid`.
+    pub schedule: String,
+    /// `None` once it ended. Times are Unix milliseconds.
+    pub next_run: Option<i64>,
+    pub started: u32,
+    pub succeeded: u32,
+    pub ended_at: Option<i64>,
+    pub ended_why: Option<String>,
 }
 
 /// What the supervisor last recorded about the process of a project.
@@ -744,46 +760,130 @@ impl Store {
         Ok(())
     }
 
-    /// Makes the stored triggers of a flow match `due`. Known triggers keep their
-    /// due time, so an overdue one still fires.
+    /// The name of the trigger of a schedule, which tells apart two of a flow
+    /// that only differ in their params without showing them.
+    pub(crate) fn trigger_name(&self, schedule: &Schedule) -> Result<String, Error> {
+        let params = schedule.run_params();
+        if params.as_object().is_some_and(|params| params.is_empty()) {
+            return Ok(schedule.name().to_owned());
+        }
+        // The key that the hash needs exists from the first time it is asked for.
+        self.master()?;
+        let hash = blake3::keyed_hash(self.id_key()?.as_bytes(), params.to_string().as_bytes());
+        Ok(format!("{} {}", schedule.name(), &hash.to_hex()[..16]))
+    }
+
+    /// Makes the stored triggers of a flow match its schedules. Known ones keep
+    /// their due time, so an overdue one still fires, and what they have done so
+    /// far. One that ended goes on again when what it is declared with now says so,
+    /// except when a task ended it.
     pub(crate) fn sync_triggers(
         &mut self,
         project: &str,
         flow: &str,
-        due: &[(String, i64)],
+        declared: &[Trigger<'_>],
     ) -> Result<(), Error> {
-        let tx = self.conn.transaction()?;
-        let keep: Vec<&str> = due.iter().map(|(name, _)| name.as_str()).collect();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let keep: Vec<&str> = declared.iter().map(|t| t.name.as_str()).collect();
         tx.execute(
             "DELETE FROM triggers WHERE project = ?1 AND flow = ?2
              AND name NOT IN (SELECT value FROM json_each(?3))",
             params![project, flow, serde_json::to_string(&keep)?],
         )?;
-        for (name, at) in due {
+        for Trigger {
+            name,
+            title,
+            next,
+            ends,
+        } in declared
+        {
             tx.execute(
-                "INSERT OR IGNORE INTO triggers (project, flow, name, due_at)
+                "INSERT OR IGNORE INTO triggers (project, flow, name, title)
                  VALUES (?1, ?2, ?3, ?4)",
-                params![project, flow, name, at],
+                params![project, flow, name, title],
             )?;
+            tx.execute(
+                "UPDATE triggers SET wanted = ?4
+                 WHERE project = ?1 AND flow = ?2 AND name = ?3",
+                params![project, flow, name, ends.successes],
+            )?;
+            let due = trigger_state(&tx, project, flow, name)?.and_then(|t| t.due);
+            settle_trigger(&tx, [project, flow, name], due.or(*next), ends)?;
         }
         tx.commit()?;
         Ok(())
     }
 
+    /// When a trigger fires next, `None` when it ended. `next` is when it would
+    /// after now, for one that someone began again.
     pub(crate) fn trigger_due(
         &self,
         project: &str,
         flow: &str,
         name: &str,
+        next: impl FnOnce() -> Option<i64>,
+        ends: &Ends,
     ) -> Result<Option<i64>, Error> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT due_at FROM triggers WHERE project = ?1 AND flow = ?2 AND name = ?3",
-                [project, flow, name],
-                |r| r.get(0),
-            )
-            .optional()?)
+        let Some(trigger) = trigger_state(&self.conn, project, flow, name)? else {
+            return Ok(None);
+        };
+        if trigger.due.is_some() || trigger.ended {
+            return Ok(trigger.due);
+        }
+        settle_trigger(&self.conn, [project, flow, name], next(), ends)?;
+        Ok(trigger_state(&self.conn, project, flow, name)?.and_then(|t| t.due))
+    }
+
+    /// Ends the schedule that started a run, because its `task` said so. Does
+    /// nothing for a run that no schedule started.
+    pub(crate) fn end_schedule_of(&self, run_id: &str, task: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE triggers SET due_at = NULL, ended_at = ?2, ended_why = ?3
+             WHERE ended_at IS NULL AND (project, flow, name) =
+                   (SELECT r.project, r.flow, a.trigger
+                    FROM active_runs a JOIN runs r ON r.id = a.run_id WHERE r.id = ?1)",
+            params![
+                run_id,
+                now_ms(),
+                format!("{ENDED_BY_TASK}`{task}` of run {run_id}")
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Every schedule of the flows that some process has served, those that
+    /// ended too.
+    pub fn schedules(&self) -> Result<Vec<ScheduleEntry>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT project, flow, title, due_at, started, succeeded, ended_at, ended_why
+             FROM triggers ORDER BY project, flow, title, name",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ScheduleEntry {
+                project: r.get(0)?,
+                flow: r.get(1)?,
+                schedule: r.get(2)?,
+                next_run: r.get(3)?,
+                started: r.get(4)?,
+                succeeded: r.get(5)?,
+                ended_at: r.get(6)?,
+                ended_why: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Begins the schedules of a flow that ended again, counting its runs from
+    /// zero, and returns how many there were. One whose last day has passed
+    /// ends again at once.
+    pub fn restart_schedules(&self, project: &str, flow: &str) -> Result<usize, Error> {
+        Ok(self.conn.execute(
+            "UPDATE triggers SET started = 0, succeeded = 0, ended_at = NULL, ended_why = NULL
+             WHERE project = ?1 AND flow = ?2 AND ended_at IS NOT NULL",
+            [project, flow],
+        )?)
     }
 
     /// Fires one occurrence and moves the trigger to `next`. A waiting occurrence
@@ -794,9 +894,11 @@ impl Store {
             flow,
             name,
             due,
+            cause,
             next,
             params,
             overlap,
+            ends,
         } = *occurrence;
         let master = self.master()?.clone();
         let tx = self
@@ -806,21 +908,15 @@ impl Store {
         if busy && overlap == Overlap::Wait {
             return Ok(Fired::Waiting);
         }
-        let moved = match next {
-            Some(next) => tx.execute(
-                "UPDATE triggers SET due_at = ?5
-                 WHERE project = ?1 AND flow = ?2 AND name = ?3 AND due_at = ?4",
-                params![project, flow, name, due, next],
-            )?,
-            None => tx.execute(
-                "DELETE FROM triggers
-                 WHERE project = ?1 AND flow = ?2 AND name = ?3 AND due_at = ?4",
-                params![project, flow, name, due],
-            )?,
-        };
+        let moved = tx.execute(
+            "UPDATE triggers SET due_at = ?5, started = started + ?6
+             WHERE project = ?1 AND flow = ?2 AND name = ?3 AND due_at = ?4",
+            params![project, flow, name, due, next, !busy],
+        )?;
         if moved == 0 {
             return Ok(Fired::Taken);
         }
+        settle_trigger(&tx, [project, flow, name], next, ends)?;
         if busy {
             tx.commit()?;
             return Ok(Fired::Skipped);
@@ -832,10 +928,14 @@ impl Store {
                 project,
                 flow,
                 params,
-                cause: Some(name),
+                cause: Some(cause),
                 actor: "scheduler",
                 replay: None,
             },
+        )?;
+        tx.execute(
+            "UPDATE active_runs SET trigger = ?2 WHERE run_id = ?1",
+            [&id, name],
         )?;
         tx.commit()?;
         Ok(Fired::Started(id))
@@ -864,6 +964,9 @@ impl Store {
     pub(crate) fn finish_run(&mut self, last: &Transition<'_>, owner: &str) -> Result<bool, Error> {
         let key = self.run_key(last.run_id)?;
         let tx = self.conn.transaction()?;
+        if last.state == RunState::Succeeded.as_str() {
+            count_success(&tx, last.run_id, owner)?;
+        }
         let closed = tx.execute(
             "DELETE FROM active_runs WHERE run_id = ?1 AND owner = ?2",
             [last.run_id, owner],
@@ -2109,12 +2212,112 @@ pub(crate) struct Occurrence<'a> {
     pub project: &'a str,
     pub flow: &'a str,
     pub name: &'a str,
+    /// The schedule with its params, the reason of the run.
+    pub cause: &'a str,
     /// In Unix milliseconds.
     pub due: i64,
     /// When the trigger fires next, or `None` when it never does again.
     pub next: Option<i64>,
     pub params: &'a Value,
     pub overlap: Overlap,
+    pub ends: &'a Ends,
+}
+
+/// A schedule as the daemon declares it to the store.
+pub(crate) struct Trigger<'a> {
+    pub name: String,
+    pub title: &'a str,
+    /// When it comes due after now, in Unix milliseconds.
+    pub next: Option<i64>,
+    pub ends: &'a Ends,
+}
+
+/// How `ended_why` begins for a schedule that one of its runs ended.
+const ENDED_BY_TASK: &str = "ended by ";
+
+struct TriggerState {
+    due: Option<i64>,
+    started: u32,
+    succeeded: u32,
+    ended: bool,
+    ended_by_task: bool,
+}
+
+fn trigger_state(
+    conn: &Connection,
+    project: &str,
+    flow: &str,
+    name: &str,
+) -> Result<Option<TriggerState>, Error> {
+    let state = conn.query_row(
+        "SELECT due_at, started, succeeded, ended_at IS NOT NULL,
+                COALESCE(ended_why LIKE ?4 || '%', 0)
+         FROM triggers WHERE project = ?1 AND flow = ?2 AND name = ?3",
+        [project, flow, name, ENDED_BY_TASK],
+        |r| {
+            Ok(TriggerState {
+                due: r.get(0)?,
+                started: r.get(1)?,
+                succeeded: r.get(2)?,
+                ended: r.get(3)?,
+                ended_by_task: r.get(4)?,
+            })
+        },
+    );
+    Ok(state.optional()?)
+}
+
+/// Makes the trigger `[project, flow, name]` fire at `next`, or ends it when that
+/// is what `ends` says of the runs it has started. One that a task ended is left.
+fn settle_trigger(
+    conn: &Connection,
+    [project, flow, name]: [&str; 3],
+    next: Option<i64>,
+    ends: &Ends,
+) -> Result<(), Error> {
+    let Some(trigger) = trigger_state(conn, project, flow, name)? else {
+        return Ok(());
+    };
+    if trigger.ended_by_task {
+        return Ok(());
+    }
+    let why = ends.why(trigger.started, trigger.succeeded, next);
+    conn.execute(
+        "UPDATE triggers SET due_at = ?4, ended_why = ?5,
+                ended_at = CASE WHEN ?5 IS NULL THEN NULL ELSE COALESCE(ended_at, ?6) END
+         WHERE project = ?1 AND flow = ?2 AND name = ?3",
+        params![
+            project,
+            flow,
+            name,
+            next.filter(|_| why.is_none()),
+            why,
+            now_ms()
+        ],
+    )?;
+    Ok(())
+}
+
+/// Counts a run that succeeds for the schedule that started it, which may end it.
+/// Limit: a failed run that someone retries is no longer tied to its schedule,
+/// so it does not count.
+fn count_success(conn: &Connection, run_id: &str, owner: &str) -> Result<(), Error> {
+    let trigger = "(project, flow, name) =
+        (SELECT r.project, r.flow, a.trigger FROM active_runs a JOIN runs r ON r.id = a.run_id
+         WHERE a.run_id = ?1 AND a.owner = ?2)";
+    conn.execute(
+        &format!("UPDATE triggers SET succeeded = succeeded + 1 WHERE {trigger}"),
+        [run_id, owner],
+    )?;
+    conn.execute(
+        &format!(
+            "UPDATE triggers SET due_at = NULL, ended_at = ?3,
+                    ended_why = succeeded || ' of its runs succeeded'
+             WHERE ended_at IS NULL AND succeeded >= wanted AND {trigger}"
+        ),
+        params![run_id, owner, now_ms()],
+    )?;
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2484,6 +2687,8 @@ pub(crate) fn millis(d: Duration) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use jiff::Timestamp;
+
     use super::*;
 
     #[test]
@@ -2500,11 +2705,33 @@ mod tests {
     }
 
     const TTL: Duration = Duration::from_secs(60);
+    const NO_END: Ends = Ends {
+        until: None,
+        runs: None,
+        successes: None,
+    };
 
     fn store_with_run() -> (Store, String) {
         let mut store = Store::open(":memory:").unwrap();
         let run = store.create_run("p", "f", &Value::Null, None).unwrap();
         (store, run)
+    }
+
+    /// Declares one trigger of project `p` that comes due at `next`.
+    fn sync(store: &mut Store, flow: &str, name: &str, next: i64, ends: &Ends) {
+        let trigger = Trigger {
+            name: name.into(),
+            title: name,
+            next: Some(next),
+            ends,
+        };
+        store.sync_triggers("p", flow, &[trigger]).unwrap();
+    }
+
+    fn due(store: &Store, name: &str) -> Option<i64> {
+        store
+            .trigger_due("p", "f", name, || None, &Ends::default())
+            .unwrap()
     }
 
     /// An occurrence of a trigger of project `p` with no parameters.
@@ -2519,10 +2746,12 @@ mod tests {
             project: "p",
             flow,
             name,
+            cause: name,
             due,
             next,
             params: &Value::Null,
             overlap,
+            ends: &NO_END,
         }
     }
 
@@ -2530,14 +2759,10 @@ mod tests {
     fn an_occurrence_starts_one_run_even_if_it_was_missed() {
         let mut store = Store::open(":memory:").unwrap();
         let name = "cron 0 3 * * * UTC {}".to_string();
-        store
-            .sync_triggers("p", "f", &[(name.clone(), 1_000)])
-            .unwrap();
+        sync(&mut store, "f", &name, 1_000, &NO_END);
         // Restarting with a later due time keeps the overdue one.
-        store
-            .sync_triggers("p", "f", &[(name.clone(), 9_000)])
-            .unwrap();
-        assert_eq!(store.trigger_due("p", "f", &name).unwrap(), Some(1_000));
+        sync(&mut store, "f", &name, 9_000, &NO_END);
+        assert_eq!(due(&store, &name), Some(1_000));
 
         let fire = |store: &mut Store| {
             let occurrence = occurrence("f", &name, 1_000, Some(9_000), Overlap::Allow);
@@ -2547,7 +2772,7 @@ mod tests {
             panic!("the first attempt starts a run");
         };
         assert_eq!(fire(&mut store), Fired::Taken);
-        assert_eq!(store.trigger_due("p", "f", &name).unwrap(), Some(9_000));
+        assert_eq!(due(&store, &name), Some(9_000));
         assert_eq!(
             store.free_runs("p").unwrap(),
             vec![(run.clone(), "f".into())]
@@ -2558,16 +2783,14 @@ mod tests {
         );
 
         store.sync_triggers("p", "f", &[]).unwrap();
-        assert_eq!(store.trigger_due("p", "f", &name).unwrap(), None);
+        assert_eq!(due(&store, &name), None);
     }
 
     #[test]
     fn an_unfinished_run_skips_or_holds_back_the_next_occurrence() {
         let mut store = Store::open(":memory:").unwrap();
         let name = "cron * * * * * UTC {}".to_string();
-        store
-            .sync_triggers("p", "f", &[(name.clone(), 1_000)])
-            .unwrap();
+        sync(&mut store, "f", &name, 1_000, &NO_END);
         let fire = |store: &mut Store, due, overlap| {
             let occurrence = occurrence("f", &name, due, Some(due + 1_000), overlap);
             store.fire_trigger(&occurrence).unwrap()
@@ -2577,9 +2800,9 @@ mod tests {
         };
 
         assert_eq!(fire(&mut store, 2_000, Overlap::Wait), Fired::Waiting);
-        assert_eq!(store.trigger_due("p", "f", &name).unwrap(), Some(2_000));
+        assert_eq!(due(&store, &name), Some(2_000));
         assert_eq!(fire(&mut store, 2_000, Overlap::Skip), Fired::Skipped);
-        assert_eq!(store.trigger_due("p", "f", &name).unwrap(), Some(3_000));
+        assert_eq!(due(&store, &name), Some(3_000));
         assert!(matches!(
             fire(&mut store, 3_000, Overlap::Allow),
             Fired::Started(_)
@@ -2588,13 +2811,131 @@ mod tests {
         assert!(store.free_runs("p").unwrap().contains(&(first, "f".into())));
 
         // Unfinished runs of another flow do not count.
-        store
-            .sync_triggers("p", "g", &[(name.clone(), 1_000)])
-            .unwrap();
+        sync(&mut store, "g", &name, 1_000, &NO_END);
         let fired = store
             .fire_trigger(&occurrence("g", &name, 1_000, None, Overlap::Skip))
             .unwrap();
         assert!(matches!(fired, Fired::Started(_)));
+    }
+
+    /// Fires the trigger `daily` of flow `f` at `at`, and it would come due next
+    /// a thousand later.
+    fn fire_daily(store: &mut Store, at: i64, ends: &Ends) -> String {
+        let occurrence = Occurrence {
+            ends,
+            ..occurrence("f", "daily", at, Some(at + 1_000), Overlap::Allow)
+        };
+        match store.fire_trigger(&occurrence).unwrap() {
+            Fired::Started(run) => run,
+            other => panic!("it did not start a run: {other:?}"),
+        }
+    }
+
+    fn succeed(store: &mut Store, run: &str) {
+        assert!(store.claim_run(run, "a", TTL).unwrap());
+        let last = Transition {
+            run_id: run,
+            task: None,
+            attempt: 0,
+            state: RunState::Succeeded.as_str(),
+            reason: None,
+            actor: "scheduler",
+            output: None,
+            labels: &[],
+        };
+        assert!(store.finish_run(&last, "a").unwrap());
+    }
+
+    #[test]
+    fn a_schedule_that_started_enough_runs_ends_until_it_may_start_more() {
+        let mut store = Store::open(":memory:").unwrap();
+        let two = Ends {
+            runs: Some(2),
+            ..NO_END
+        };
+        sync(&mut store, "f", "daily", 1_000, &two);
+        fire_daily(&mut store, 1_000, &two);
+        assert_eq!(due(&store, "daily"), Some(2_000));
+        fire_daily(&mut store, 2_000, &two);
+        assert_eq!(due(&store, "daily"), None);
+        assert_eq!(store.next_schedule("p").unwrap(), None);
+
+        // A restart of the daemon does not bring it back, and a larger limit does.
+        sync(&mut store, "f", "daily", 9_000, &two);
+        let [ended] = &store.schedules().unwrap()[..] else {
+            panic!("there is one schedule");
+        };
+        assert_eq!((ended.started, ended.next_run), (2, None));
+        assert_eq!(ended.ended_why.as_deref(), Some("it has started 2 runs"));
+        assert!(ended.ended_at.is_some());
+        let three = Ends {
+            runs: Some(3),
+            ..NO_END
+        };
+        sync(&mut store, "f", "daily", 9_000, &three);
+        assert_eq!(due(&store, "daily"), Some(9_000));
+        assert_eq!(store.schedules().unwrap()[0].ended_why, None);
+    }
+
+    #[test]
+    fn a_schedule_ends_with_the_run_that_succeeds() {
+        let mut store = Store::open(":memory:").unwrap();
+        let once = Ends {
+            successes: Some(1),
+            ..NO_END
+        };
+        sync(&mut store, "f", "daily", 1_000, &once);
+        let first = fire_daily(&mut store, 1_000, &once);
+        assert_eq!(due(&store, "daily"), Some(2_000));
+        // Whoever finishes the run ends the schedule, without knowing about it.
+        succeed(&mut store, &first);
+        assert_eq!(due(&store, "daily"), None);
+        let entry = store.schedules().unwrap().remove(0);
+        assert_eq!((entry.started, entry.succeeded), (1, 1));
+        assert_eq!(entry.ended_why.as_deref(), Some("1 of its runs succeeded"));
+    }
+
+    #[test]
+    fn a_missed_occurrence_before_the_end_date_still_fires() {
+        let mut store = Store::open(":memory:").unwrap();
+        let ends = Ends {
+            until: Some((Timestamp::from_millisecond(1_500).unwrap(), "then".into())),
+            ..NO_END
+        };
+        sync(&mut store, "f", "daily", 1_000, &ends);
+        sync(&mut store, "f", "daily", 9_000, &ends);
+        assert_eq!(due(&store, "daily"), Some(1_000));
+        fire_daily(&mut store, 1_000, &ends);
+        let entry = store.schedules().unwrap().remove(0);
+        assert_eq!(entry.ended_why.as_deref(), Some("it was set until then"));
+    }
+
+    #[test]
+    fn a_schedule_that_a_task_ended_waits_for_someone_to_begin_it_again() {
+        let mut store = Store::open(":memory:").unwrap();
+        sync(&mut store, "f", "daily", 1_000, &NO_END);
+        let run = fire_daily(&mut store, 1_000, &NO_END);
+        store.end_schedule_of(&run, "check").unwrap();
+        sync(&mut store, "f", "daily", 9_000, &NO_END);
+        assert_eq!(due(&store, "daily"), None);
+        let why = store.schedules().unwrap().remove(0).ended_why.unwrap();
+        assert_eq!(why, format!("ended by `check` of run {run}"));
+
+        assert_eq!(store.restart_schedules("p", "f").unwrap(), 1);
+        let again = store.trigger_due("p", "f", "daily", || Some(5_000), &NO_END);
+        assert_eq!(again.unwrap(), Some(5_000));
+        assert_eq!(store.schedules().unwrap()[0].started, 0);
+    }
+
+    #[test]
+    fn the_params_of_a_schedule_are_not_readable_in_its_name() {
+        let store = Store::open(":memory:").unwrap();
+        let schedule = |params| Schedule::cron("0 3 * * *", "UTC").unwrap().params(params);
+        let name = |params| store.trigger_name(&schedule(params)).unwrap();
+        let ana = name(serde_json::json!({ "patient": "ana" }));
+        assert!(!ana.contains("ana") && !ana.contains("patient"), "{ana}");
+        assert_ne!(ana, name(serde_json::json!({ "patient": "eva" })));
+        assert_eq!(name(serde_json::json!({})), "cron 0 3 * * * UTC");
     }
 
     #[test]
@@ -2627,7 +2968,13 @@ mod tests {
         store
             .serve_flows("dead", flows(&["a", "b"]), Duration::ZERO)
             .unwrap();
-        let due = [("later".to_owned(), 90), ("soon".to_owned(), 30)];
+        let trigger = |name: &'static str, next| Trigger {
+            name: name.into(),
+            title: name,
+            next: Some(next),
+            ends: &NO_END,
+        };
+        let due = [trigger("later", 90), trigger("soon", 30)];
         store.sync_triggers("p", "b", &due).unwrap();
         let served = ServedFlow {
             project: "p".into(),
@@ -2647,15 +2994,15 @@ mod tests {
     fn the_next_schedule_of_a_project_is_its_earliest_trigger() {
         let mut store = Store::open(":memory:").unwrap();
         assert_eq!(store.next_schedule("p").unwrap(), None);
-        store
-            .sync_triggers("p", "f", &[("a".into(), 5_000), ("b".into(), 2_000)])
-            .unwrap();
-        store
-            .sync_triggers("p", "g", &[("c".into(), 3_000)])
-            .unwrap();
-        store
-            .sync_triggers("other", "f", &[("d".into(), 1_000)])
-            .unwrap();
+        sync(&mut store, "f", "a", 5_000, &NO_END);
+        sync(&mut store, "g", "b", 2_000, &NO_END);
+        let elsewhere = Trigger {
+            name: "c".into(),
+            title: "c",
+            next: Some(1_000),
+            ends: &NO_END,
+        };
+        store.sync_triggers("other", "f", &[elsewhere]).unwrap();
         assert_eq!(store.next_schedule("p").unwrap(), Some(2_000));
     }
 

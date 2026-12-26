@@ -165,7 +165,8 @@ CREATE INDEX controls_pending ON controls(run_id) WHERE applied_at IS NULL;
 CREATE TABLE active_runs (
     run_id       TEXT PRIMARY KEY REFERENCES runs(id),
     owner        TEXT,                      -- NULL while nobody executes it
-    lease_until  INTEGER NOT NULL DEFAULT 0 -- unix ms, free once it has passed
+    lease_until  INTEGER NOT NULL DEFAULT 0, -- unix ms, free once it has passed
+    trigger      TEXT                       -- the name of the trigger that started it
 );
 
 -- The slots of each pool that running tasks have. One counts while the lease of
@@ -199,11 +200,18 @@ CREATE TABLE pool_waits (
 
 -- When each schedule of a flow fires next. Starting a run and moving due_at
 -- forward happen in one transaction, so an occurrence starts one run at most.
+-- A schedule that ended keeps its row, so that a restart does not begin it again.
 CREATE TABLE triggers (
-    project  TEXT NOT NULL,
-    flow     TEXT NOT NULL,
-    name     TEXT NOT NULL,                 -- the schedule and its parameters
-    due_at   INTEGER NOT NULL,              -- unix ms
+    project    TEXT NOT NULL,
+    flow       TEXT NOT NULL,
+    name       TEXT NOT NULL,               -- the schedule, and a keyed hash of its params
+    title      TEXT NOT NULL,               -- the schedule as people read it
+    due_at     INTEGER,                     -- unix ms, NULL once it ended
+    started    INTEGER NOT NULL DEFAULT 0,  -- runs it has started
+    succeeded  INTEGER NOT NULL DEFAULT 0,  -- how many of them succeeded
+    wanted     INTEGER,                     -- it ends once so many succeeded
+    ended_at   INTEGER,                     -- unix ms, NULL while it goes on
+    ended_why  TEXT,
     PRIMARY KEY (project, flow, name)
 );
 

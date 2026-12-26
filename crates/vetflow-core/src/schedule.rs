@@ -3,8 +3,9 @@
 use std::str::FromStr;
 
 use croner::Cron;
-use jiff::Timestamp;
+use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
 use crate::{Error, Interval};
@@ -30,6 +31,37 @@ pub struct Schedule {
     params: Value,
     overlap: Overlap,
     interval: bool,
+    pub(crate) ends: Ends,
+}
+
+/// When a schedule stops for good, by whichever comes first.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Ends {
+    /// The last moment it may start a run at, and how it was written.
+    pub until: Option<(Timestamp, String)>,
+    pub runs: Option<u32>,
+    pub successes: Option<u32>,
+}
+
+impl Ends {
+    /// Why a schedule that has started so many runs, and would come due next at
+    /// `next`, is over, if it is.
+    pub fn why(&self, started: u32, succeeded: u32, next: Option<i64>) -> Option<String> {
+        if self.runs.is_some_and(|most| started >= most) {
+            let runs = if started == 1 { "run" } else { "runs" };
+            return Some(format!("it has started {started} {runs}"));
+        }
+        if self.successes.is_some_and(|wanted| succeeded >= wanted) {
+            return Some(format!("{succeeded} of its runs succeeded"));
+        }
+        match (next, &self.until) {
+            (Some(next), Some((last, text))) if next > last.as_millisecond() => {
+                Some(format!("it was set until {text}"))
+            }
+            (None, _) => Some("it never comes due again".into()),
+            _ => None,
+        }
+    }
 }
 
 impl Schedule {
@@ -45,6 +77,7 @@ impl Schedule {
             params: json!({}),
             overlap: Overlap::default(),
             interval: false,
+            ends: Ends::default(),
         };
         if schedule.next_after(Timestamp::now()).is_none() {
             return Err(invalid("it never happens".into()));
@@ -71,6 +104,28 @@ impl Schedule {
     /// count as the days of a backfill in the same time zone.
     pub fn interval(mut self) -> Self {
         self.interval = true;
+        self
+    }
+
+    /// Ends the schedule after `last`, which is a day such as `2027-03-31`, itself
+    /// included, or a time such as `2027-03-31T18:00`, both in its time zone.
+    pub fn until(mut self, last: &str) -> Result<Self, Error> {
+        let end = end_of(last, &self.tz)
+            .ok_or_else(|| Error::InvalidSchedule(format!("`{last}` is not a day or a time")))?;
+        self.ends.until = Some((end, last.to_owned()));
+        Ok(self)
+    }
+
+    /// Ends the schedule once it has started this many runs, however they end.
+    pub fn max_runs(mut self, runs: u32) -> Self {
+        self.ends.runs = Some(runs);
+        self
+    }
+
+    /// Ends the schedule once this many of its runs have succeeded, such as one
+    /// for an import that is tried until it works.
+    pub fn until_succeeded(mut self, times: u32) -> Self {
+        self.ends.successes = Some(times);
         self
     }
 
@@ -108,6 +163,28 @@ impl Schedule {
     }
 }
 
+/// The last moment that `text` covers, a day or a time.
+fn end_of(text: &str, tz: &TimeZone) -> Option<Timestamp> {
+    if let Ok(at) = text.parse::<Timestamp>() {
+        return Some(at);
+    }
+    let day = !text.contains(['T', ' ']);
+    let local = match day {
+        true => {
+            let next = text.parse::<Date>().ok()?.tomorrow().ok()?;
+            next.to_zoned_datetime(tz.clone()).ok()?
+        }
+        false => {
+            let time = text.parse::<DateTime>().ok()?;
+            time.to_zoned_datetime(tz.clone()).ok()?
+        }
+    };
+    match day {
+        true => local.timestamp().checked_sub(1.millisecond()).ok(),
+        false => Some(local.timestamp()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +218,22 @@ mod tests {
                 "interval_end": "2026-10-26T00:00:00+01:00",
             })
         );
+    }
+
+    #[test]
+    fn the_last_day_is_included_and_belongs_to_the_time_zone() {
+        let nightly = Schedule::cron("0 0 * * *", "Europe/Madrid").unwrap();
+        let ms = |at: &str| Some(at.parse::<Timestamp>().unwrap().as_millisecond());
+        let over = |last: &str, next: &str| {
+            let schedule = nightly.clone().until(last).unwrap();
+            schedule.ends.why(0, 0, ms(next)).is_some()
+        };
+        assert!(!over("2027-03-31", "2027-03-31T21:59:59Z"));
+        assert!(over("2027-03-31", "2027-03-31T22:00:00Z"));
+        assert!(!over("2027-03-31T18:00", "2027-03-31T16:00:00Z"));
+        assert!(over("2027-03-31T18:00", "2027-03-31T16:00:01Z"));
+        assert!(over("2027-03-31T18:00Z", "2027-03-31T18:00:01Z"));
+        assert!(nightly.until("next spring").is_err());
     }
 
     #[test]

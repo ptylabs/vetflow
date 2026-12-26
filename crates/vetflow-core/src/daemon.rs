@@ -9,7 +9,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::Shutdown;
-use crate::store::{Fired, Occurrence, now_ms};
+use crate::store::{Fired, Occurrence, Trigger, now_ms};
 use crate::{Engine, Error, Flow, RunReport, Schedule, Store};
 
 /// How long the store says that a daemon has its flows after it last said so.
@@ -92,17 +92,20 @@ impl Daemon {
             let now = Timestamp::now();
             let mut due = Vec::new();
             for schedule in schedules {
-                let name = trigger_name(schedule);
-                if due.iter().any(|(n, _)| *n == name) {
+                let name = store.trigger_name(schedule)?;
+                if due.iter().any(|trigger: &Trigger<'_>| trigger.name == name) {
                     return Err(Error::InvalidSchedule(format!(
                         "{} is given twice to {}",
                         schedule.name(),
                         flow.name
                     )));
                 }
-                if let Some(next) = schedule.next_after(now) {
-                    due.push((name, next.as_millisecond()));
-                }
+                due.push(Trigger {
+                    name,
+                    title: schedule.name(),
+                    next: next_ms(schedule, now),
+                    ends: &schedule.ends,
+                });
             }
             store.sync_triggers(&flow.project, &flow.name, &due)?;
         }
@@ -173,8 +176,8 @@ impl Daemon {
         let now = Timestamp::now();
         for (flow, schedules) in &self.flows {
             for schedule in schedules {
-                let name = trigger_name(schedule);
-                let Some(due) = store.trigger_due(&flow.project, &flow.name, &name)? else {
+                let name = store.trigger_name(schedule)?;
+                let Some(due) = due(store, flow, schedule, &name, now)? else {
                     continue;
                 };
                 if due > now.as_millisecond() {
@@ -184,15 +187,17 @@ impl Daemon {
                     Ok(at) => schedule.run_params_at(at),
                     Err(_) => schedule.run_params().clone(),
                 };
-                let next = schedule.next_after(now).map(|t| t.as_millisecond());
+                let cause = format!("{} {}", schedule.name(), schedule.run_params());
                 let fired = store.fire_trigger(&Occurrence {
                     project: &flow.project,
                     flow: &flow.name,
                     name: &name,
+                    cause: &cause,
                     due,
-                    next,
+                    next: next_ms(schedule, now),
                     params: &params,
                     overlap: schedule.overlap(),
+                    ends: &schedule.ends,
                 })?;
                 match fired {
                     Fired::Started(run_id) => {
@@ -217,9 +222,8 @@ impl Daemon {
         let mut wait = self.tick;
         for (flow, schedules) in &self.flows {
             for schedule in schedules {
-                if let Some(due) =
-                    store.trigger_due(&flow.project, &flow.name, &trigger_name(schedule))?
-                {
+                let name = store.trigger_name(schedule)?;
+                if let Some(due) = due(store, flow, schedule, &name, Timestamp::now())? {
                     let ms = due.saturating_sub(now_ms());
                     if ms > 0 {
                         wait = wait.min(Duration::from_millis(ms.unsigned_abs()));
@@ -245,10 +249,21 @@ fn free_runs(
     Ok(runs)
 }
 
-/// The parameters are part of the key, so a flow can have one cron twice with
-/// different parameters.
-fn trigger_name(schedule: &Schedule) -> String {
-    format!("{} {}", schedule.name(), schedule.run_params())
+/// When a schedule comes due after `now`, in Unix milliseconds.
+fn next_ms(schedule: &Schedule, now: Timestamp) -> Option<i64> {
+    schedule.next_after(now).map(|next| next.as_millisecond())
+}
+
+/// When the trigger of a schedule fires, `None` once it ended.
+fn due(
+    store: &Store,
+    flow: &Flow,
+    schedule: &Schedule,
+    name: &str,
+    now: Timestamp,
+) -> Result<Option<i64>, Error> {
+    let next = || next_ms(schedule, now);
+    store.trigger_due(&flow.project, &flow.name, name, next, &schedule.ends)
 }
 
 fn finished(

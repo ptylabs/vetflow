@@ -166,6 +166,14 @@ impl TaskCtx {
         self.spawner.spawn(task, input)
     }
 
+    /// Ends the schedule that started this run, for a flow whose work is done,
+    /// such as a study that has all its data. It takes effect once this attempt
+    /// succeeds, and the run goes on as usual. A run that no schedule started
+    /// has nothing to end.
+    pub fn end_schedule(&self) {
+        self.spawner.end_schedule();
+    }
+
     /// A copy of the spawner, for code that runs apart from the body.
     pub fn spawner(&self) -> Spawner {
         self.spawner.clone()

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -2260,6 +2261,7 @@ impl<'f> Exec<'f> {
             room,
             limit,
             asked: Arc::new(Mutex::new(Some(Vec::new()))),
+            ends_schedule: Arc::default(),
         }
     }
 
@@ -2382,6 +2384,9 @@ impl<'f> Exec<'f> {
             .flatten()
             .map(Arc::as_ref)
             .collect();
+        let ends_schedule = spawner
+            .as_ref()
+            .is_some_and(|spawner| spawner.ends_schedule.load(Ordering::Relaxed));
         let spawned: Vec<Request> = spawner
             .map(|spawner| spawner.take())
             .unwrap_or_default()
@@ -2434,7 +2439,13 @@ impl<'f> Exec<'f> {
             None => outcome,
         };
         match outcome {
-            Outcome::Ok(value) => self.store_output(i, attempt, tries, value, spawned)?,
+            Outcome::Ok(value) => {
+                self.store_output(i, attempt, tries, value, spawned)?;
+                if ends_schedule {
+                    let task = &self.nodes[i].name;
+                    self.store.end_schedule_of(&self.run_id, task)?;
+                }
+            }
             Outcome::Checked(verdicts) => {
                 let hash = checking
                     .ok_or_else(|| Error::Corrupt("verdicts for an unchecked output".into()))?;

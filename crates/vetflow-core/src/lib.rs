@@ -55,7 +55,7 @@ pub use spawn::Spawner;
 pub use state::{RunState, TaskState};
 pub use store::{
     Content, Control, HistoryEntry, ProjectProcess, Pruned, RegisteredProject, RunFilter, RunInfo,
-    RunSummary, ServedFlow, Store, TaskSnapshot,
+    RunSummary, ScheduleEntry, ServedFlow, Store, TaskSnapshot,
 };
 pub use tokio_util::sync::CancellationToken;
 pub use verify::{OnReject, Usage, Verdict, VerdictEntry, VerifyCtx};
