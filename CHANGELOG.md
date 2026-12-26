@@ -4,6 +4,13 @@ What changed in each version for the people who use vetflow. What needs a change
 your code or leaves a store behind comes first. [What a version promises](docs/stability.md)
 says when that can happen.
 
+## Unreleased
+
+Faster:
+
+- `Engine::run` and `vf.run` open the store once, so a short run takes three quarters of
+  the time on a disk.
+
 ## 0.8.0, 2026-12-26
 
 This version has a new store format, 8, so it starts an empty `store-v8.db` next to the
