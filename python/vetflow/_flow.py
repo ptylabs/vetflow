@@ -971,6 +971,74 @@ class _FlowTask(Task):
         raise TypeError(f"{self.name} is a flow, which cannot be mapped")
 
 
+@dataclass(frozen=True)
+class _WaitSpec:
+    """The event that a task waits for."""
+
+    event: str
+    key: str | None
+    timeout: float | None
+
+
+class _WaitTask(Task):
+    """A task that waits for an event, made with ``wait_for``. Its only parameter, if
+    any, is what gives the key of the event."""
+
+    def __init__(self, name: str, wait: _WaitSpec, **options: Any) -> None:
+        def body() -> Any:
+            raise TypeError(f"{name} waits for an event, so it cannot be called")
+
+        super().__init__(body, name=name, version="event", **options)
+        self.wait = wait
+        if wait.key is not None:
+            self.parameters[wait.key] = True
+
+    def map(self, *args: Any, **kwargs: Any) -> Task:
+        raise TypeError(f"{self.name} waits for an event, which cannot be mapped")
+
+
+def wait_for(
+    event: str,
+    *,
+    key: Task | str | None = None,
+    timeout: float | timedelta | None = None,
+    name: str | None = None,
+    depends_on: Dependency | Iterable[Dependency] = (),
+    verify: Iterable[Verifier] = (),
+    on_reject: OnReject | None = None,
+    labels: str | Iterable[str] = (),
+) -> Task:
+    """A task that waits for an event that ``vf.send_event`` or ``vetflow event``
+    sends to the project of the flow, and whose output is the data of the event.
+
+    The run is ``waiting`` while nothing else can go on, and no process has to be
+    running then. ``vf.serve`` goes on with it once the event is there.
+
+    With ``key``, a task or the name of a run parameter, it only takes an event sent
+    with that value as its ``key``, such as the one about the same order. Without it
+    any event of that name will do. Events count since the run was created, or since
+    the event that started it, so one that comes early is not lost.
+
+    ``timeout``, in seconds or a ``timedelta``, fails the task when no event comes in
+    that time. The task is called like the event unless ``name`` says otherwise.
+    With ``on_reject=vf.retry(n)`` an event that a verifier rejects is left aside, and
+    the task waits for the next one.
+    """
+    wait = _WaitSpec(
+        event=event,
+        key=key.name if isinstance(key, Task) else key,
+        timeout=None if timeout is None else seconds("timeout", timeout),
+    )
+    return _WaitTask(
+        name or event,
+        wait,
+        depends_on=depends_on,
+        verify=verify,
+        on_reject=on_reject,
+        labels=labels,
+    )
+
+
 def run(
     flow: Flow, *, store: str | os.PathLike[str] | None = None, **params: Any
 ) -> Report:
@@ -1081,20 +1149,25 @@ def send_event(
     name: str,
     data: Any = None,
     *,
+    key: str | int | None = None,
     project: str | None = None,
     store: str | os.PathLike[str] | None = None,
 ) -> None:
     """Tells the flows of a project that something happened.
 
     Those with ``flow.schedule(event=name)`` start a run each, with ``data``, which
-    has to fit in JSON, in the param ``event``. The event waits in the store for
-    those that no process is serving. ``project`` is the one of this file unless
-    given, like that of a flow.
+    has to fit in JSON, in the param ``event``, and the runs that wait for it with
+    ``vf.wait_for`` go on. ``key`` is what it is about, such as the number of an
+    order, for those that only wait for one about the same. The event stays in the
+    store for the flows that no process is serving. ``project`` is the one of this
+    file unless given, like that of a flow.
     """
     project = project or _default_project(_caller_folder())
     text = _json_text(data, "the data of an event")
     actor = os.environ.get("USER") or os.environ.get("USERNAME") or "python"
-    _core.send_event(project, name, text, actor, store)
+    _core.send_event(
+        project, name, None if key is None else str(key), text, actor, store
+    )
 
 
 def serve(
@@ -1259,6 +1332,7 @@ class _Spec:
             if p not in self.from_tasks and p not in task.secrets and p not in special
         ]
         self.inner = self._inner(task, flow_tasks)
+        self.wait = task.wait if isinstance(task, _WaitTask) else None
         self.map = self._mapping(task.mapping) if task.mapping else None
         self.spawned = self._spawning(task) if task.spawned_by else None
         self.after_any = self._tasks_of("any_of")

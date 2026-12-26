@@ -814,12 +814,18 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let reasons: Vec<String> = tasks
         .iter()
         .filter(|t| match t.state.as_str() {
-            "failed" | "cancelled" => true,
+            "failed" | "cancelled" | "waiting" => true,
             // The instances of a skipped task all have the reason it has.
             "skipped" => t.instance_of.is_none(),
             _ => false,
         })
-        .filter_map(|t| Some(format!("{} {}: {}", t.task, t.state, t.reason.as_deref()?)))
+        .filter_map(|t| {
+            let reason = t.reason.as_deref()?;
+            Some(match reason.strip_prefix("waiting for ") {
+                Some(what) => format!("{} waits for {what}", t.task),
+                None => format!("{} {}: {reason}", t.task, t.state),
+            })
+        })
         .collect();
     let rejections: Vec<String> = verdicts
         .iter()

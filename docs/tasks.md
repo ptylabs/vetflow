@@ -286,6 +286,54 @@ let do_step = Task::new("do_step", |ctx| async move {
 .spawned(Spawned::by(["plan"], "step").tolerate(2));
 ```
 
+## Waiting for an event
+
+Some work goes on somewhere else for hours or days, such as a payment that has to be
+confirmed or a job in another system. `vf.wait_for` is a task that waits for the
+other side to say so with an event, and its output is the data of that event.
+
+```python
+@vf.task
+def charge(order_id: int) -> str: ...
+
+
+@vf.task
+def ship(paid: Payment) -> None: ...
+
+
+paid = vf.wait_for("payment", key=charge, timeout=timedelta(days=2), name="paid")
+flow = vf.Flow("order", [charge, paid, ship])
+```
+
+```rust,ignore
+let payment = WaitFor::event("payment").key("charge").within(two_days);
+flow.task(Task::wait_for("paid", payment).after(["charge"]))
+```
+
+The event is sent with `vetflow event`, `vf.send_event` or `Store::send_event`, to the
+project of the flow, like those that [start a flow](scheduler.md#runs-that-an-event-starts).
+
+```sh
+vetflow event payment --key ch_1204 --data '{"total": 80.5}'
+```
+
+`key` tells apart the runs. It names a task or a run parameter, here the task that
+returned the number of the charge, and only an event sent with that same key counts.
+Without it the task takes any event of that name. Two runs that wait for the same one
+both receive it, and within a run each event is for one task.
+
+While nothing else can go on, the run is `waiting` and no process holds it. `vf.run`
+returns it like that, a daemon goes on with it once the event arrives, and
+`vetflow show` says what it waits for and until when. An event that arrives before the
+task gets to wait is received too, as long as it was sent after the run was created,
+or after the event that started the run.
+
+With `timeout` the task fails when no event was sent in that time, even if no process
+was running when it passed. `vetflow retry` begins the wait again. Verifiers work as
+in any task, and with `on_reject=vf.retry(3)` an event that they reject is left aside
+and the task waits for the next one, up to three times. A task that waits cannot have
+retries of its own, a pool or a cache entry, and it cannot be mapped.
+
 ## Flows
 
 ```python
@@ -551,14 +599,14 @@ while it holds the last slot of the same pool never gets another.
 | `running` | An attempt is executing |
 | `done` | Finished, and its output is stored. A task with verifiers is `done` while they check it |
 | `verified` | Done, and every verifier passed |
-| `waiting` | Done, and waiting for a person to approve or reject the output |
+| `waiting` | Done, and waiting for a person to approve or reject the output, or not done and [waiting for an event](#waiting-for-an-event) |
 | `failed` | Its last attempt failed or was rejected, and it has no attempts left |
 | `skipped` | A task it needs did not finish, or it runs [only sometimes](conditions.md) and this was not one of them |
 | `cancelled` | Stopped by a user |
 
 A run is `running`, `paused`, `waiting`, `succeeded`, `failed` or
 `cancelled`. A `paused` run goes on once someone resumes it, and a `waiting`
-run once a person decides on a waiting task. No process holds either of them
+run once a person decides on a waiting task or its event arrives. No process holds either of them
 in the meantime. Every
 change of state is stored with its time, its reason and who caused it, so the
 previous state and the full history of any task are always available.

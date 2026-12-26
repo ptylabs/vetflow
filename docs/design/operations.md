@@ -6,9 +6,8 @@
 
 Schedules by the clock, after other flows,
 [on events](../scheduler.md#runs-that-an-event-starts) and
-[when files change](../scheduler.md#runs-that-a-file-starts) already work. One
-that waits for an event halfway through a run is designed, in
-[#179](https://github.com/ptylabs/vetflow/issues/179).
+[when files change](../scheduler.md#runs-that-a-file-starts) already work, and so
+do tasks that [wait for an event](../tasks.md#waiting-for-an-event).
 
 ## Commands to come
 

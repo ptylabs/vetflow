@@ -220,6 +220,9 @@ who they are. Signed approvals come with identities later. An approved output
 is cached like any verified one, and who approves it is part of the cache key,
 so the same inputs later reuse it without asking again.
 
+A task can also wait for another system and not for a person, see
+[Waiting for an event](tasks.md#waiting-for-an-event).
+
 ## Judges
 
 `vf.anthropic(model)` reaches Claude through the `anthropic` SDK, and

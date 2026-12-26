@@ -443,7 +443,7 @@ to the profile that `$PROFILE` names.
 ```sh
 vetflow run <flow> [--param name=text] [--params JSON] [--alongside] [--wait]  # start a run now
 vetflow backfill <flow> --from DAY --to DAY [--every 1d] [--parallel N] [--force]  # one run per interval
-vetflow event <name> [--data JSON] [--project P]  # start the flows that wait for it
+vetflow event <name> [--data JSON] [--key K] [--project P]  # start or go on with what waits for it
 vetflow flows                               # flows that running processes serve
 vetflow schedules [--restart <flow>]        # every schedule, with why those that ended did
 vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # list runs, newest first

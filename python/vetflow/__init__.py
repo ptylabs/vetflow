@@ -26,6 +26,7 @@ from vetflow._flow import (
     send_event,
     serve,
     task,
+    wait_for,
 )
 from vetflow._hooks import webhook
 from vetflow._judge import JudgeModel, anthropic, judge, openai
@@ -92,6 +93,7 @@ __all__ = [
     "serve",
     "task",
     "verified",
+    "wait_for",
     "webhook",
     "when",
 ]

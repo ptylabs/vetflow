@@ -18,7 +18,7 @@ use vetflow_core::{
     After, Backfill, Budget, CancellationToken, Daemon, EarlierRuns, Engine, Error, Event, Flow,
     Journal, Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Replay, RunIf,
     RunReport, Schedule, SecretRef, Spawned, Spawner, Step, Task, TaskCtx, TaskError, Turn, Turns,
-    Usage, Verdict, VerifyCtx,
+    Usage, Verdict, VerifyCtx, WaitFor,
 };
 
 create_exception!(
@@ -84,9 +84,18 @@ struct TaskSpec {
     map: Option<MapSpec>,
     spawned: Option<SpawnedSpec>,
     inner: Option<InnerSpec>,
+    wait: Option<WaitSpec>,
     instance_key: Py<PyAny>,
     call: Py<PyAny>,
     verify: Py<PyAny>,
+}
+
+/// The event that a task made with `vf.wait_for` waits for.
+#[derive(FromPyObject)]
+struct WaitSpec {
+    event: String,
+    key: Option<String>,
+    timeout: Option<f64>,
 }
 
 /// What `vf.pool` gives.
@@ -796,9 +805,10 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
     let call = Arc::new(spec.call);
     let secret_names: Vec<String> = spec.secrets.iter().map(|(name, _)| name.clone()).collect();
     let secret_names = Arc::new(secret_names);
-    let new_task = match spec.inner {
-        Some(inner) => flow_task(spec.name, inner)?,
-        None => Task::new(spec.name, move |ctx| {
+    let new_task = match (spec.inner, spec.wait) {
+        (Some(inner), _) => flow_task(spec.name, inner)?,
+        (None, Some(wait)) => Task::wait_for(spec.name, event_to_wait_for(wait)?),
+        (None, None) => Task::new(spec.name, move |ctx| {
             call_python(Arc::clone(&call), Arc::clone(&secret_names), ctx)
         }),
     };
@@ -901,6 +911,17 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
         task = task.spawned(Spawned::by(spawned.by, spawned.item).tolerate(spawned.tolerate));
     }
     Ok(task.on_reject(on_reject))
+}
+
+fn event_to_wait_for(spec: WaitSpec) -> PyResult<WaitFor> {
+    let mut wait = WaitFor::event(spec.event);
+    if let Some(input) = spec.key {
+        wait = wait.key(input);
+    }
+    if let Some(seconds) = spec.timeout {
+        wait = wait.within(duration("timeout", seconds)?);
+    }
+    Ok(wait)
 }
 
 fn flow_task(name: String, inner: InnerSpec) -> PyResult<Task> {

@@ -61,6 +61,12 @@ pub fn request(
             )
             .into());
         }
+        if decision && current.output.is_none() {
+            return Err(format!(
+                "{run_id}/{name} waits for an event and not for a person, which `vetflow event` sends"
+            )
+            .into());
+        }
     }
     store.request(&run_id, action, task, &actor(), reason)?;
     if json {

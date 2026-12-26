@@ -89,6 +89,14 @@ class _InnerSpec(Protocol):
     @property
     def constants(self) -> str: ...
 
+class _WaitSpec(Protocol):
+    @property
+    def event(self) -> str: ...
+    @property
+    def key(self) -> str | None: ...
+    @property
+    def timeout(self) -> float | None: ...
+
 class _TaskSpec(Protocol):
     name: str
     after: list[str]
@@ -116,6 +124,7 @@ class _TaskSpec(Protocol):
     map: _MapSpec | None
     spawned: _SpawnedSpec | None
     inner: _InnerSpec | None
+    wait: _WaitSpec | None
     def holds(self, index: int, inputs: str) -> bool: ...
     def instance_key(self, element: str) -> str: ...
     def call(
@@ -235,6 +244,7 @@ def serve(
 def send_event(
     project: str,
     name: str,
+    key: str | None,
     data: str,
     actor: str,
     store: str | PathLike[str] | None,

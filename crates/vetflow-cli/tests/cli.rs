@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use vetflow_core::{
     Budget, CancellationToken, Daemon, Engine, Flow, Map, OnReject, RunFilter, RunState, Schedule,
-    Spawned, StepCtx, Store, Task, TaskError, TaskState, Usage, Verdict,
+    Spawned, StepCtx, Store, Task, TaskError, TaskState, Usage, Verdict, WaitFor,
 };
 
 struct TempStore(PathBuf);
@@ -1702,6 +1702,23 @@ async fn event_starts_the_flows_that_wait_for_it() {
     let event = |args: &[&str]| vetflow(&store.0, &[&["event", "order"], args].concat());
     let (ok, _, stderr) = event(&[]);
     assert!(!ok && stderr.contains("no running process"), "{stderr}");
+    let waits = Flow::new("wait")
+        .in_project("shop")
+        .task(Task::wait_for("paid", WaitFor::event("order").key("id")));
+    let engine = Engine::new(&store.0);
+    let report = engine.run(&waits, json!({ "id": "7" })).await.unwrap();
+    let (_, stdout, _) = vetflow(&store.0, &["show", &report.run_id]);
+    assert!(
+        stdout.contains("paid waits for the event `order`"),
+        "{stdout}"
+    );
+    let target = format!("{}/paid", report.run_id);
+    let (ok, _, stderr) = vetflow(&store.0, &["approve", &target]);
+    assert!(!ok && stderr.contains("not for a person"), "{stderr}");
+    assert!(event(&["--key", "7", "--project", "shop"]).0);
+    let report = engine.resume(&waits, &report.run_id).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+
     let (ok, _, stderr) = event(&["--project", "shop", "--data", "{oops"]);
     assert!(!ok && stderr.contains("--data has to be JSON"), "{stderr}");
 
@@ -1733,7 +1750,11 @@ async fn event_starts_the_flows_that_wait_for_it() {
     assert_eq!(stdout.trim(), "sent order to the flows of project shop");
     let s = Store::open(&store.0).unwrap();
     let run = loop {
-        let runs = s.runs(5, RunFilter::default()).unwrap();
+        let filter = RunFilter {
+            flow: Some("orders"),
+            ..RunFilter::default()
+        };
+        let runs = s.runs(5, filter).unwrap();
         if let [run] = &runs[..]
             && run.state == Some(RunState::Succeeded)
         {
