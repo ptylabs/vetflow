@@ -376,3 +376,27 @@ impl Drop for Turn {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_time_limit_leaves_out_what_was_waited_and_nothing_else() {
+        let ms = Duration::from_millis;
+        let turns = Turns::new(None, "run", "task", None);
+        let started = Instant::now();
+        let work = async {
+            // Two calls that wait together, the second one for longer.
+            let (first, second) = (turns.start_waiting(), turns.start_waiting());
+            tokio::time::sleep(ms(50)).await;
+            drop(first);
+            tokio::time::sleep(ms(100)).await;
+            drop(second);
+            std::future::pending::<()>().await;
+        };
+        assert_eq!(turns.within(ms(100), work).await, None);
+        let took = started.elapsed();
+        assert!((ms(250)..ms(600)).contains(&took), "{took:?}");
+    }
+}
