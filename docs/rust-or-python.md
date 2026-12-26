@@ -41,6 +41,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Cache invalidated when the task code changes | By hand, with `.version()` | Yes, from a hash of the source |
 | Type checks while a flow runs | When an input is read, with `serde` | Inputs and outputs, from the type hints |
 | Type checks before it runs | `Task::returns` and `Task::reads` | From the type hints |
+| [Statistics](cli.md#how-a-flow-does-over-time) over many runs | `Store::stats` | `vetflow stats`, which comes with the package |
 | Checking that a history was not changed | `Store::verify` | `vetflow verify`, which comes with the package |
 | Destroying the content of a run | `Store::shred` | `vetflow shred`, which comes with the package |
 

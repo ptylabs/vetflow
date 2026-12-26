@@ -617,6 +617,46 @@ async fn show_tells_what_is_left_of_each_budget() {
 }
 
 #[tokio::test]
+async fn stats_sum_up_the_runs_of_a_flow() {
+    let store = TempStore(
+        std::env::temp_dir().join(format!("vetflow-stats-{}.db", ulid::Ulid::generate())),
+    );
+    let engine = Engine::new(&store.0);
+    let flow = Flow::new("report")
+        .in_project("p")
+        .task(Task::new("fetch", |ctx| async move {
+            match ctx.params["bad"] == json!(true) {
+                true => Err(TaskError::msg("no data")),
+                false => Ok(json!(1)),
+            }
+        }))
+        .task(Task::new("write", |_| async { Ok(json!(2)) }).after(["fetch"]));
+    for bad in [false, false, true] {
+        engine.run(&flow, json!({ "bad": bad })).await.unwrap();
+    }
+
+    let (ok, out, err) = vetflow(&store.0, &["stats", "report", "--since", "1h"]);
+    assert!(ok, "{err}");
+    assert!(
+        out.starts_with("p/report  3 runs, 2 succeeded, 1 failed\n"),
+        "{out}"
+    );
+    let lines: Vec<Vec<&str>> = out
+        .lines()
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    let header = ["TASK", "OK", "FAILED", "SKIPPED", "P50", "P95", "CRITICAL"];
+    assert_eq!(lines[3], header, "{out}");
+    assert_eq!(lines[4][..4], ["fetch", "2", "1", "-"], "{out}");
+    assert_eq!(lines[5][..4], ["write", "2", "-", "1"], "{out}");
+
+    let stats = json_of(&store.0, &["stats", "report"]);
+    assert_eq!(stats["tasks"][1]["skipped"], json!(1));
+    let (ok, _, err) = vetflow(&store.0, &["stats", "other"]);
+    assert!(!ok && err.contains("no runs of the flow other"), "{err}");
+}
+
+#[tokio::test]
 async fn a_person_rejects_then_approves_a_waiting_task() {
     let store = TempStore(
         std::env::temp_dir().join(format!("vetflow-cli-approve-{}.db", std::process::id())),

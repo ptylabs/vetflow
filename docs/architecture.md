@@ -77,4 +77,4 @@ Each layer is usable without the ones above it.
 4. **Agents.** Budgets, journal and replay, `wasm` runner with capabilities
    and egress allowlists.
 5. **Operations.** Remote daemon access with roles, per-run tokens, signed
-   approvals, triggers, backfill, terminal UI, `stats`.
+   approvals, triggers, backfill, terminal UI.

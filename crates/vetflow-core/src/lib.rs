@@ -29,6 +29,7 @@ mod secret;
 mod shape;
 mod spawn;
 mod state;
+mod stats;
 mod store;
 mod verify;
 mod wake;
@@ -55,6 +56,7 @@ pub use schema::STORE_FORMAT;
 pub use secret::{Secret, SecretRef};
 pub use spawn::Spawner;
 pub use state::{RunState, TaskState};
+pub use stats::{FlowStats, Percentiles, TaskStats, UsageStats};
 pub use store::{
     Content, Control, HistoryEntry, ProjectProcess, Pruned, RegisteredProject, RunFilter, RunInfo,
     RunSummary, ScheduleEntry, ServedFlow, Store, TaskSnapshot,

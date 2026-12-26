@@ -11,6 +11,7 @@ mod run;
 mod serve;
 mod service;
 mod shim;
+mod stats;
 mod supervise;
 mod verify;
 mod view;
@@ -137,6 +138,18 @@ enum Command {
         /// than 20 leaves out those that succeeded or have not started.
         #[arg(long)]
         all: bool,
+    },
+    /// How a flow behaves over many runs, task by task: how often each one
+    /// fails or has its output rejected, how long it takes and what it costs.
+    /// Runs that have not ended and replays are left out.
+    Stats {
+        flow: String,
+        /// Only runs created in this time, such as `6h`, `30d` or `4w`.
+        #[arg(long, value_parser = parse_age)]
+        since: Option<Duration>,
+        /// Project of the flow, when several have one with that name.
+        #[arg(long)]
+        project: Option<String>,
     },
     /// Follow a run live until it ends. Without a run, the newest one. It
     /// exits with an error when the run fails or is cancelled.
@@ -461,6 +474,14 @@ fn run(cli: &Cli) -> Result {
         Command::Flows => run::flows(&store, cli.json),
         Command::Schedules { restart, project } => {
             run::schedules(&store, restart.as_deref(), project.as_deref(), cli.json)
+        }
+        Command::Stats {
+            flow,
+            since,
+            project,
+        } => {
+            let since = since.map(ago);
+            stats::stats(&store, flow, project.as_deref(), since, cli.json)
         }
         Command::Show { run, all } => show(&store, run, *all, cli.json),
         // Clap takes either a run or --all, so no run means every run.

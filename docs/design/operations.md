@@ -16,7 +16,6 @@ flow.on_event("invoice.created")      # event pushed through the API or CLI
 
 ```sh
 vetflow timeline <run>                      # Gantt of the run in the terminal
-vetflow stats <flow> [--since 30d]          # evaluation over many runs
 vetflow identity init                       # create the user key in the OS keyring
 vetflow peer add <name> <public key>        # trust another daemon
 vetflow peer list | remove <name>
@@ -25,17 +24,6 @@ vetflow peer list | remove <name>
 Task logs, filters in `vetflow runs`, `prune`, `approve`, `reject`,
 `verify` and `replay` already work, see
 [Watching and steering runs](../cli.md).
-
-## Evaluation
-
-`vetflow stats` will aggregate the runs of a flow, per task.
-
-- success, failure and skip rates
-- verifier rejection rate and how often `repair` fixed it
-- duration percentiles (p50, p95), with queue time separated from run time
-- cache hit ratio
-- tokens and cost per run
-- the critical path, the chain of tasks that set the total duration
 
 ## Terminal UI and web page
 

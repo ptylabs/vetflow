@@ -167,6 +167,35 @@ The reason of a retry carries the error of the attempt that failed, as in
 failure carries the last error. States are described in
 [Tasks and flows](tasks.md#task-states).
 
+## How a flow does over time
+
+One run says little about whether a verifier or a prompt is any good. `vetflow
+stats` puts the runs of a flow together, all of them or those of the last days.
+
+```text
+$ vetflow stats summaries --since 30d
+news/summaries  212 runs, 205 succeeded, 7 failed
+half of them took up to 41.2s, and 95% up to 1m58s
+the calls to models used 918204 tokens and cost 3.1210
+
+TASK       OK   FAILED  SKIPPED  CACHED  RETRIES  REJECTED  RECOVERED  P50    P95    CRITICAL  TOKENS  COST
+fetch      212  -       -        64      9        -         -          1.1s   4.0s   4%        -       -
+summarize  205  7       -        -       58       49        42         18.3s  52.7s  91%       918204  3.1210
+publish    205  -       7        -       -        -         -          240ms  410ms  1%        -       -
+```
+
+`REJECTED` counts the tasks whose output a verifier turned down at least once,
+and `RECOVERED` those of them that succeeded in the end, after a retry or a
+repair. `P50` and `P95` are the times that half and 95% of the attempts stayed
+under, without their verifiers. `CRITICAL` is the part of the time that the runs
+spent waiting for that task, so making a task with a small one faster changes
+little. It follows each run back from the last task to end, each time to the
+last one that had ended before.
+
+The instances of a mapped task count one by one. Runs that have not ended and
+replays are left out. It needs no key, since it only reads metadata, and a column
+that no task has anything for is not shown. `--json` has every figure.
+
 ## What a task wrote
 
 A task writes to its log with `vf.log` in Python or `ctx.log` in Rust, one
@@ -395,6 +424,7 @@ vetflow backfill <flow> --from DAY --to DAY [--every 1d] [--parallel N] [--force
 vetflow flows                               # flows that running processes serve
 vetflow schedules [--restart <flow>]        # every schedule, with why those that ended did
 vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # list runs, newest first
+vetflow stats <flow> [--since 30d] [--project P]  # how its tasks do over many runs
 vetflow show <run>                          # tasks of a run with states and times
 vetflow watch [<run>]                       # follow a run live until it ends
 vetflow task <run>/<task>                   # one task: history, steps, verdicts, output
