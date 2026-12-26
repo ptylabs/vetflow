@@ -38,6 +38,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Task logs | `ctx.log` | `vf.log` |
 | Programs as tasks, with the `process` runner | `Task::process` | [`vf.process`](programs.md), behind `vetflow shim` |
 | [Tasks on another machine](workers.md) | `Task::on`, `Daemon::workers` and `Worker` | `on` on the task, `workers` of `vf.serve` and `vf.work` |
+| [List of workers](workers.md#which-machines-there-are) | `Store::workers`, `retire_worker` and `return_worker` | `vetflow workers` |
 | Limits on the files and the network of a program | `Process::allow` | `vf.allow` |
 | WebAssembly components as tasks | `Task::wasm`, with the `wasm` feature | [`vf.wasm`](programs.md) |
 | A long function that [stops early](tasks.md#stopping-a-long-function) once it is cancelled | `ctx.cancel` | `ctx.cancelled` |

@@ -279,6 +279,8 @@ Control plane on top of it:
   read and nothing else of the store. It reads the secrets of those tasks itself, so
   they never go over the network, and takes them out of what it sends back. Whoever
   has the key of a worker decides what its tasks return, so a verifier is worth having.
+  With `--takes` it only gets the tasks of the names it was given, so a stolen key does
+  not open the rest.
 - An HTTP API for external tools, if added, uses mutual TLS (rustls).
 - Roles: `viewer` (metadata), `reader` (content), `operator` (pause, cancel,
   retry), `approver` (approval gates), bound to the identity key. A viewer is served

@@ -137,6 +137,14 @@ async fn each_one_does_on_the_other_machine_what_they_were_allowed() {
         "{why}"
     );
 
+    guest.ok(&["--host", "work", "workers"]);
+    let out = guest.run(&["--host", "work", "workers", "--retire", "bob"]);
+    assert!(
+        error(&out).contains("needs the role operator"),
+        "{}",
+        error(&out)
+    );
+
     owner.ok(&["remote", "allow", "ann", &key, "--role", "reader"]);
     let shown = guest.json(&["--host", "work", "task", &format!("{run}/read")]);
     assert_eq!(shown["output"], "a private letter");
@@ -230,13 +238,18 @@ fn a_name_and_a_key_are_checked_before_they_are_kept() {
         vec!["remote", "allow", "ann", "not a key"],
         vec!["remote", "allow", "an/n", &key],
         vec!["remote", "allow", "ann", &key, "--role", "king"],
+        vec!["remote", "allow", "ann", &key, "--takes", "gpu"],
         vec!["remote", "deny", "nobody"],
         vec!["--host", "nowhere", "runs"],
         vec!["--host", "nowhere", "prune", "--older-than", "1d"],
     ] {
         assert!(!user.run(&bad).status.success(), "{bad:?}");
     }
-    user.ok(&["remote", "allow", "ann", &key]);
+    user.ok(&[
+        "remote", "allow", "ann", &key, "--role", "worker", "--takes", "gpu",
+    ]);
+    let ann = &user.json(&["remote"])["allowed"]["ann"];
+    assert_eq!(ann["takes"], json!(["gpu"]));
     let twice = user.run(&["remote", "allow", "bob", &key]);
     assert!(error(&twice).contains("ann already has that key"));
 }

@@ -52,7 +52,7 @@ vetflow register --name remote -- vetflow remote serve --listen 0.0.0.0:8401
 | --- | --- |
 | `viewer` | States, times, history and costs, without any content. This is what you get without `--role`. |
 | `reader` | Parameters, outputs, logs and the reasons of failures. |
-| `operator` | Starting, pausing, resuming, cancelling, retrying and replaying runs, backfills and events. |
+| `operator` | Starting, pausing, resuming, cancelling, retrying and replaying runs, backfills, events and retiring workers. |
 | `approver` | Approving and rejecting what waits for a person. |
 | `worker` | Running tasks with [`vf.work`](workers.md), and nothing else on this list. |
 

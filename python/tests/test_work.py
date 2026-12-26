@@ -159,6 +159,17 @@ def test_a_worker_that_stops_leaves_its_task_to_another(
         assert json.loads(text)["output"] == "home fast 0.9 home"
         assert (tmp_path / "calls").read_text() == "call\n"
         assert "training with [redacted]" in log()
+        if how == "turned off":
+            # What it may take changes while it is connected.
+            allow = ("remote", "allow", "fast", fast.key(), "--role", "worker")
+            home.vetflow(*allow, "--takes", "cpu")
+
+            def takes_nothing() -> bool:
+                text = home.vetflow("--store", store, "--json", "workers")
+                workers = {worker["name"]: worker for worker in json.loads(text)}
+                return workers["fast"]["takes"] == []
+
+            wait_until("fast to have no work", takes_nothing)
         second.send_signal(signal.SIGTERM)
         assert second.wait(20) == 0
     finally:

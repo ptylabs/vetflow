@@ -23,6 +23,7 @@ mod verify;
 mod view;
 mod watch;
 mod web;
+mod workers;
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -149,6 +150,17 @@ enum Command {
         /// Only those of this project.
         #[arg(long)]
         project: Option<String>,
+    },
+    /// The machines that run tasks for the daemons of this store, with what each one
+    /// is running.
+    Workers {
+        /// Give this worker no more tasks, to turn it off once it has finished those
+        /// it has.
+        #[arg(long, value_name = "NAME", conflicts_with = "give_back")]
+        retire: Option<String>,
+        /// Give tasks again to a worker that was retired.
+        #[arg(long = "return", value_name = "NAME", id = "give_back")]
+        give_back: Option<String>,
     },
     /// List runs, newest first.
     Runs {
@@ -581,6 +593,11 @@ fn run(cli: &Cli) -> Result {
         Command::Schedules { restart, project } => {
             run::schedules(&store, restart.as_deref(), project.as_deref(), cli.json)
         }
+        Command::Workers { retire, give_back } => match (retire, give_back) {
+            (Some(name), _) => workers::retire(&store, name, cli.json),
+            (None, Some(name)) => workers::give_back(&store, name, cli.json),
+            (None, None) => workers::list(&store, cli.json),
+        },
         Command::Export { run } => export(&store, run, cli.json),
         Command::Timeline { run, all } => timeline::timeline(&store, run, *all, cli.json),
         Command::Stats {
@@ -819,6 +836,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let step_usage = store.step_usage(&run_id)?;
     let mut budgets = store.budgets(&run_id)?;
     let pool_waits = store.pool_waits(&run_id)?;
+    let worker_waits = store.worker_waits(&run_id)?;
     if json {
         let dependencies = store.dependencies(&run_id)?;
         let out = serde_json::json!({
@@ -826,6 +844,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
             "content": content, "replay": info.replay, "run": run_row, "tasks": tasks, "verdicts": verdicts,
             "dependencies": dependencies,
             "step_usage": step_usage, "budgets": budgets, "pool_waits": pool_waits,
+            "worker_waits": worker_waits,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
@@ -908,6 +927,10 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
             "\n{} has waited {waited} for its turn in the pool {}",
             wait.task, wait.pool
         );
+    }
+    for wait in &worker_waits {
+        let waited = output::duration(now.saturating_sub(wait.since));
+        println!("\n{} has waited {waited} for {}", wait.task, wait.needs);
     }
     if !step_usage.is_empty() {
         let tokens: u64 = step_usage.values().map(view::tokens).sum();

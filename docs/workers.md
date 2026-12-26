@@ -37,12 +37,15 @@ On the server, let the other machine in as a worker and tell `vf.serve` where to
 wait for it.
 
 ```sh
-vetflow remote allow desktop 5f1c...e2 --role worker
+vetflow remote allow desktop 5f1c...e2 --role worker --takes gpu
 ```
 
 ```python
 vf.serve([flow], workers="0.0.0.0:8402")
 ```
+
+`--takes gpu` keeps that machine to those tasks, whatever it asks for. Without it, it can
+take the ones of any name.
 
 On the machine with the GPU, remember the server and leave `vf.work` running, with the
 same flow.
@@ -73,6 +76,29 @@ Cancelling the run stops the function there too.
 `vetflow show` has a column with the worker of each task, and `vetflow task` tells which
 one had each attempt.
 
+## Which machines there are
+
+`vetflow workers` lists the ones that have connected, with the tasks they take and what
+each one is running. One that is not there any more says `gone`, with the last time it was
+seen.
+
+```text
+WORKER   STATE  SLOTS  TAKES  DAEMON        SEEN                 RUNNING
+desktop  busy   1/1    gpu    0.0.0.0:8402  2026-12-26 09:14:02  01KDCN3T5W8QZ6H2M4V7XB9RAE/train
+```
+
+To turn a machine off without losing what it is doing, retire it first.
+
+```sh
+vetflow workers --retire desktop
+```
+
+It finishes the task it has and gets no more. Once the list says `retired` rather than
+`retiring`, it can be turned off. `vetflow workers --return desktop` gives it tasks
+again, and until then it stays retired, also after it restarts.
+
+## Secrets
+
 The secrets of the task are read on the worker, from its own environment, files or
 keyring. The server does not need to have them, and they are taken out of what the
 task returns or logs before that leaves the machine.
@@ -80,14 +106,14 @@ task returns or logs before that leaves the machine.
 ## When something goes wrong
 
 - When no worker is free, the task waits as `pending`. That does not count against its
-  timeout, and its log says what it is waiting for.
+  timeout, and both `vetflow show` and its log say what it is waiting for.
 - When a worker is turned off or stops answering for 30 seconds, the task
   starts again on the next one. The steps that had finished are not repeated. The first two
   workers that a task loses do not count as a failure. From the third on they do,
   since the task may be what brings them down.
 - `vetflow remote deny` takes a worker out, and what it was running goes to another.
 - The code of the tasks does not travel, so both machines need the same one. A worker
-  whose function is different is left without that task, and the log says so.
+  whose function is different is left without that task, and `vetflow show` names it.
 
 ## Limits
 

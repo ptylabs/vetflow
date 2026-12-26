@@ -1,6 +1,7 @@
 //! The SQLite store. Its format is in `schema.rs`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -19,6 +20,7 @@ use crate::remote::{Identity, PublicKey};
 use crate::schedule::{Anchor, Ends, Next};
 use crate::sign::{self, Doubt, ReasonKey, Request, SignedRequest, Signers, Unproven};
 use crate::verify::{NewVerdict, Usage, Verdict, VerdictEntry};
+use crate::workers::Present;
 use crate::{
     Error, Overlap, Replay, ReplayInfo, RunState, Schedule, TaskState, events, files, pool, schema,
 };
@@ -218,6 +220,34 @@ pub struct ServedFlow {
     pub flow: String,
     /// When its next schedule fires, in Unix milliseconds.
     pub next_run: Option<i64>,
+}
+
+/// A machine that runs tasks for a daemon, as [`Store::workers`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct WorkerEntry {
+    pub name: String,
+    /// Where its daemon waits for workers.
+    pub address: String,
+    /// The names of the tasks it takes.
+    pub takes: Vec<String>,
+    /// How many tasks it can run at once, 0 when it is not connected.
+    pub slots: u32,
+    /// The tasks it is running now for any daemon, as `<run>/<task>`.
+    pub running: Vec<String>,
+    /// When its daemon last had it, in Unix milliseconds.
+    pub seen_at: i64,
+    /// Whether it gets no more tasks.
+    pub retired: bool,
+}
+
+/// A task that is ready and has no worker that can run it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct WorkerWait {
+    pub task: String,
+    /// The worker it waits for, such as "a worker with `gpu`".
+    pub needs: String,
+    /// When it began to wait, in Unix milliseconds.
+    pub since: i64,
 }
 
 /// A schedule of a flow, as [`Store::schedules`] lists it.
@@ -730,6 +760,156 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Notes the workers that the daemon at `address` has until `ttl` from now. Those it
+    /// had before stay with no slots and the time when it last had them.
+    pub(crate) fn has_workers(
+        &mut self,
+        address: SocketAddr,
+        present: &[Present],
+        ttl: Duration,
+    ) -> Result<(), Error> {
+        let mut workers: BTreeMap<&str, (BTreeSet<&String>, u32)> = BTreeMap::new();
+        for one in present {
+            let (takes, slots) = workers.entry(&one.name).or_default();
+            takes.extend(&one.takes);
+            *slots += 1;
+        }
+        let address = address.to_string();
+        let now = now_ms();
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE workers SET slots = 0 WHERE address = ?1",
+            [&address],
+        )?;
+        for (name, (takes, slots)) in workers {
+            tx.execute(
+                "INSERT OR REPLACE INTO workers
+                     (name, address, takes, slots, seen_at, lease_until)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    name,
+                    address,
+                    json!(takes).to_string(),
+                    slots,
+                    now,
+                    now.saturating_add(millis(ttl))
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The workers that have connected to any daemon, also those that are gone.
+    pub fn workers(&self) -> Result<Vec<WorkerEntry>, Error> {
+        let mut running: HashMap<String, Vec<String>> = HashMap::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT t.actor, t.run_id || '/' || t.task FROM active_runs a
+             JOIN transitions t ON t.run_id = a.run_id
+             WHERE t.state = 'running' AND t.actor LIKE 'worker:%'
+               AND t.seq = (SELECT MAX(seq) FROM transitions l
+                            WHERE l.run_id = t.run_id AND l.task = t.task)
+             ORDER BY t.seq",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
+        for row in rows {
+            let (actor, task) = row?;
+            let name = actor.trim_start_matches("worker:").to_owned();
+            running.entry(name).or_default().push(task);
+        }
+        let retired = self.retired_workers()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT name, address, takes,
+                    CASE WHEN lease_until > ?1 THEN slots ELSE 0 END, seen_at
+             FROM workers ORDER BY name, address",
+        )?;
+        let rows = stmt.query_map([now_ms()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get(1)?,
+                r.get::<_, String>(2)?,
+                r.get(3)?,
+                r.get(4)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (name, address, takes, slots, seen_at) = row?;
+            Ok(WorkerEntry {
+                running: running.get(&name).cloned().unwrap_or_default(),
+                retired: retired.contains(&name),
+                takes: serde_json::from_str(&takes)?,
+                name,
+                address,
+                slots,
+                seen_at,
+            })
+        })
+        .collect()
+    }
+
+    pub(crate) fn retired_workers(&self) -> Result<Vec<String>, Error> {
+        let mut stmt = self.conn.prepare("SELECT name FROM retired_workers")?;
+        let names = stmt.query_map([], |r| r.get(0))?;
+        Ok(names.collect::<Result<_, _>>()?)
+    }
+
+    /// Gives the worker called `name` no more tasks, so that it can be turned off once it
+    /// has finished those it has. False when it was retired already.
+    pub fn retire_worker(&self, name: &str, actor: &str) -> Result<bool, Error> {
+        let retired = self.conn.execute(
+            "INSERT OR IGNORE INTO retired_workers (name, actor, at) VALUES (?1, ?2, ?3)",
+            params![name, actor, now_ms()],
+        )?;
+        Ok(retired > 0)
+    }
+
+    /// Gives tasks again to a worker that was retired. False when it was not.
+    pub fn return_worker(&self, name: &str) -> Result<bool, Error> {
+        let returned = self
+            .conn
+            .execute("DELETE FROM retired_workers WHERE name = ?1", [name])?;
+        Ok(returned > 0)
+    }
+
+    /// Notes that a task waits for a worker, since now or since it was first noted.
+    pub(crate) fn needs_worker(&self, run_id: &str, task: &str, needs: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO worker_waits (run_id, task, needs, since) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT DO UPDATE SET needs = excluded.needs",
+            params![run_id, task, needs, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn has_worker(&self, run_id: &str, task: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "DELETE FROM worker_waits WHERE run_id = ?1 AND task = ?2",
+            [run_id, task],
+        )?;
+        Ok(())
+    }
+
+    /// The tasks of a run that wait for a worker, those that have waited longest first.
+    pub fn worker_waits(&self, run_id: &str) -> Result<Vec<WorkerWait>, Error> {
+        // One that was cancelled while it waited does not wait any more.
+        let mut stmt = self.conn.prepare(
+            "SELECT task, needs, since FROM worker_waits w
+             WHERE run_id = ?1 AND NOT EXISTS
+                 (SELECT 1 FROM transitions t
+                  WHERE t.run_id = w.run_id AND t.task = w.task AND t.state <> 'pending'
+                    AND t.at >= w.since)
+             ORDER BY since, task",
+        )?;
+        let waits = stmt.query_map([run_id], |r| {
+            Ok(WorkerWait {
+                task: r.get(0)?,
+                needs: r.get(1)?,
+                since: r.get(2)?,
+            })
+        })?;
+        Ok(waits.collect::<Result<_, _>>()?)
     }
 
     /// Creates the run that replays the finished run `run_id`, with the same
@@ -4058,5 +4238,22 @@ mod tests {
             },
         );
         assert_eq!(doubt(&ended, &run), Some(Doubt::Forged));
+    }
+
+    #[test]
+    fn the_workers_of_a_daemon_that_died_are_gone() {
+        let mut store = Store::open(":memory:").unwrap();
+        let address = "127.0.0.1:8402".parse().unwrap();
+        let ann = |takes: &str| Present {
+            name: "ann".into(),
+            takes: vec![takes.into()],
+        };
+        let slots = |store: &Store| store.workers().unwrap()[0].slots;
+        let two = [ann("gpu"), ann("cpu")];
+        store.has_workers(address, &two, TTL).unwrap();
+        assert_eq!(slots(&store), 2);
+        assert_eq!(store.workers().unwrap()[0].takes, ["cpu", "gpu"]);
+        store.has_workers(address, &two, Duration::ZERO).unwrap();
+        assert_eq!(slots(&store), 0);
     }
 }

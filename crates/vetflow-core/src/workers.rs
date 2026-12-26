@@ -11,7 +11,7 @@
 //! up, so a task whose attempt is over is stopped there, and one whose worker is lost
 //! starts again on another.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc as std_mpsc};
 use std::time::Duration;
@@ -156,8 +156,29 @@ struct Inner {
     /// Instead of those of the user.
     given: Option<(Arc<Identity>, Known)>,
     idle: Mutex<Vec<Idle>>,
+    /// One for each connection, busy or not.
+    present: Mutex<Vec<Present>>,
     /// Told when a worker becomes free.
     freed: Notify,
+}
+
+/// A connection of a worker, which is one of the tasks it can run at once.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Present {
+    pub name: String,
+    pub takes: Vec<String>,
+}
+
+/// Takes the connection off the list however it ends.
+struct Leaves<'a>(&'a Workers, Present);
+
+impl Drop for Leaves<'_> {
+    fn drop(&mut self) {
+        let mut present = self.0.lock_present();
+        if let Some(position) = present.iter().position(|one| *one == self.1) {
+            present.remove(position);
+        }
+    }
 }
 
 /// A worker with nothing to do.
@@ -235,6 +256,7 @@ impl Workers {
             silence,
             given,
             idle: Mutex::default(),
+            present: Mutex::default(),
             freed: Notify::new(),
         }))
     }
@@ -290,7 +312,14 @@ impl Workers {
 
     /// Whether nobody has taken that right away since it came in.
     fn may_work(&self, key: &PublicKey) -> bool {
-        self.guest(key).is_ok_and(|guest| guest.is_some())
+        self.may_take(key, &[])
+    }
+
+    /// Whether it may still work, on all of these.
+    fn may_take(&self, key: &PublicKey, labels: &[String]) -> bool {
+        self.guest(key).is_ok_and(|guest| {
+            guest.is_some_and(|(_, guest)| labels.iter().all(|label| guest.may_take(label)))
+        })
     }
 
     /// Talks to one worker while it has nothing to do, and lends its connection to
@@ -298,16 +327,29 @@ impl Workers {
     async fn attend(&self, stream: TcpStream, identity: &Identity) -> Result<(), Error> {
         let gone = |err: ChannelError| Error::Remote(err.to_string());
         let late = |_| Error::Remote("it did not say hello in time".into());
-        let known = |key: &PublicKey| Some((*key, self.guest(key).ok()??.0));
-        let (mut channel, (key, name)) = timeout(HELLO, remote::accept(stream, identity, known))
-            .await
-            .map_err(late)?
-            .map_err(gone)?;
+        let known = |key: &PublicKey| Some((*key, self.guest(key).ok()??));
+        let (mut channel, (key, (name, guest))) =
+            timeout(HELLO, remote::accept(stream, identity, known))
+                .await
+                .map_err(late)?
+                .map_err(gone)?;
         let joined = timeout(HELLO, channel.recv()).await.map_err(late)?;
-        let Some(Word::Join { takes, tasks }) = joined.map_err(gone)? else {
+        let Some(Word::Join { mut takes, tasks }) = joined.map_err(gone)? else {
             return Err(Error::Remote(format!("{name} did not say what it takes")));
         };
+        for label in takes.extract_if(.., |label| !guest.may_take(label)) {
+            tracing::warn!(
+                worker = name,
+                "it asks for tasks of `{label}`, which it may not take"
+            );
+        }
         tracing::info!(worker = name, ?takes, "worker connected");
+        let present = Present {
+            name: name.clone(),
+            takes: takes.clone(),
+        };
+        self.lock_present().push(present.clone());
+        let _leaves = Leaves(self, present);
         let tasks = Arc::new(tasks);
         loop {
             let (ask, asked) = oneshot::channel();
@@ -318,7 +360,9 @@ impl Workers {
                 tasks: Arc::clone(&tasks),
                 ask,
             });
-            let waited = self.idle_until_asked(&mut channel, asked, &key).await;
+            let waited = self
+                .idle_until_asked(&mut channel, asked, &key, &takes)
+                .await;
             let Some(lend_to) = waited else {
                 self.idle().retain(|idle| !idle.ask.is_closed());
                 tracing::info!(worker = name, "worker gone");
@@ -343,6 +387,7 @@ impl Workers {
         channel: &mut Channel,
         mut asked: oneshot::Receiver<oneshot::Sender<Lent>>,
         key: &PublicKey,
+        takes: &[String],
     ) -> Option<oneshot::Sender<Lent>> {
         let mut pulse = Pulse::new(self.0.silence);
         loop {
@@ -354,12 +399,22 @@ impl Workers {
                     _ => return None,
                 },
                 () = pulse.beat() => {
-                    if !self.may_work(key) || !pulse.send(channel).await {
+                    if !self.may_take(key, takes) || !pulse.send(channel).await {
                         return None;
                     }
                 }
             }
         }
+    }
+
+    fn lock_present(&self) -> MutexGuard<'_, Vec<Present>> {
+        let present = self.0.present.lock();
+        present.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The connections that there are now.
+    pub(crate) fn present(&self) -> Vec<Present> {
+        self.lock_present().clone()
     }
 
     fn idle(&self) -> MutexGuard<'_, Vec<Idle>> {
@@ -371,21 +426,28 @@ impl Workers {
         self.0.freed.notify_waiters();
     }
 
-    /// A free worker that takes `label` and has the same task, or why there is none.
-    pub(crate) fn find(&self, label: &str, task: &WantedTask<'_>) -> Result<Placed, String> {
+    /// A free worker that takes `label`, has the same task and is not in `retired`, or
+    /// which one is missing, in words.
+    pub(crate) fn find(
+        &self,
+        label: &str,
+        task: &WantedTask<'_>,
+        retired: &[String],
+    ) -> Result<Placed, String> {
         let mut idle = self.idle();
-        let mut why = "waits for a worker";
+        let mut outdated = BTreeSet::new();
         let mut position = 0;
         while let Some(worker) = idle.get(position) {
             position += 1;
-            if !worker.takes.iter().any(|takes| takes == label) {
+            let takes_it = worker.takes.iter().any(|takes| takes == label);
+            if !takes_it || retired.contains(&worker.name) {
                 continue;
             }
             let Some(id) = worker.tasks.iter().find(|id| task.is(id)).cloned() else {
                 continue;
             };
             if id.version != task.version {
-                why = "waits for a worker that has the same version of it";
+                outdated.insert(worker.name.clone());
                 continue;
             }
             position -= 1;
@@ -401,7 +463,15 @@ impl Workers {
                 });
             }
         }
-        Err(format!("{why} with `{label}`"))
+        let mut needs = format!("a worker with `{label}`");
+        if !outdated.is_empty() {
+            let outdated: Vec<String> = outdated.into_iter().collect();
+            needs += &format!(
+                " and the same version of the task, which {} should get",
+                outdated.join(" and ")
+            );
+        }
+        Err(needs)
     }
 
     /// Runs one attempt on that worker.
