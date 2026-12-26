@@ -14,7 +14,7 @@ layers, each useful alone, using only well-established cryptography.
 | Process metadata | A secret passed in `argv` is visible to any user through `ps` |
 | Telemetry | Traces exported with task inputs and outputs |
 | Untrusted code | An agent, a prompt injection or generated code sends data out |
-| Impersonation | A process injects messages, or poses as a runner, the daemon or a peer |
+| Impersonation | A process injects messages, or poses as a runner or as another machine |
 | Control plane | Someone reaches the daemon and cancels, approves or reads runs |
 | Tampering | History or approvals are edited after the fact |
 | Supply chain | A compromised dependency or release artefact |
@@ -214,8 +214,7 @@ the `snow` crate.
 | Channel | Initiator | Responder | Static keys |
 | --- | --- | --- | --- |
 | Runner | `process` or `container` task | Engine | Engine key per run; task proves itself with an attempt token |
-| CLI | CLI | Daemon | User identity key; daemon key pinned on first use |
-| Peer | Daemon | Daemon | Both pinned with `vetflow peer add`, like WireGuard peers |
+| Remote | `vetflow --host` | `vetflow remote serve` | One per user, each known beforehand by the other side |
 
 Runner handshake:
 
@@ -256,11 +255,16 @@ stdin and stdout.
 
 Control plane on top of it:
 
-- The daemon listens on a Unix socket owned by its user by default; remote
-  access uses the same handshake with pinned keys.
+- [`vetflow remote serve`](remote.md) gives other machines the commands of the CLI
+  over the same handshake, with a pinned key on each side. It only listens where it
+  is told to.
 - An HTTP API for external tools, if added, uses mutual TLS (rustls).
 - Roles: `viewer` (metadata), `reader` (content), `operator` (pause, cancel,
-  retry), `approver` (approval gates), bound to the identity key.
+  retry), `approver` (approval gates), bound to the identity key. A viewer is served
+  by a process that never reads the master key.
+- An unknown or revoked key gets no answer. Someone who recorded the first message of
+  a known one can send it again and get an answer, but cannot read it, and nothing
+  runs until the next message, which needs the key.
 
 ### 9. Supply chain
 
@@ -295,7 +299,7 @@ cryptography.
 | 2. Verification | Encryption at rest, crypto-shredding, hash-chained history |
 | 3. Dependencies | Data labels and policies |
 | 4. Agents | `wasm` runner capabilities, egress allowlists, Landlock |
-| 5. Operations | CLI and peer handshakes, identities and roles, signed approvals |
+| 5. Operations | Commands from another machine with identities and roles, signed approvals |
 
 The milestone 1 items are cheap but fix the store, journal and runner protocol
 formats, so they cannot be added later without breaking them.
