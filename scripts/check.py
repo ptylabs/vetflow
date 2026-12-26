@@ -1,10 +1,11 @@
 """Runs every check a change has to pass, the same way locally and in CI.
 
-    python3 scripts/check.py [rust | deny | python | installed | spec | docs] ...
+    python3 scripts/check.py [group] ...
 
-With no group it runs them all. It stops at the first command that fails and
-exits with its code. CI runs one group per job, and the pre-push hook in
-.githooks runs them all, so a push that would fail CI never leaves the machine.
+The groups are the keys of `CHECKS`. With no group it runs them all. It stops
+at the first command that fails and exits with its code. CI runs one group per
+job, and the pre-push hook in .githooks runs them all, so a push that would
+fail CI never leaves the machine.
 """
 
 import os
@@ -112,6 +113,9 @@ CHECKS = {
     ],
     "spec": [
         [sys.executable, "scripts/check_spec.py"],
+    ],
+    "semver": [
+        [sys.executable, "scripts/check_semver.py"],
     ],
     "docs": [
         ["uvx", "typos@1.53.0"],
