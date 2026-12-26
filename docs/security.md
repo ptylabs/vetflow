@@ -267,6 +267,9 @@ Control plane on top of it:
 - Roles: `viewer` (metadata), `reader` (content), `operator` (pause, cancel,
   retry), `approver` (approval gates), bound to the identity key. A viewer is served
   by a process that never reads the master key.
+- The key of a user is an Ed25519 key, and the X25519 key of the handshake comes from
+  it. So one public key is enough to know someone, both to talk to them and to check
+  what they sign once approvals are signed.
 - An unknown or revoked key gets no answer. Someone who recorded the first message of
   a known one can send it again and get an answer, but cannot read it, and nothing
   runs until the next message, which needs the key.
