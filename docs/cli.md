@@ -195,6 +195,28 @@ is the feedback of the task.
 The list has the newest 500 runs. For older ones use `vetflow runs` with its
 filters.
 
+## On a web page
+
+`vetflow ui` shows the same on a web page, with the list of runs, the tasks of
+each with the time they ran, and the history, steps, verdicts, output and log of a
+task. It prints the address to open.
+
+```text
+$ vetflow ui
+http://127.0.0.1:8400/?key=5b0c1f8e2a9d47c36e10b7f4d8a2c915
+only this machine can open it, and only with that key. ctrl-c stops it
+```
+
+![A run with a retried task and another that waits for approval](images/ui-run.png)
+
+The page only reads, and stays up to date while it is open. It shows what tasks
+returned, which the store keeps encrypted, so it never listens on the network and
+asks for the key, which is another one each time and keeps out other users of the
+same machine. To see it from another computer, forward the port with
+`ssh -L 8400:127.0.0.1:8400 <machine>` and open the same address there.
+
+`--port` changes the port, and `--port 0` takes any that is free.
+
 ## Where the time went
 
 `vetflow timeline` draws the tasks of a run as bars, to see what ran together
@@ -213,7 +235,8 @@ report                                            ██████████
 
 A light bar is an attempt that failed or had its output rejected, so here
 `prices` was tried twice, with the wait before the retry in between. The time on
-the right adds up the attempts. As in `vetflow show`, `--all` draws every instance
+the right adds up the attempts. The scale stops while the run is paused
+or waiting. As in `vetflow show`, `--all` draws every instance
 of a large mapped task.
 
 ## How a flow does over time
@@ -478,6 +501,7 @@ vetflow runs [--project P] [--flow F] [--state S] [--since 2d] [--limit N]  # li
 vetflow timeline <run> [--all]              # its tasks as bars over time
 vetflow stats <flow> [--since 30d] [--project P]  # how its tasks do over many runs
 vetflow show <run>                          # tasks of a run with states and times
+vetflow ui [--port N]                       # the same on a web page of this machine
 vetflow top                                 # runs and tasks on the whole terminal
 vetflow watch [<run>]                       # follow a run live until it ends
 vetflow task <run>/<task>                   # one task: history, steps, verdicts, output

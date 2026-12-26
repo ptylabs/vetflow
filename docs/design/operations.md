@@ -23,6 +23,5 @@ Task logs, filters in `vetflow runs`, `prune`, `approve`, `reject`,
 
 ## Web page
 
-[`vetflow top`](../cli.md#the-whole-terminal) shows the runs in a terminal. A
-read-only web page with the same information is tracked in
-[#65](https://github.com/ptylabs/vetflow/issues/65).
+[`vetflow ui`](../cli.md#on-a-web-page) only reads. To pause, cancel, retry or
+approve from it, it needs to know who is asking first.
