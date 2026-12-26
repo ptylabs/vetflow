@@ -175,17 +175,11 @@ mod tests {
     use super::*;
 
     fn entry(task: &str, state: &str, at: i64) -> HistoryEntry {
-        HistoryEntry {
-            seq: at,
-            task: Some(task.into()),
-            attempt: 1,
-            state: state.into(),
-            reason: None,
-            actor: "scheduler".into(),
-            output: None,
-            labels: Vec::new(),
-            at,
-        }
+        let entry = serde_json::json!({
+            "seq": at, "task": task, "attempt": 1, "state": state, "actor": "scheduler",
+            "labels": [], "at": at,
+        });
+        serde_json::from_value(entry).unwrap()
     }
 
     #[test]

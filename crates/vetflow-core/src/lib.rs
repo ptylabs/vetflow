@@ -87,6 +87,7 @@ pub use workers::{Worker, Workers};
 
 /// Errors of the engine and the store. A failed task is a task state, not an error.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error("invalid flow {0}")]
     InvalidFlow(String),

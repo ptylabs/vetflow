@@ -110,6 +110,7 @@ pub(crate) const MAX_NESTING: usize = 127;
 
 /// A request written by any process and applied by the one running the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Control {
     /// Running tasks finish, no new ones start.
     Pause,
@@ -173,6 +174,7 @@ pub(crate) struct ControlRequest {
 
 /// Last known state of a task in a run.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[non_exhaustive]
 pub struct TaskSnapshot {
     pub task: String,
     pub state: TaskState,
@@ -182,6 +184,7 @@ pub struct TaskSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct RunInfo {
     pub project: String,
     pub flow: String,
@@ -193,6 +196,7 @@ pub struct RunInfo {
 /// can be read here. Its metadata always can.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "state", content = "why", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Content {
     Readable,
     /// The master key is not here, or it is not the one of this store.
@@ -203,6 +207,7 @@ pub enum Content {
 
 /// A project the supervisor starts by running `command` in its folder.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[non_exhaustive]
 pub struct RegisteredProject {
     pub name: String,
     pub folder: PathBuf,
@@ -213,6 +218,7 @@ pub struct RegisteredProject {
 
 /// A flow that some running daemon has.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
 pub struct ServedFlow {
     pub project: String,
     pub flow: String,
@@ -221,7 +227,8 @@ pub struct ServedFlow {
 }
 
 /// A machine that runs tasks for a daemon, as [`Store::workers`] lists it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct WorkerEntry {
     pub name: String,
     /// Where its daemon waits for workers.
@@ -240,6 +247,7 @@ pub struct WorkerEntry {
 
 /// A task that is ready and has no worker that can run it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
 pub struct WorkerWait {
     pub task: String,
     /// The worker it waits for, such as "a worker with `gpu`".
@@ -250,6 +258,7 @@ pub struct WorkerWait {
 
 /// A schedule of a flow, as [`Store::schedules`] lists it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
 pub struct ScheduleEntry {
     pub project: String,
     pub flow: String,
@@ -265,6 +274,7 @@ pub struct ScheduleEntry {
 
 /// What the supervisor last recorded about the process of a project.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[non_exhaustive]
 pub struct ProjectProcess {
     pub project: String,
     /// `running` or `restarting`.
@@ -278,6 +288,7 @@ pub struct ProjectProcess {
 
 /// Which runs [`Store::runs`] lists. `None` fields let every run through.
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct RunFilter<'a> {
     pub project: Option<&'a str>,
     pub flow: Option<&'a str>,
@@ -286,8 +297,40 @@ pub struct RunFilter<'a> {
     pub since: Option<i64>,
 }
 
+impl<'a> RunFilter<'a> {
+    pub fn project(self, project: impl Into<Option<&'a str>>) -> Self {
+        Self {
+            project: project.into(),
+            ..self
+        }
+    }
+
+    pub fn flow(self, flow: impl Into<Option<&'a str>>) -> Self {
+        Self {
+            flow: flow.into(),
+            ..self
+        }
+    }
+
+    pub fn state(self, state: impl Into<Option<RunState>>) -> Self {
+        Self {
+            state: state.into(),
+            ..self
+        }
+    }
+
+    /// Only runs created at this moment or later, in Unix milliseconds.
+    pub fn since(self, since: impl Into<Option<i64>>) -> Self {
+        Self {
+            since: since.into(),
+            ..self
+        }
+    }
+}
+
 /// What [`Store::prune`] deleted, or would delete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
 pub struct Pruned {
     pub runs: usize,
     pub blobs: usize,
@@ -295,6 +338,7 @@ pub struct Pruned {
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[non_exhaustive]
 pub struct RunSummary {
     pub id: String,
     pub project: String,
@@ -308,7 +352,8 @@ pub struct RunSummary {
     pub tolerated_failures: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct HistoryEntry {
     /// Position in the store; orders entries across tasks.
     pub seq: i64,

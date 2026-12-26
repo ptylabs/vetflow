@@ -414,11 +414,8 @@ impl PyStep {
     ) -> PyResult<()> {
         let step = self.step.lock().map_err(|_| step_is_over())?;
         let step = step.as_ref().ok_or_else(step_is_over)?;
-        step.ctx().record_usage(Usage {
-            input_tokens,
-            output_tokens,
-            cost,
-        });
+        step.ctx()
+            .record_usage(Usage::tokens(input_tokens, output_tokens).with_cost(cost));
         Ok(())
     }
 

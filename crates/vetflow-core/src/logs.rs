@@ -39,6 +39,7 @@ impl Logger {
 
 /// One saved log line, as [`crate::Store::logs`] returns it.
 #[derive(Debug, Clone, serde::Serialize)]
+#[non_exhaustive]
 pub struct LogEntry {
     /// Grows with each saved line, so a follower asks for the lines after the last one it has.
     pub seq: i64,

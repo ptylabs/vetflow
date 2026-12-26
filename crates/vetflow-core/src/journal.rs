@@ -59,6 +59,7 @@ pub(crate) struct SaveStep {
 
 /// One step as the store keeps it.
 #[derive(Debug, Clone, serde::Serialize)]
+#[non_exhaustive]
 pub struct StepEntry {
     pub seq: i64,
     pub attempt: u32,

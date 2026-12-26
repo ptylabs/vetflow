@@ -14,6 +14,7 @@ use crate::{Error, Interval, RunState};
 
 /// What a due schedule does while the flow still has an unfinished run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Overlap {
     /// Let that occurrence go.
     Skip,
@@ -51,6 +52,7 @@ enum When {
 
 /// How a run of another flow has to end to start one, for [`Schedule::after`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Outcome {
     Succeeded,
     Failed,

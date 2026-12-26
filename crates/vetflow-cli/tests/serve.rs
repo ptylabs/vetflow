@@ -59,10 +59,7 @@ fn first_run(manifests: &Path, store: &Path) -> RunSummary {
         let Ok(store) = Store::open(store) else {
             continue;
         };
-        let filter = RunFilter {
-            state: Some(RunState::Succeeded),
-            ..RunFilter::default()
-        };
+        let filter = RunFilter::default().state(RunState::Succeeded);
         // The first run, since under coverage each one leaves profiles in the
         // folder and the next would count them. They come newest first.
         if let Some(run) = store.runs(u32::MAX, filter).unwrap().pop() {

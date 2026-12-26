@@ -140,11 +140,7 @@ async fn program() {
         "steps" => {
             let plan: String = channel
                 .step("plan", "a trip", |step| async move {
-                    step.record_usage(Usage {
-                        input_tokens: 7,
-                        output_tokens: 1,
-                        cost: None,
-                    });
+                    step.record_usage(Usage::tokens(7, 1));
                     Ok(call("plan") + " " + &secrets["key"])
                 })
                 .await

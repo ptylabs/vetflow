@@ -550,12 +550,11 @@ fn run(cli: &Cli) -> Result {
             limit,
         } => {
             mention_older_stores(cli)?;
-            let filter = RunFilter {
-                project: project.as_deref(),
-                flow: flow.as_deref(),
-                state: *state,
-                since: since.map(ago),
-            };
+            let filter = RunFilter::default()
+                .project(project.as_deref())
+                .flow(flow.as_deref())
+                .state(*state)
+                .since(since.map(ago));
             runs(&store, filter, *limit, cli.json)
         }
         Command::Run {
@@ -778,6 +777,7 @@ fn unreadable(content: &Content) -> Option<String> {
         Content::NoKey(why) => Some(format!(
             "the content of this run is encrypted and cannot be read here: {why}"
         )),
+        _ => Some("the content of this run cannot be read".into()),
     }
 }
 

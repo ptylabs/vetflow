@@ -159,6 +159,7 @@ impl Signers {
 
 /// The first signature of a run that is missing or does not count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct Unproven {
     /// The transition that a person made, or none for the end of the run.
     pub transition: Option<i64>,
@@ -168,6 +169,7 @@ pub struct Unproven {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "why", content = "key", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Doubt {
     /// Nobody signed it.
     Unsigned,

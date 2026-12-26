@@ -42,6 +42,7 @@ const CHUNK: usize = MAX_FRAME - TAG - 1;
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ChannelError {
     #[error("{0}")]
     Io(#[from] std::io::Error),
@@ -62,6 +63,7 @@ impl From<snow::Error> for ChannelError {
 /// What travels once the handshake is done.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Message {
     /// Engine to task: everything the attempt needs.
     Start {

@@ -13,6 +13,7 @@ use crate::{Error, RunState, Store, TaskState};
 /// The runs of a flow that ended, taken together. Replays are left out, since they
 /// take their answers from another run.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[non_exhaustive]
 pub struct FlowStats {
     /// Those that ended, which the rest is about.
     pub runs: u32,
@@ -30,6 +31,7 @@ pub struct FlowStats {
 /// One task over the runs of [`FlowStats`]. The instances of a mapped or spawned
 /// task count one by one under its name.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[non_exhaustive]
 pub struct TaskStats {
     pub task: String,
     pub succeeded: u32,
@@ -57,6 +59,7 @@ pub struct TaskStats {
 
 /// In milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct Percentiles {
     pub p50: i64,
     pub p95: i64,
@@ -79,6 +82,7 @@ impl Percentiles {
 
 /// What the calls of the tasks and of their verifiers recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+#[non_exhaustive]
 pub struct UsageStats {
     pub input_tokens: u64,
     pub output_tokens: u64,

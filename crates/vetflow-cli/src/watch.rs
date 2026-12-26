@@ -134,7 +134,7 @@ fn draw(bar: &ProgressBar, task: &TaskRow, width: usize) {
         Some(TaskState::Skipped | TaskState::Cancelled) => {
             bar.set_style(still(INDENT, style("-").yellow().to_string()));
         }
-        Some(TaskState::Pending) | None => {
+        Some(_) | None => {
             bar.set_style(still(INDENT, style("·").dim().to_string()));
             text = style(text).dim().to_string();
         }

@@ -137,11 +137,7 @@ used up. This one uses `reqwest` and the Anthropic API.
                     .error_for_status()?
                     .json().await?;
                 let tokens = |field: &str| reply["usage"][field].as_u64().unwrap_or(0) as u32;
-                step.record_usage(Usage {
-                    input_tokens: tokens("input_tokens"),
-                    output_tokens: tokens("output_tokens"),
-                    cost: None,
-                });
+                step.record_usage(Usage::tokens(tokens("input_tokens"), tokens("output_tokens")));
                 Ok(reply["content"][0]["input"].clone())
             })
             .await?;

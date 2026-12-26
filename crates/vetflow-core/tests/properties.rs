@@ -239,7 +239,7 @@ fn expected(plans: &[Plan]) -> Vec<Expected> {
 fn expected_task(plan: &Plan) -> Expected {
     let allowed = match plan.on_reject {
         OnReject::Retry(n) | OnReject::Repair(n) => n,
-        OnReject::Abort | OnReject::Escalate => 0,
+        _ => 0,
     };
     let ends = |state, attempts, aborts| Expected {
         state,
@@ -472,7 +472,7 @@ fn check_history(plans: &[Plan], history: &[HistoryEntry]) -> Vec<TaskState> {
             rejections_used[i] += 1;
             let allowed = match plan.on_reject {
                 OnReject::Retry(n) | OnReject::Repair(n) => n,
-                OnReject::Abort | OnReject::Escalate => 0,
+                _ => 0,
             };
             assert!(rejections_used[i] <= allowed, "{task} ran again too often");
         }
@@ -572,16 +572,12 @@ fn the_history_check_catches_a_finished_task_that_runs_again() {
         any: false,
         sleep: 0,
     }];
-    let entry = |seq, state: &str, attempt| HistoryEntry {
-        seq,
-        task: Some(name(0)),
-        attempt,
-        state: state.into(),
-        reason: None,
-        actor: "scheduler".into(),
-        output: None,
-        labels: Vec::new(),
-        at: 0,
+    let entry = |seq: i64, state: &str, attempt: u32| -> HistoryEntry {
+        let entry = json!({
+            "seq": seq, "task": name(0), "attempt": attempt, "state": state,
+            "actor": "scheduler", "labels": [], "at": 0,
+        });
+        serde_json::from_value(entry).unwrap()
     };
     let history = vec![
         entry(1, "pending", 0),

@@ -104,6 +104,7 @@ impl fmt::Display for TaskError {
 }
 
 /// What a task body receives.
+#[non_exhaustive]
 pub struct TaskCtx {
     pub run_id: String,
     pub task: String,
@@ -257,6 +258,7 @@ pub(crate) type TaskFn = Arc<dyn Fn(TaskCtx) -> TaskFuture + Send + Sync>;
 
 /// When a task runs, given how its dependencies ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum RunIf {
     /// Every dependency succeeded.
     #[default]

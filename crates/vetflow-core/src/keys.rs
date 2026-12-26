@@ -132,6 +132,7 @@ pub(crate) fn run_context(run_id: &str) -> Vec<u8> {
 
 /// Where a store's master key is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KeyLocation {
     /// The OS keyring, under service `vetflow` and this account.
     Keyring(String),

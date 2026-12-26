@@ -2,7 +2,7 @@ mod common;
 
 use common::TempStore;
 use serde_json::{Value, json};
-use vetflow_core::{Engine, Error, Flow, Pruned, RunFilter, RunState, Store, Task, TaskError};
+use vetflow_core::{Engine, Error, Flow, RunFilter, RunState, Store, Task, TaskError};
 
 #[tokio::test]
 async fn history_lists_every_transition_in_order() {
@@ -107,14 +107,8 @@ async fn runs_lists_newest_first_and_filters_in_the_query() {
         let runs = s.runs(limit, filter).unwrap();
         runs.into_iter().map(|r| r.id).collect::<Vec<_>>()
     };
-    let flow = |name| RunFilter {
-        flow: Some(name),
-        ..RunFilter::default()
-    };
-    let failed = RunFilter {
-        state: Some(RunState::Failed),
-        ..RunFilter::default()
-    };
+    let flow = |name| RunFilter::default().flow(name);
+    let failed = RunFilter::default().state(RunState::Failed);
 
     assert_eq!(
         ids(10, RunFilter::default()),
@@ -127,21 +121,12 @@ async fn runs_lists_newest_first_and_filters_in_the_query() {
     assert_eq!(ids(10, failed), [a2.clone(), b1.clone()]);
     // The limit counts matching runs, so the newest failed run of `b` is
     // found even behind a newer run of `a`.
-    let failed_b = RunFilter {
-        flow: Some("b"),
-        ..failed
-    };
+    let failed_b = failed.flow("b");
     assert_eq!(ids(1, failed_b), [b1]);
-    let succeeded = RunFilter {
-        state: Some(RunState::Succeeded),
-        ..RunFilter::default()
-    };
+    let succeeded = RunFilter::default().state(RunState::Succeeded);
     assert_eq!(ids(10, succeeded), [a1]);
 
-    let since = |at| RunFilter {
-        since: Some(at),
-        ..failed
-    };
+    let since = |at| failed.since(at);
     assert_eq!(ids(10, since(0)).len(), 2);
     assert!(ids(10, since(i64::MAX)).is_empty());
 }
@@ -229,14 +214,7 @@ async fn prune_deletes_old_finished_runs_with_their_outputs_and_cache() {
     // Counted as if every finished run were old: all five of them and the
     // four outputs they made.
     let would = s.prune(i64::MAX, true).unwrap();
-    assert_eq!(
-        would,
-        Pruned {
-            runs: 5,
-            blobs: 4,
-            events: 0
-        }
-    );
+    assert_eq!((would.runs, would.blobs, would.events), (5, 4, 0));
     assert_eq!(
         s.runs(10, RunFilter::default()).unwrap().len(),
         6,
@@ -247,14 +225,7 @@ async fn prune_deletes_old_finished_runs_with_their_outputs_and_cache() {
     // Every finished run before the cutoff goes with its outputs. `new` keeps
     // its own copy of `shared`, and the run still going is never touched.
     let pruned = s.prune(cutoff, false).unwrap();
-    assert_eq!(
-        pruned,
-        Pruned {
-            runs: 4,
-            blobs: 3,
-            events: 0
-        }
-    );
+    assert_eq!((pruned.runs, pruned.blobs, pruned.events), (4, 3, 0));
     assert!(matches!(
         s.run_info(&only_old.run_id),
         Err(Error::RunNotFound(_))

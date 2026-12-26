@@ -143,11 +143,9 @@ async fn a_flow_starts_after_every_few_runs_of_another_also_while_no_daemon_ran(
         engine(&store).run(&readings(), params).await.unwrap();
     };
     let totals = |s: &Store| -> Vec<Value> {
-        let filter = RunFilter {
-            flow: Some("total"),
-            state: Some(RunState::Succeeded),
-            ..RunFilter::default()
-        };
+        let filter = RunFilter::default()
+            .flow("total")
+            .state(RunState::Succeeded);
         let mut runs = s.runs(100, filter).unwrap();
         runs.reverse();
         let output = |run: &str| s.output(run, "add").unwrap().unwrap();

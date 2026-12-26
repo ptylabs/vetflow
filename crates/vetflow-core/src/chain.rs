@@ -21,6 +21,7 @@ use crate::ReplayInfo;
 /// Where the recorded history of a run stops matching its chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "at", content = "seq", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Break {
     /// The first transition whose hash does not match. It was changed, or
     /// one before it, or the run's own record when it is the first one.

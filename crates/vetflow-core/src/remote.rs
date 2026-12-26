@@ -208,6 +208,7 @@ impl Identity {
 /// What someone else may do here.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Role {
     /// See states, times and costs, without any content.
     Viewer,

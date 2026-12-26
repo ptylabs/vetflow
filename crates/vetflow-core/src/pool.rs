@@ -85,6 +85,7 @@ impl Pool {
 
 /// A run that has a task ready and waits for a slot of a pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct PoolWait {
     pub pool: String,
     /// The first of its tasks that waits.

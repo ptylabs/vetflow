@@ -44,6 +44,7 @@ impl Replay {
 
 /// What a run says about the one it replays.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
 pub struct ReplayInfo {
     /// The id of the run whose answers it takes.
     pub run: String,

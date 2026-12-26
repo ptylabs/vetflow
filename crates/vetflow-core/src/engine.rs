@@ -57,6 +57,7 @@ pub struct Engine {
 /// Result of a run. `paused` and `waiting` runs are left for a person to
 /// resume or decide on, and `running` ones were stopped by a shutdown.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RunReport {
     pub run_id: String,
     pub state: RunState,
