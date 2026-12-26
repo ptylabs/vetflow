@@ -173,7 +173,7 @@ says what each system enforces. The `container` runner is not built yet.
 | Runner | Isolation |
 | --- | --- |
 | `inline` | None: same process |
-| `process` | Empty environment and own working directory. With `.allow()`, on Linux, only the files and hosts listed |
+| `process` | Empty environment (only `SystemRoot` on Windows) and own working directory. With `.allow()`, on Linux, only the files and hosts listed |
 | `wasm` | On every system, no files and no network unless given, and a limit on its memory |
 | `container` | Rootless, no network unless granted |
 
@@ -241,7 +241,8 @@ Runner handshake:
 ```text
 engine   creates a key pair for the run, and a one-time token for the attempt
 engine   spawns the task; passes the run public key and the token on fd 3,
-         a socket only the task inherits
+         a socket only the task inherits (on Windows its stdin, a named pipe
+         with a random name and a single connection)
 task  -> hello: ephemeral key, protocol versions, runner kind, token     (encrypted)
 engine   checks token (unused, this run/task/attempt, not expired) and versions
 engine-> welcome: chosen version                                          (encrypted)

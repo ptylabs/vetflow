@@ -150,10 +150,11 @@ def process(
     Its environment is empty except for ``env``, so give it a ``PATH`` when it is
     not in ``/bin`` or ``/usr/bin``. It runs in ``folder``, or in a new empty one that
     is deleted afterwards. With ``allow``, made with ``vf.allow``, it can only
-    reach what that lists, which needs Linux. Programs run on Linux and macOS.
+    reach what that lists, which needs Linux.
 
     With ``channel`` the program does not get that document. It speaks the protocol
-    of vetflow on file descriptor 3, and then it can also make steps.
+    of vetflow on file descriptor 3, or on its stdin on Windows, and then it can also
+    make steps.
     """
     return Process(
         (os.fspath(program), *args),

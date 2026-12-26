@@ -44,7 +44,10 @@ the program by accident, and it runs in a new empty folder unless `folder` names
 
 The command is part of the version of the task, so another argument is not answered
 from the cache. The file of a script is not, so give the task another `version` when
-the script changes. Programs run on Linux and macOS for now.
+the script changes.
+
+Programs run on Linux, macOS and Windows. The environment is empty on Windows too, except
+for `SystemRoot`, without which hardly any program starts there.
 
 ## Code that you do not trust
 

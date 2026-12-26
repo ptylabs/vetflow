@@ -26,16 +26,18 @@ let notify = Task::process("notify", Process::new("node").arg("notify.js").dir("
     .secret("token", SecretRef::env("SLACK_TOKEN"));
 ```
 
-The program starts with an empty environment, with stdin closed and, unless
-`.dir()` says otherwise, in a new empty folder that is deleted when the
-attempt ends. `.env(name, value)` sets a variable, but secrets never go
+The program starts with stdin closed and an empty environment, which on
+Windows still has `SystemRoot`. Unless `.dir()` says otherwise, it runs in a
+new empty folder that is deleted when the attempt ends. `.env(name, value)` sets a variable, but secrets never go
 there. Everything the program writes to stdout or stderr goes to the
 attempt's log, which `vetflow logs` shows. The command is part of the task's
 version, so changing it runs the task again instead of answering from the
 cache.
 
 The program talks to vetflow on file descriptor 3, a socket that only it
-inherits. vetflow first sends the run's public key and a token that is valid
+inherits. On Windows it is a named pipe with a random name that takes a single
+connection, already made when the program starts and given to it as its stdin.
+vetflow first sends the run's public key and a token that is valid
 for this attempt only. The program then opens a Noise handshake towards that
 key and presents the token, and only after the handshake do the inputs and
 the secrets travel, encrypted. The program answers with log lines and ends
@@ -161,9 +163,7 @@ output as messages without a shim in between. `Channel::step` gives it
 attempt already made. It makes one step at a time. A program behind the shim has
 no way to make a step yet.
 
-Limit: the socket is passed as a file descriptor, so `process` tasks run on
-Linux and macOS only for now. A message on the channel, such as the inputs or
-the output, can be up to 64 MiB.
+Limit: a message on the channel, such as the inputs or the output, can be up to 64 MiB.
 
 ## WebAssembly components
 
