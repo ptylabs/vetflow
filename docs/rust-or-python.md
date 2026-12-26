@@ -39,7 +39,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Programs as tasks, with the `process` runner | `Task::process` | [`vf.process`](programs.md), behind `vetflow shim` |
 | Limits on the files and the network of a program | `Process::allow` | `vf.allow` |
 | WebAssembly components as tasks | `Task::wasm`, with the `wasm` feature | [`vf.wasm`](programs.md) |
-| Cooperative cancellation (`ctx.cancel`) | Yes | Not yet |
+| A long function that [stops early](tasks.md#stopping-a-long-function) once it is cancelled | `ctx.cancel` | `ctx.cancelled` |
 | Verifiers and reject policies | Yes | Yes, with `vf.check`, `vf.schema` and `vf.judge` |
 | Approval by a person, and escalation of rejections | `.approve(by)`, `OnReject::Escalate` | `vf.approve`, `vf.escalate` |
 | Language model judges | Any verifier with your own client, which makes its call in `check.step` | `vf.judge`, for Anthropic and OpenAI-compatible servers |

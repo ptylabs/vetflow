@@ -259,6 +259,13 @@ struct Attempt {
     spawner: Spawner,
     earlier: EarlierRuns,
     calls: Calls,
+    cancel: CancellationToken,
+    #[pyo3(get)]
+    run_id: String,
+    #[pyo3(get)]
+    task: String,
+    #[pyo3(get)]
+    number: u32,
 }
 
 /// What stores the steps of a body or of a verifier, and takes their turns in pools.
@@ -307,6 +314,10 @@ impl Attempt {
 
     fn end_schedule(&self) {
         self.spawner.end_schedule();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
     }
 
     fn output_of(&self, py: Python<'_>, run_id: &str, task: &str) -> PyResult<String> {
@@ -1101,6 +1112,10 @@ async fn call_python(
             turns: ctx.turns(),
             runtime: tokio::runtime::Handle::current(),
         },
+        cancel: ctx.cancel.clone(),
+        run_id: ctx.run_id.clone(),
+        task: ctx.task.clone(),
+        number: ctx.attempt,
     };
     let start = |py: Python<'_>| {
         let secrets = secrets_dict(py, secrets)?;

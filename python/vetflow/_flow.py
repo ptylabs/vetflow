@@ -93,6 +93,21 @@ class Context:
     def __init__(self, attempt: _core.Attempt) -> None:
         self._attempt = attempt
 
+    @property
+    def run_id(self) -> str:
+        """The id of the run, as ``vetflow show`` takes it."""
+        return self._attempt.run_id
+
+    @property
+    def task(self) -> str:
+        """The name of the task in the run, such as ``resize[3]`` for an instance."""
+        return self._attempt.task
+
+    @property
+    def attempt(self) -> int:
+        """The number of this attempt, from 1."""
+        return self._attempt.number
+
     def spawn(self, task: Task | str, input: Any) -> None:
         """Adds an instance of ``task`` to the run, which gets ``input``.
 
@@ -113,6 +128,17 @@ class Context:
         started has nothing to end.
         """
         self._attempt.end_schedule()
+
+    @property
+    def cancelled(self) -> bool:
+        """Whether nobody waits for this attempt any more, because someone
+        cancelled the task or its time ran out.
+
+        Python cannot stop a plain function halfway, so a long loop should look
+        at this from time to time and return. What it returns is thrown away. An
+        ``async def`` body does not need it, since it stops at its next ``await``.
+        """
+        return self._attempt.is_cancelled()
 
     @overload
     def output_of(self, run_id: str, task: Task | str) -> Any: ...

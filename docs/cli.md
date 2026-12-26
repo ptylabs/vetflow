@@ -369,7 +369,8 @@ vetflow retry 01M9WETP/clean
 A cancelled task stops at its next `await` in Rust. A Python function, or
 blocking work in Rust, cannot be interrupted halfway, so the task becomes
 `cancelled` at once while the function keeps running in the background until
-it returns, and its result is thrown away. Every action is recorded in the
+it returns, and its result is thrown away. A long one can
+[look at `ctx.cancelled`](tasks.md#stopping-a-long-function) and return early. Every action is recorded in the
 history with the user who requested it.
 
 `approve` and `reject` decide on a task that waits for a person, as
