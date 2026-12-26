@@ -169,13 +169,15 @@ CREATE TABLE active_runs (
     trigger      TEXT                       -- the name of the trigger that started it
 );
 
--- The slots of each pool that running tasks have. One counts while the lease of
--- its run lasts, so those of a process that died are free again.
+-- The slots of each pool that running tasks, and the calls inside them, have. One
+-- counts while the lease of its run lasts, so those of a process that died are
+-- free again.
 CREATE TABLE pool_slots (
     pool    TEXT NOT NULL,
     run_id  TEXT NOT NULL REFERENCES active_runs(run_id) ON DELETE CASCADE,
     task    TEXT NOT NULL,
-    PRIMARY KEY (run_id, task)
+    turn    INTEGER NOT NULL,               -- 0 for the task, and from 1 for its calls
+    PRIMARY KEY (run_id, task, turn)
 );
 CREATE INDEX pool_slots_by_pool ON pool_slots(pool);
 

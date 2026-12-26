@@ -28,7 +28,7 @@ use crate::verify::NewVerdict;
 use crate::wake::{Doorbell, rung};
 use crate::{
     Budget, EarlierRuns, Error, Flow, HistoryEntry, Map, OnReject, Replay, RunState, Secret,
-    SecretRef, Spawner, Store, Task, TaskState, Verdict, VerifyCtx,
+    SecretRef, Spawner, Store, Task, TaskState, Turns, Verdict, VerifyCtx,
 };
 
 const SCHEDULER: &str = "scheduler";
@@ -328,6 +328,8 @@ enum Slot {
         secrets: Arc<OnceLock<Vec<Arc<Secret>>>>,
         /// What the body spawns, `None` while verifiers run.
         spawner: Option<Spawner>,
+        /// The turns in pools that the calls of the body take.
+        turns: Option<Turns>,
     },
     /// A mapped or spawned task whose instances have not all ended, or a flow
     /// whose tasks have not.
@@ -2154,7 +2156,7 @@ impl<'f> Exec<'f> {
         if let Some(pool) = pool
             && !self
                 .store
-                .enter_pool(pool, &self.run_id, &self.nodes[i].name)?
+                .enter_pool(pool, &self.run_id, &self.nodes[i].name, 0)?
         {
             self.full_pools.insert(pool.name.clone());
             return Ok(());
@@ -2169,6 +2171,13 @@ impl<'f> Exec<'f> {
         let spawner = self.spawner_for(i);
         let journal = self.journal_for(i, next_attempt)?;
         let replays_only = journal.replay.is_some();
+        let path = self.store.path();
+        let turns = Turns::new(
+            path.map(Into::into),
+            &self.run_id,
+            &self.nodes[i].name,
+            pool,
+        );
         let mut ctx = TaskCtx {
             run_id: self.run_id.clone(),
             task: self.nodes[i].name.clone(),
@@ -2187,8 +2196,9 @@ impl<'f> Exec<'f> {
             },
             spawner: spawner.clone(),
             journal,
+            turns: turns.clone(),
             earlier: EarlierRuns {
-                store: self.store.path().map(Into::into),
+                store: path.map(Into::into),
                 labels: Arc::new(self.labels_of(i, TaskState::Running).to_vec()),
             },
             run_key: Arc::clone(&self.run_key),
@@ -2214,16 +2224,22 @@ impl<'f> Exec<'f> {
         // Before the body starts, so that whatever it does has an attempt in
         // the history, and a process that lost the run never starts it.
         self.record_task(i, next_attempt, TaskState::Running, None, SCHEDULER, None)?;
+        let of_attempt = turns.clone();
         let handle = self.running.spawn(async move {
             let _clock = accounts.start_clock();
-            let timed_out =
-                timeout.map(|limit| (limit, TaskError::msg(format!("timed out after {limit:?}"))));
-            let first_limit = timed_out
-                .into_iter()
-                .chain(accounts.time_left())
-                .min_by_key(|(left, _)| *left);
+            let _over = of_attempt.until_over();
             let work = async {
-                let result = match first_limit {
+                let Some(limit) = timeout else {
+                    return work.await;
+                };
+                let timed_out = || Err(TaskError::msg(format!("timed out after {limit:?}")));
+                of_attempt
+                    .within(limit, work)
+                    .await
+                    .unwrap_or_else(timed_out)
+            };
+            let work = async {
+                let result = match accounts.time_left() {
                     // A timeout would still run the body up to its first wait.
                     Some((Duration::ZERO, err)) => Err(err),
                     Some((left, err)) => tokio::time::timeout(left, work).await.unwrap_or(Err(err)),
@@ -2249,6 +2265,7 @@ impl<'f> Exec<'f> {
             stop: None,
             secrets,
             spawner: Some(spawner),
+            turns: Some(turns),
         };
         Ok(())
     }
@@ -2343,6 +2360,7 @@ impl<'f> Exec<'f> {
             stop: None,
             secrets: Arc::default(),
             spawner: None,
+            turns: None,
         };
         Ok(())
     }
@@ -2371,12 +2389,14 @@ impl<'f> Exec<'f> {
             stop,
             secrets,
             spawner,
+            turns,
             ..
         } = std::mem::replace(&mut self.slots[i], Slot::Finished(TaskState::Failed))
         else {
             return Err(Error::Corrupt("finished task was not running".into()));
         };
-        if checking.is_none() && self.nodes[i].task.pool.is_some() {
+        let has_slot = checking.is_none() && self.nodes[i].task.pool.is_some();
+        if has_slot || turns.is_some_and(|turns| turns.used()) {
             self.store.leave_pool(&self.run_id, &self.nodes[i].name)?;
         }
         // The attempt's lines go in before how it ended, so that whoever

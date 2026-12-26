@@ -190,6 +190,113 @@ async fn a_rate_holds_for_every_stretch_of_time_and_for_later_runs() {
     }
 }
 
+/// A task that makes three calls at the same time, each in a turn of `pool`.
+fn three_calls(events: &Events, name: &str, pool: Pool, ms: u64) -> Task {
+    let events = events.clone();
+    Task::new(name, move |ctx| {
+        let (events, pool) = (events.clone(), pool.clone());
+        async move {
+            let call = async |i: u8| {
+                ctx.step("call", i, async |_| {
+                    let _turn = ctx.turn(&pool).await?;
+                    events.lock().unwrap().push(format!("start {i}"));
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                    events.lock().unwrap().push(format!("end {i}"));
+                    Ok(i)
+                })
+                .await
+            };
+            let all = tokio::try_join!(call(1), call(2), call(3))?;
+            Ok(json!([all.0, all.1, all.2]))
+        }
+    })
+}
+
+#[tokio::test]
+async fn the_calls_of_a_task_take_turns_that_do_not_count_for_its_timeout() {
+    let (store, events) = (TempStore::new(), Events::default());
+    let pool = Pool::new("api", 1);
+    // Three calls of 150 ms one after another, in each of two tasks.
+    let task = |name: &str| {
+        three_calls(&events, name, pool.clone(), 150).timeout(Duration::from_millis(800))
+    };
+    let flow = Flow::new("f").task(task("a")).task(task("b"));
+    let started = Instant::now();
+    let report = engine(&store.0).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded, "{report:?}");
+    assert!(started.elapsed() >= Duration::from_millis(900));
+    assert_eq!(events.lock().unwrap().len(), 12);
+    assert_eq!(most_at_once(&events), 1);
+}
+
+#[tokio::test]
+async fn the_time_of_the_calls_themselves_still_counts_for_the_timeout() {
+    let (store, events) = (TempStore::new(), Events::default());
+    let slow = three_calls(&events, "slow", Pool::new("api", 3), 5_000);
+    let flow = Flow::new("f").task(slow.timeout(Duration::from_millis(200)));
+    let report = engine(&store.0).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Failed);
+
+    // The slots of the attempt that timed out are free.
+    let next = three_calls(&events, "next", Pool::new("api", 1), 1);
+    let next = Flow::new("next").task(next.timeout(Duration::from_secs(5)));
+    let report = engine(&store.0).run(&next, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded, "{report:?}");
+}
+
+#[tokio::test]
+async fn calls_keep_to_a_rate_and_stored_answers_take_no_turn() {
+    let (store, starts) = (TempStore::new(), Arc::new(Mutex::new(Vec::new())));
+    let every = Duration::from_millis(400);
+    let times = starts.clone();
+    let task = Task::new("ask", move |ctx| {
+        let times = times.clone();
+        async move {
+            let pool = Pool::rate("model", 2, every);
+            for i in 0..4 {
+                ctx.step("call", i, async |_| {
+                    let _turn = ctx.turn(&pool).await?;
+                    times.lock().unwrap().push(Instant::now());
+                    Ok(i)
+                })
+                .await?;
+            }
+            match ctx.attempt {
+                1 => Err(TaskError::msg("after its calls")),
+                _ => Ok(Value::Null),
+            }
+        }
+    })
+    .retries(1);
+    let flow = Flow::new("f").task(task);
+    let report = engine(&store.0).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    let starts = starts.lock().unwrap();
+    assert_eq!(starts.len(), 4);
+    for three in starts.windows(3) {
+        let apart = three[2] - three[0];
+        assert!(apart >= every.mul_f32(0.95), "{apart:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_call_cannot_take_a_turn_of_the_pool_its_task_is_in() {
+    let (store, events) = (TempStore::new(), Events::default());
+    let task = three_calls(&events, "a", Pool::new("api", 1), 1).pool(Pool::new("api", 1));
+    let report = engine(&store.0)
+        .run(&Flow::new("f").task(task), json!({}))
+        .await
+        .unwrap();
+    assert_eq!(report.state, RunState::Failed);
+    let s = Store::open(&store.0).unwrap();
+    let history = s.history(&report.run_id).unwrap();
+    let reasons: Vec<&str> = history.iter().filter_map(|e| e.reason.as_deref()).collect();
+    assert!(
+        reasons[0].contains("the task itself is in the pool `api`"),
+        "{reasons:?}"
+    );
+}
+
 #[test]
 fn a_pool_that_makes_no_sense_is_refused() {
     for (pool, why) in [

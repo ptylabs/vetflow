@@ -5,7 +5,7 @@ use std::future::Future;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use pyo3::create_exception;
@@ -17,8 +17,8 @@ use serde_json::Value;
 use vetflow_core::{
     After, Backfill, Budget, CancellationToken, Daemon, EarlierRuns, Engine, Error, Flow, Journal,
     Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Replay, RunIf, RunReport,
-    Schedule, SecretRef, Spawned, Spawner, Step, Task, TaskCtx, TaskError, Usage, Verdict,
-    VerifyCtx,
+    Schedule, SecretRef, Spawned, Spawner, Step, Task, TaskCtx, TaskError, Turn, Turns, Usage,
+    Verdict, VerifyCtx,
 };
 
 create_exception!(
@@ -220,6 +220,7 @@ impl TaskLog {
 struct Attempt {
     spawner: Spawner,
     earlier: EarlierRuns,
+    turns: Turns,
     calls: Calls,
 }
 
@@ -230,6 +231,30 @@ struct Calls {
     journal: Journal,
     /// The engine's runtime, to wait on it from a thread of Python.
     runtime: tokio::runtime::Handle,
+}
+
+/// The turn of a call in a pool.
+#[pyclass(frozen, module = "vetflow", name = "Turn")]
+struct PyTurn {
+    turn: Mutex<Option<Turn>>,
+}
+
+impl From<Turn> for PyTurn {
+    fn from(turn: Turn) -> Self {
+        Self {
+            turn: Mutex::new(Some(turn)),
+        }
+    }
+}
+
+#[pymethods]
+impl PyTurn {
+    fn leave(&self, py: Python<'_>) {
+        let mut turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = turn.take();
+        // It writes to the store.
+        py.detach(|| drop(turn));
+    }
 }
 
 #[pymethods]
@@ -250,6 +275,35 @@ impl Attempt {
         py.detach(|| self.earlier.output_of(run_id, task))
             .map(|output| output.to_string())
             .map_err(|err| PyRuntimeError::new_err(err.to_string()))
+    }
+
+    /// Waits for a turn on the thread that asks.
+    fn take_turn(&self, py: Python<'_>, pool: PoolSpec) -> PyResult<PyTurn> {
+        let pool = self::pool(pool)?;
+        py.detach(|| self.calls.runtime.block_on(self.turns.take(&pool)))
+            .map(PyTurn::from)
+            .map_err(|err| PyRuntimeError::new_err(err.to_string()))
+    }
+
+    /// Gives the turn to `done`, a future of `concurrent.futures`, once it comes.
+    fn take_turn_later(&self, pool: PoolSpec, done: Py<PyAny>) -> PyResult<()> {
+        let pool = self::pool(pool)?;
+        let turns = self.turns.clone();
+        self.calls.runtime.spawn(async move {
+            let turn = turns.take(&pool).await;
+            Python::attach(|py| {
+                let told = match turn {
+                    Ok(turn) => done.call_method1(py, "set_result", (PyTurn::from(turn),)),
+                    Err(err) => {
+                        let err = PyRuntimeError::new_err(err.to_string());
+                        done.call_method1(py, "set_exception", (err,))
+                    }
+                };
+                // Nobody waits for a future that was cancelled, and the turn ends.
+                drop(told);
+            });
+        });
+        Ok(())
     }
 
     fn begin(&self, py: Python<'_>, name: &str, request: &str) -> PyResult<Py<PyAny>> {
@@ -870,6 +924,7 @@ async fn call_python(
     let attempt = Attempt {
         spawner: ctx.spawner(),
         earlier: ctx.earlier_runs(),
+        turns: ctx.turns(),
         calls: Calls {
             journal: ctx.journal(),
             runtime: tokio::runtime::Handle::current(),

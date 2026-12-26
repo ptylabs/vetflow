@@ -1,5 +1,6 @@
 """``vf.pool``, slots that runs share through the store."""
 
+import asyncio
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -69,6 +70,67 @@ def test_a_rate_and_a_retry_after_space_the_calls(tmp_path: Path) -> None:
     assert started[2] - started[0] > 0.4
     [reason] = reasons(tmp_path / "runs.db", first.run_id, "ask")
     assert "RetryAfter: too many requests" in reason
+
+
+def test_calls_take_turns_that_do_not_count_for_the_timeout(tmp_path: Path) -> None:
+    api = vf.pool("api", slots=1)
+    lock = threading.Lock()
+    busy, most = 0, 0
+
+    def enter(by: int) -> None:
+        nonlocal busy, most
+        with lock:
+            busy += by
+            most = max(most, busy)
+
+    @vf.task(timeout=1.2)
+    def plain(ctx: vf.Context) -> int:
+        def call() -> int:
+            with ctx.turn(api):
+                enter(1)
+                time.sleep(0.3)
+                enter(-1)
+            return 1
+
+        return sum(ctx.step("call", call, request=i) for i in range(3))
+
+    @vf.task(timeout=1.2)
+    async def together(ctx: vf.Context) -> int:
+        async def call() -> int:
+            async with ctx.turn_async(api):
+                enter(1)
+                await asyncio.sleep(0.3)
+                enter(-1)
+            return 1
+
+        calls = [ctx.step_async("call", call, request=i) for i in range(3)]
+        return sum(await asyncio.gather(*calls))
+
+    flow = vf.Flow("calls", [plain, together], project="pools-test")
+    report = vf.run(flow, store=tmp_path / "runs.db")
+    assert report.outputs == {"plain": 3, "together": 3}
+    assert most == 1
+
+
+def test_a_call_that_gives_up_its_wait_leaves_the_slot_free(tmp_path: Path) -> None:
+    api = vf.pool("api", slots=1)
+
+    @vf.task(timeout=20)
+    async def impatient(ctx: vf.Context) -> str:
+        async def wait() -> None:
+            async with ctx.turn_async(api):
+                raise AssertionError("the slot is taken")
+
+        async with ctx.turn_async(api):
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(wait(), 0.2)
+        # The wait that was given up gets the slot now, and has to let it go.
+        await asyncio.sleep(0.3)
+        async with ctx.turn_async(api):
+            return "free"
+
+    flow = vf.Flow("calls", [impatient], project="pools-test")
+    assert vf.run(flow, store=tmp_path / "runs.db").outputs["impatient"] == "free"
 
 
 def test_a_pool_that_makes_no_sense_is_refused() -> None:

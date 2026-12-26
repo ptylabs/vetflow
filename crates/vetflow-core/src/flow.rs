@@ -18,7 +18,7 @@ use crate::labels::{self, Labels};
 use crate::verify::Verifier;
 use crate::{
     Budget, EarlierRuns, Error, Journal, Logger, OnReject, Policy, Pool, RunReport, RunState,
-    Secret, SecretRef, Spawner, Verdict, VerifyCtx, shape,
+    Secret, SecretRef, Spawner, Turn, Turns, Verdict, VerifyCtx, shape,
 };
 
 /// Error returned by a task body. Any `std::error::Error` converts into it.
@@ -114,6 +114,7 @@ pub struct TaskCtx {
     pub(crate) spawner: Spawner,
     pub(crate) journal: Journal,
     pub(crate) earlier: EarlierRuns,
+    pub(crate) turns: Turns,
     /// The run's key pair, for the channel of `process` tasks.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) run_key: Arc<RunKey>,
@@ -184,6 +185,37 @@ impl TaskCtx {
     /// A copy of what reads other runs, for code that runs apart from the body.
     pub fn earlier_runs(&self) -> EarlierRuns {
         self.earlier.clone()
+    }
+
+    /// Waits until `pool` has room for one more call and takes its slot, which is
+    /// free again when the result is dropped. The wait does not count against the
+    /// timeout of the task, though it does against a budget of time. Inside the
+    /// call of a step, an answer that is already stored takes no turn.
+    ///
+    /// ```no_run
+    /// # use std::time::Duration;
+    /// # use vetflow_core::{Pool, Task, TaskError};
+    /// # async fn ask(prompt: &str) -> Result<String, TaskError> { Ok(prompt.into()) }
+    /// let plan = Task::new("plan", |ctx| async move {
+    ///     let model = Pool::rate("openai", 50, Duration::from_secs(60));
+    ///     let prompt = "Plan the trip";
+    ///     let call = async |_| {
+    ///         let _turn = ctx.turn(&model).await?;
+    ///         ask(prompt).await
+    ///     };
+    ///     Ok(ctx.step("ask", prompt, call).await?.into())
+    /// });
+    /// ```
+    ///
+    /// Limit: a call that waits for a turn while it holds the last slot of the
+    /// same pool waits for ever, so take one at a time.
+    pub async fn turn(&self, pool: &Pool) -> Result<Turn, TaskError> {
+        self.turns.take(pool).await
+    }
+
+    /// A copy of what takes turns, for code that runs apart from the body.
+    pub fn turns(&self) -> Turns {
+        self.turns.clone()
     }
 
     /// Ends the schedule that started this run, for a flow whose work is done,

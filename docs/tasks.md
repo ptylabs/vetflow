@@ -523,6 +523,26 @@ until it ends. A slot is free again when the attempt ends, however it does.
 When its process dies, the slot is freed once nobody has renewed the run for 30
 seconds. Verifiers and answers from the cache take no slot.
 
+A task that makes many calls should not hold a slot from beginning to end. It
+can take a turn for each call instead, inside [its step](steps.md), so an
+answer that is already stored takes none.
+
+```python
+@vf.task
+def translate(ctx: vf.Context, pages: list[str]) -> list[str]:
+    def ask(page: str) -> str:
+        with ctx.turn(openai):
+            return call_model(page)
+
+    return [ctx.step("ask", partial(ask, page), request=page) for page in pages]
+```
+
+`async def` tasks use `async with ctx.turn_async(openai)`, and in Rust
+`ctx.turn(&openai).await?` holds the slot until its result is dropped. Waiting
+for a turn does not count against the `timeout` either, though it does against a
+[budget](budgets.md) of time. Take one turn at a time, since a call that waits
+while it holds the last slot of the same pool never gets another.
+
 ## Task states
 
 | State | Meaning |

@@ -17,7 +17,14 @@ import threading
 import tomllib
 import traceback
 import typing
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -210,6 +217,33 @@ class Context:
                 await asyncio.to_thread(step.fail, _reason(err))
                 raise
         return _answer(await asyncio.to_thread(step.succeed, answer), hint)
+
+    @contextlib.contextmanager
+    def turn(self, pool: Pool) -> Iterator[None]:
+        """Waits until ``pool`` has room for one more call, and keeps its slot for
+        the ``with`` block. The wait does not count against the ``timeout`` of the
+        task, though it does against a budget of time.
+
+        Used inside the ``call`` of a step, an answer that is already stored takes
+        no turn. Take one at a time, since a call that waits while it holds the last
+        slot of the same pool waits for ever.
+        """
+        turn = self._attempt.take_turn(pool)
+        try:
+            yield
+        finally:
+            turn.leave()
+
+    @contextlib.asynccontextmanager
+    async def turn_async(self, pool: Pool) -> AsyncIterator[None]:
+        """``turn`` for ``async def`` tasks, with ``async with``."""
+        done: concurrent.futures.Future[_core.Turn] = concurrent.futures.Future()
+        self._attempt.take_turn_later(pool, done)
+        turn = await asyncio.wrap_future(done)
+        try:
+            yield
+        finally:
+            turn.leave()
 
     def record_usage(
         self, input_tokens: int, output_tokens: int, cost: float | None = None

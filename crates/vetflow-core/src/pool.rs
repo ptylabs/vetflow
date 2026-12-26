@@ -1,19 +1,31 @@
-//! Pools, which limit how many tasks run at once, or how often they start, across every run that uses
-//! the store, such as the calls that an API allows at a time.
+//! Pools, which limit how many tasks run at once, or how often they start,
+//! across every run that uses the store, such as the calls that an API allows at
+//! a time.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use crate::store::{millis, now_ms};
-use crate::{Error, Store};
+use crate::{Error, Store, TaskError};
 
 /// How long a run that asked for a slot keeps its turn without asking again.
 const TURN: Duration = Duration::from_secs(2);
 
+/// How often a call that waits for its turn asks again.
+const ASK_AGAIN: Duration = Duration::from_millis(50);
+
 /// A resource that a number of tasks may use at the same time, or so many times
-/// a minute, whatever run, flow or process they belong to. Tasks that name the same pool share its slots.
+/// a minute, whatever run, flow or process they belong to. Tasks that name the
+/// same pool share its slots, and so do the calls inside a task that take a turn
+/// with [`TaskCtx::turn`](crate::TaskCtx::turn).
 ///
 /// ```
 /// # use vetflow_core::Pool;
@@ -82,7 +94,8 @@ pub struct PoolWait {
 }
 
 impl Store {
-    /// Takes a slot of `pool` for a task of a run. False when its limits leave no
+    /// Takes a slot of `pool` for a task of a run, or for one of its calls when
+    /// `turn` is not 0. False when its limits leave no
     /// room, or when another run has waited for longer. The slot is free again after
     /// [`Store::leave_pool`], or once the lease of the run lapses.
     pub(crate) fn enter_pool(
@@ -90,6 +103,7 @@ impl Store {
         pool: &Pool,
         run_id: &str,
         task: &str,
+        turn: u32,
     ) -> Result<bool, Error> {
         let tx = self
             .conn
@@ -121,8 +135,9 @@ impl Store {
         }
         if enters {
             tx.execute(
-                "INSERT OR REPLACE INTO pool_slots (pool, run_id, task) VALUES (?1, ?2, ?3)",
-                [&pool.name, run_id, task],
+                "INSERT OR REPLACE INTO pool_slots (pool, run_id, task, turn)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![pool.name, run_id, task, turn],
             )?;
             tx.execute(
                 "DELETE FROM pool_waits WHERE pool = ?1 AND run_id = ?2",
@@ -149,10 +164,19 @@ impl Store {
         Ok(enters)
     }
 
+    /// Frees the slots of a task and of all its calls.
     pub(crate) fn leave_pool(&self, run_id: &str, task: &str) -> Result<(), Error> {
         self.conn.execute(
             "DELETE FROM pool_slots WHERE run_id = ?1 AND task = ?2",
             [run_id, task],
+        )?;
+        Ok(())
+    }
+
+    fn end_turn(&self, run_id: &str, task: &str, turn: u32) -> Result<(), Error> {
+        self.conn.execute(
+            "DELETE FROM pool_slots WHERE run_id = ?1 AND task = ?2 AND turn = ?3",
+            params![run_id, task, turn],
         )?;
         Ok(())
     }
@@ -189,4 +213,166 @@ pub(crate) fn forget(conn: &Connection, run_id: &str) -> Result<(), Error> {
     conn.execute("DELETE FROM pool_slots WHERE run_id = ?1", [run_id])?;
     conn.execute("DELETE FROM pool_waits WHERE run_id = ?1", [run_id])?;
     Ok(())
+}
+
+/// Takes turns in pools for the calls of one attempt, for code that runs apart from
+/// its body. [`TaskCtx::turn`](crate::TaskCtx::turn) is the usual way.
+#[derive(Clone)]
+pub struct Turns(Arc<OfAttempt>);
+
+struct OfAttempt {
+    /// `None` for a store in memory, which has no other way in.
+    store: Option<PathBuf>,
+    run_id: String,
+    task: String,
+    /// The pool that the task itself has a slot of.
+    held: Option<String>,
+    /// How many turns the attempt has asked for, which numbers each one.
+    asked: AtomicU32,
+    /// The calls that wait for each pool, of which only the first asks the store.
+    queues: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    waited: Mutex<Waited>,
+    /// Cancelled once the attempt ends, for whoever still waits on a thread.
+    over: CancellationToken,
+}
+
+/// The time that at least one call was waiting.
+#[derive(Default)]
+struct Waited {
+    waiting: u32,
+    since: Option<Instant>,
+    before: Duration,
+}
+
+impl Turns {
+    pub(crate) fn new(
+        store: Option<PathBuf>,
+        run_id: &str,
+        task: &str,
+        held: Option<&Pool>,
+    ) -> Self {
+        Self(Arc::new(OfAttempt {
+            store,
+            run_id: run_id.into(),
+            task: task.into(),
+            held: held.map(|pool| pool.name.clone()),
+            asked: AtomicU32::new(0),
+            queues: Mutex::default(),
+            waited: Mutex::default(),
+            over: CancellationToken::new(),
+        }))
+    }
+
+    /// Waits until `pool` has room for one more call, which holds its slot until
+    /// the result is dropped.
+    pub async fn take(&self, pool: &Pool) -> Result<Turn, TaskError> {
+        if let Some(why) = pool.unfit() {
+            return Err(TaskError::fatal(why));
+        }
+        if self.0.held.as_ref() == Some(&pool.name) {
+            return Err(TaskError::fatal(format!(
+                "the task itself is in the pool `{}`, so its calls cannot take a turn of it",
+                pool.name
+            )));
+        }
+        let path = self
+            .0
+            .store
+            .as_ref()
+            .ok_or_else(|| TaskError::fatal("a store in memory has no pools for calls"))?;
+        let mut store = Store::open(path)?;
+        let turn = self.0.asked.fetch_add(1, Ordering::Relaxed) + 1;
+        let _waiting = self.start_waiting();
+        let queue = Arc::clone(lock(&self.0.queues).entry(pool.name.clone()).or_default());
+        let _first = queue.lock().await;
+        while !store.enter_pool(pool, &self.0.run_id, &self.0.task, turn)? {
+            tokio::select! {
+                () = self.0.over.cancelled() => return Err(TaskError::fatal("the attempt is over")),
+                () = tokio::time::sleep(ASK_AGAIN) => {}
+            }
+        }
+        Ok(Turn {
+            store,
+            run_id: self.0.run_id.clone(),
+            task: self.0.task.clone(),
+            turn,
+        })
+    }
+
+    /// Whether the attempt has asked for any turn.
+    pub(crate) fn used(&self) -> bool {
+        self.0.asked.load(Ordering::Relaxed) > 0
+    }
+
+    /// What `work` gives, or `None` once it has taken longer than `limit` without
+    /// the time that it waited for a turn.
+    pub(crate) async fn within<T>(
+        &self,
+        limit: Duration,
+        work: impl Future<Output = T>,
+    ) -> Option<T> {
+        let started = Instant::now();
+        tokio::pin!(work);
+        loop {
+            let left = (limit + self.waited()).saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return None;
+            }
+            if let Ok(done) = tokio::time::timeout(left, &mut work).await {
+                return Some(done);
+            }
+        }
+    }
+
+    /// Ends the waits that are still going when the result is dropped.
+    pub(crate) fn until_over(&self) -> impl Drop + use<> {
+        self.0.over.clone().drop_guard()
+    }
+
+    fn waited(&self) -> Duration {
+        let waited = lock(&self.0.waited);
+        waited.before + waited.since.map_or(Duration::ZERO, |since| since.elapsed())
+    }
+
+    fn start_waiting(&self) -> Waiting {
+        let mut waited = lock(&self.0.waited);
+        waited.waiting += 1;
+        waited.since.get_or_insert_with(Instant::now);
+        Waiting(Arc::clone(&self.0))
+    }
+}
+
+struct Waiting(Arc<OfAttempt>);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut waited = lock(&self.0.waited);
+        waited.waiting -= 1;
+        if waited.waiting == 0
+            && let Some(since) = waited.since.take()
+        {
+            waited.before += since.elapsed();
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The turn of a call in a pool. Its slot is free again once this is dropped.
+pub struct Turn {
+    store: Store,
+    run_id: String,
+    task: String,
+    turn: u32,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // When this fails the slot is free once the attempt ends.
+        if let Err(err) = self.store.end_turn(&self.run_id, &self.task, self.turn) {
+            tracing::warn!(task = self.task, "could not free the slot of a pool: {err}");
+        }
+    }
 }

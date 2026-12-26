@@ -47,7 +47,7 @@ pub use keys::KeyLocation;
 pub use labels::Policy;
 pub use location::{default_store, older_default_stores};
 pub use logs::{LogEntry, Logger};
-pub use pool::{Pool, PoolWait};
+pub use pool::{Pool, PoolWait, Turn, Turns};
 pub use process::{Allow, Process};
 pub use replay::{Replay, ReplayInfo};
 pub use schedule::{After, Outcome, Overlap, Schedule};
