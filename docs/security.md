@@ -150,8 +150,7 @@ the cache are outside the chain, and a pruned run leaves no trace at all.
 
 A `process` task can list the files and the hosts it may use, and Linux denies
 it the rest. [Runners](design/runners.md#limiting-what-a-program-can-reach)
-says what each system enforces. The `container` runner and the Python side
-shown below are not built yet.
+says what each system enforces. The `container` runner is not built yet.
 
 | Runner | Isolation |
 | --- | --- |
@@ -161,8 +160,9 @@ shown below are not built yet.
 | `container` | Rootless, no network unless granted |
 
 ```python
-@vf.task(runner=vf.wasm("agent.wasm"),
-         allow=vf.Allow(net=["api.openai.com:443"], read=["data/in/"]))
+limits = vf.allow(read=["data/in"], hosts=["api.openai.com:443"])
+
+@vf.task(runner=vf.process("/srv/app/agent", allow=limits))
 def agent_step(task: Step) -> Result: ...
 ```
 
@@ -198,8 +198,11 @@ elsewhere.
 
 ### 7. Telemetry
 
-OpenTelemetry export carries metadata only: names, ids, states, timings,
-cost. Content is opt-in per task and always passes through redaction.
+[Traces for OpenTelemetry](traces.md) are off unless the environment names a
+collector, and carry metadata only, which is names, ids, states, times, tokens and
+cost. Inputs, outputs, logs and the reasons of failures are never read for them, so
+there is nothing to redact. The headers for the collector, which often hold a key,
+are treated as secrets.
 
 ### 8. Handshake and channels
 
@@ -271,8 +274,10 @@ Control plane on top of it:
   wait is taken with `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow` for Cargo
   or by updating that one package with `uv lock --upgrade-package` and
   `--exclude-newer-package`.
-- Releases built in CI with provenance attestations, published to PyPI and
-  crates.io through trusted publishing (no long-lived tokens), with an SBOM.
+- Releases are built in CI and published to PyPI and crates.io through trusted
+  publishing, so there is no long-lived token to steal. Each file is signed with
+  where it was built, and each wheel lists the crates inside it. How to check a
+  download is in [Installation](install.md#checking-a-download).
 
 ## Building blocks
 
@@ -290,7 +295,7 @@ cryptography.
 | 2. Verification | Encryption at rest, crypto-shredding, hash-chained history |
 | 3. Dependencies | Data labels and policies |
 | 4. Agents | `wasm` runner capabilities, egress allowlists, Landlock |
-| 5. Operations | CLI and peer handshakes, identities and roles, signed approvals, release provenance |
+| 5. Operations | CLI and peer handshakes, identities and roles, signed approvals |
 
 The milestone 1 items are cheap but fix the store, journal and runner protocol
 formats, so they cannot be added later without breaking them.

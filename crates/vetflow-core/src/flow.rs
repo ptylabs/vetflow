@@ -108,6 +108,8 @@ pub struct TaskCtx {
     /// Under [`OnReject::Repair`], why each earlier output of this task was
     /// rejected, oldest first, as `<verifier>: <feedback>`.
     pub feedback: Vec<String>,
+    /// Cancelled once nobody waits for the body, because a person cancelled the
+    /// task, its time ran out or the engine is stopping.
     pub cancel: CancellationToken,
     pub(crate) secrets: BTreeMap<String, Arc<Secret>>,
     pub(crate) logger: Logger,
@@ -485,6 +487,21 @@ impl Task {
             verifiers_send_to: Vec::new(),
             body: Arc::new(move |ctx| Box::pin(body(ctx))),
         }
+    }
+
+    /// Changes what the body returns before it is checked and stored, such as the
+    /// output of a program. An error fails the attempt.
+    pub fn map_output<F, Fut>(mut self, change: F) -> Self
+    where
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value, TaskError>> + Send + 'static,
+    {
+        let (body, change) = (self.body, Arc::new(change));
+        self.body = Arc::new(move |ctx| {
+            let (work, change) = (body(ctx), Arc::clone(&change));
+            Box::pin(async move { change(work.await?).await })
+        });
+        self
     }
 
     /// Runs `flow` as one task, whose output is the one of its task `result`.

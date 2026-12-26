@@ -13,7 +13,7 @@ categories.workspace = true
 rust-version.workspace = true
 
 [package.metadata.docs.rs]
-features = ["schema", "wasm"]
+features = ["schema", "telemetry", "wasm"]
 
 [lints]
 workspace = true
@@ -24,6 +24,9 @@ default = ["keyring"]
 schema = ["vetflow-core/schema"]
 # Task::wasm, which runs WebAssembly components.
 wasm = ["vetflow-core/wasm"]
+# Each run as an OpenTelemetry trace, sent once it ends to the collector that
+# OTEL_EXPORTER_OTLP_ENDPOINT names, and nowhere when that is not set.
+telemetry = ["vetflow-core/telemetry"]
 # The OS keyring, for the master key that encrypts the store and for secrets
 # read with SecretRef::keyring. Without it the key is always kept in a file
 # next to the store, and such a secret fails its task.

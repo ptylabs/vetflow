@@ -33,7 +33,7 @@ tokio = { workspace = true, features = ["io-util", "process", "rt", "rt-multi-th
 toml.workspace = true
 tracing-subscriber.workspace = true
 ulid.workspace = true
-vetflow-core = { workspace = true, features = ["keyring"] }
+vetflow-core = { workspace = true, features = ["keyring", "telemetry"] }
 zeroize.workspace = true
 
 # Asks projects to stop with SIGTERM before killing them.

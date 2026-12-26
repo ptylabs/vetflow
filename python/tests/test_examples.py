@@ -107,3 +107,18 @@ def test_summaries_example_resumes_after_a_crash_without_repeating_calls(
     assert calls.read_text().splitlines() == asked
     lines = (tmp_path / "summaries.md").read_text(encoding="utf-8").splitlines()
     assert sum(line.startswith("- [") for line in lines) == 100
+
+
+def test_components_in_two_languages_do_the_work_of_tasks(tmp_path: Path) -> None:
+    rust = ["--edition=2024", "--target=wasm32-wasip2", "-O", "words.rs"]
+    tool = Path(sys.executable).with_name("componentize-py")
+    world = ["-w", "wasi:cli/command@0.2.0"]
+    for build in (
+        ["rustc", *rust, "-o", tmp_path / "words.wasm"],
+        [tool, *world, "componentize", "longest", "-o", tmp_path / "longest.wasm"],
+    ):
+        subprocess.run(build, cwd=EXAMPLES / "components", check=True, timeout=120)
+
+    store = str(tmp_path / "runs.db")
+    printed = run_example("components/flow.py", str(tmp_path), store)
+    assert printed == "9 words, and the longest is Lighthouses\n"

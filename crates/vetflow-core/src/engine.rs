@@ -13,6 +13,8 @@ use tokio::task::{Id, JoinError, JoinSet};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(feature = "telemetry")]
+use crate::Collector;
 use crate::budget::{Account, Accounts, AttemptUse, Declared, INTERRUPTED, Spent};
 use crate::channel::RunKey;
 use crate::events::Heard;
@@ -835,7 +837,26 @@ impl<'f> Exec<'f> {
         {
             hooks::call(hook, &self.flow.name, report.clone()).await;
         }
+        #[cfg(feature = "telemetry")]
+        if report.state.is_terminal()
+            && let Err(err) = self.export_trace().await
+        {
+            tracing::warn!(run = self.run_id, "{err}");
+        }
         Ok(report)
+    }
+
+    /// Sends the run to the collector that the environment names, if it names one.
+    #[cfg(feature = "telemetry")]
+    async fn export_trace(&mut self) -> Result<(), Error> {
+        let Some(collector) = Collector::from_env()? else {
+            return Ok(());
+        };
+        let spans = self.store.spans(&self.run_id)?;
+        let sending = tokio::task::spawn_blocking(move || collector.send(&spans));
+        sending
+            .await
+            .map_err(|err| Error::Telemetry(err.to_string()))?
     }
 
     async fn drive(&mut self, shutdown: Shutdown) -> Result<RunReport, Error> {
@@ -2313,6 +2334,8 @@ impl<'f> Exec<'f> {
         let handle = self.running.spawn(async move {
             let _clock = accounts.start_clock();
             let _over = of_attempt.until_over();
+            // Work that a timeout leaves on another thread hears that it is over.
+            let _tells = token.clone().drop_guard();
             let work = async {
                 let Some(limit) = timeout else {
                     return work.await;

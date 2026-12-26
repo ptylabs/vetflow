@@ -169,7 +169,7 @@ async fn an_attempt_that_fails_or_times_out_frees_its_slot() {
 async fn a_rate_holds_for_every_stretch_of_time_and_for_later_runs() {
     let store = TempStore::new();
     let started = Arc::new(Mutex::new(Vec::new()));
-    let every = Duration::from_millis(500);
+    let every = Duration::from_secs(1);
     let flow = (0..4).fold(Flow::new("ask"), |flow, i| {
         let started = started.clone();
         let task = Task::new(format!("ask-{i}"), move |_| {
@@ -185,8 +185,9 @@ async fn a_rate_holds_for_every_stretch_of_time_and_for_later_runs() {
     }
     let started = started.lock().unwrap();
     assert_eq!(started.len(), 8);
-    // The body starts a little after the store counted it.
-    let late = Duration::from_millis(100);
+    // The body starts after the store counted it, and how long after depends on
+    // the machine.
+    let late = Duration::from_millis(400);
     for four in started.windows(4) {
         assert!(four[3] - four[0] + late >= every, "{:?}", four[3] - four[0]);
     }

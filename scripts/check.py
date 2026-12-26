@@ -35,7 +35,7 @@ CHECKS = {
             "--all-targets",
             "--locked",
             "--features",
-            "vetflow-core/schema,vetflow-core/wasm",
+            "vetflow-core/schema,vetflow-core/telemetry,vetflow-core/wasm",
             "--",
             "-D",
             "warnings",
@@ -74,7 +74,7 @@ CHECKS = {
             "--exclude",
             "vetflow-py",
             "--features",
-            "vetflow-core/schema,vetflow-core/wasm",
+            "vetflow-core/schema,vetflow-core/telemetry,vetflow-core/wasm",
             "--locked",
             # Tests kill processes at any moment, even while one writes its
             # coverage, so a damaged profile is left out instead of failing.
@@ -92,6 +92,9 @@ CHECKS = {
         ["uv", "sync", "--locked"],
         ["uv", "run", "--locked", "ruff", "check"],
         ["uv", "run", "--locked", "ruff", "format", "--check"],
+        ["uv", "run", "--locked", "mypy"],
+        # The hints of the Rust module are written by hand.
+        ["uv", "run", "--locked", "python", "-m", "mypy.stubtest", "vetflow._core"],
         [
             "uv",
             "run",

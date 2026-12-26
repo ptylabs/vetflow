@@ -414,6 +414,32 @@ database queries or language models. Blocking code inside an `async def`,
 such as `time.sleep` or a library without async support, stops every other
 async task while it runs, so that kind of work belongs in a plain task.
 
+### What a task knows about its run
+
+A parameter annotated with `vf.Context` receives the run the task is part of.
+It has the id of the run in `ctx.run_id`, the name of the task in `ctx.task`
+and the number of the attempt, from 1, in `ctx.attempt`. They help to name a
+temporary file or to follow a call in the logs of another service. An output
+that depends on them changes from run to run, so a task with a cache should not
+return them.
+
+### Stopping a long function
+
+Python cannot stop a plain function halfway. After a timeout or a cancel the
+task ends straight away, but the function goes on in the background until it
+returns, and what it returns is thrown away. A long loop can look at
+`ctx.cancelled` and leave early.
+
+```python
+@vf.task(timeout=600)
+def resize(photos: list[str], ctx: vf.Context) -> int:
+    for done, photo in enumerate(photos):
+        if ctx.cancelled:
+            return done
+        make_thumbnail(photo)
+    return len(photos)
+```
+
 ## A flow inside another one
 
 A flow that is useful by itself, such as one that cleans some sales and writes
@@ -702,6 +728,7 @@ closure can take a clone of `ctx.cancel` and stop early when
 | `secrets` | Keys and passwords the task receives, see [Secrets](secrets.md). |
 | `depends_on` | Tasks that must finish first without passing their output, and conditions for tasks that [run only sometimes](conditions.md). |
 | `run_if` | When the task runs, given how its dependencies ended, see [Tasks that run after a failure](failures.md#tasks-that-run-after-a-failure). |
+| `runner` | A program or a WebAssembly component that does the work, see [Tasks in other languages](programs.md). |
 | `verify`, `on_reject` | Verifiers that check each output before it counts, and what a rejection does, see [Checking outputs](verification.md). |
 
 In Rust each option is a method of `Task`, as in `.cache(true)`,
@@ -710,4 +737,4 @@ In Rust each option is a method of `Task`, as in `.cache(true)`,
 `.pool(Pool::new("api", 2))`, `.version("2")`, `.secret(name, source)`,
 `.run_if(RunIf::AllDone)`, `.verify(name, check)`
 and `.on_reject(OnReject::Repair(2))`. `Task::process` runs another program
-as a task, see [Runners](design/runners.md).
+as a task, see [Tasks in other languages](programs.md).

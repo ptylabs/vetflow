@@ -30,7 +30,11 @@ async fn wait_for(store: &TempStore, what: &str, done: impl Fn(&Store) -> bool) 
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("timed out waiting for {what}");
+    let runs = s.runs(100, RunFilter::default()).unwrap();
+    panic!(
+        "timed out waiting for {what} with {runs:?} and {:?}",
+        s.schedules().unwrap()
+    );
 }
 
 fn finished_runs(s: &Store) -> Vec<String> {
@@ -227,7 +231,9 @@ async fn a_schedule_repeats_after_its_last_run_ends_and_keeps_count_over_a_resta
 async fn a_moment_starts_one_run_and_every_starts_at_once() {
     let store = TempStore::new();
     let flow = |name: &str| Flow::new(name).task(Task::new("a", |_| async { Ok(Value::Null) }));
-    let soon = jiff::Timestamp::now() + Duration::from_secs(1);
+    // Far enough for a slow machine to have the daemon running by then, since a
+    // moment that has passed starts nothing.
+    let soon = jiff::Timestamp::now() + Duration::from_secs(3);
     let once = Schedule::at(&soon.to_string(), "UTC").unwrap();
     let hourly = Schedule::every(Duration::from_secs(3_600));
     assert_eq!(hourly.name(), "every 1h");

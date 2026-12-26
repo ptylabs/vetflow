@@ -1089,6 +1089,20 @@ fn the_service_dry_run_shows_a_unit_for_this_store() {
     assert!(!config.exists(), "a dry run writes nothing");
 }
 
+#[tokio::test]
+async fn export_says_what_is_missing_to_send_a_run() {
+    let store =
+        TempStore(std::env::temp_dir().join(format!("vetflow-cli-otel-{}.db", std::process::id())));
+    let flow = Flow::new("etl").task(Task::new("a", |_| async { Ok(Value::Null) }));
+    let engine = Engine::new(&store.0);
+    let run = engine.run(&flow, json!({})).await.unwrap().run_id;
+    let (ok, _, stderr) = vetflow(&store.0, &["export", &run]);
+    assert!(
+        !ok && stderr.contains("set OTEL_EXPORTER_OTLP_ENDPOINT"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn completions_need_no_store() {
     let missing = std::env::temp_dir().join(format!("vetflow-none-{}.db", std::process::id()));

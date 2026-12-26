@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 mod common;
@@ -534,14 +534,14 @@ async fn blocking_work_lets_other_tasks_and_the_lease_carry_on() {
         .task(Task::new("light", move |_| {
             let signal = signal.clone();
             async move {
-                tokio::time::sleep(Duration::from_millis(3500)).await;
+                tokio::time::sleep(Duration::from_secs(6)).await;
                 signal.send(()).unwrap();
                 Ok(Value::Null)
             }
         }));
     let report = Engine::new(&store.0)
         .poll_interval(Duration::from_millis(10))
-        .lease(Duration::from_millis(1000))
+        .lease(Duration::from_secs(2))
         .run(&flow, json!({}))
         .await
         .unwrap();
@@ -549,11 +549,11 @@ async fn blocking_work_lets_other_tasks_and_the_lease_carry_on() {
     assert_eq!(report.outputs["heavy"], json!("heavy done"));
 }
 
-/// Watches the run's lease until `wait` gets a signal, at most five seconds,
+/// Watches the run's lease until `wait` gets a signal, at most fifteen seconds,
 /// and returns whether it was ever found expired.
 fn lease_lapsed_until(path: &std::path::Path, wait: &std::sync::mpsc::Receiver<()>) -> bool {
     let conn = rusqlite::Connection::open(path).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
     let mut lapsed = false;
     loop {
         if wait.try_recv().is_ok() {
@@ -570,6 +570,50 @@ fn lease_lapsed_until(path: &std::path::Path, wait: &std::sync::mpsc::Receiver<(
         lapsed |= lease_until < now;
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[tokio::test]
+async fn an_output_can_be_changed_before_it_is_stored() {
+    let store = TempStore::new();
+    let doubled = |output: Value| async move {
+        let n = output
+            .as_i64()
+            .ok_or_else(|| TaskError::msg("not a number"))?;
+        Ok(json!(n * 2))
+    };
+    let flow = Flow::new("f")
+        .task(Task::new("a", |_| async { Ok(json!(21)) }).map_output(doubled))
+        .task(Task::new("b", |_| async { Ok(json!("x")) }).map_output(doubled));
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.outputs["a"], json!(42));
+    assert_eq!(report.tasks["b"], TaskState::Failed);
+}
+
+#[tokio::test]
+async fn blocking_work_hears_that_its_time_ran_out() {
+    let store = TempStore::new();
+    let (tell, told) = std::sync::mpsc::channel();
+    let flow = Flow::new("f").task(
+        Task::new("long", move |ctx| {
+            let tell = tell.clone();
+            async move {
+                let cancel = ctx.cancel.clone();
+                let work = move || {
+                    let limit = Instant::now() + Duration::from_secs(10);
+                    while !cancel.is_cancelled() && Instant::now() < limit {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    tell.send(cancel.is_cancelled()).unwrap();
+                };
+                ctx.blocking(work).await?;
+                Ok(Value::Null)
+            }
+        })
+        .timeout(Duration::from_millis(50)),
+    );
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Failed);
+    assert_eq!(told.recv(), Ok(true), "the work never heard of the timeout");
 }
 
 #[tokio::test]

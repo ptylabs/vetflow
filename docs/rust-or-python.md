@@ -25,6 +25,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Daemon with cron schedules | Yes | Yes, `vf.serve` |
 | Starting a run of a served flow | `Store::start` or `vetflow run` | `vetflow run`, which comes with the package |
 | [Metrics](metrics.md) for Prometheus | `Daemon::metrics` | `metrics` of `vf.serve` |
+| [Traces](traces.md) for OpenTelemetry | With the `telemetry` feature | Yes |
 | [Schedules without a cron](scheduler.md#schedules-without-a-cron) | `Schedule::at`, `every`, `every_after_end` and `after`, with `ctx.output_of` | `at`, `every` and `after` of `flow.schedule`, with `vf.after` and `ctx.output_of` |
 | Tasks that [wait for an event](tasks.md#waiting-for-an-event) | `Task::wait_for` with `WaitFor` | `vf.wait_for` |
 | Runs that [an event](scheduler.md#runs-that-an-event-starts) starts | `Schedule::on_event` and `Store::send_event` | `event` of `flow.schedule` and `vf.send_event` |
@@ -35,10 +36,10 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Secrets from the environment, a file or the OS keyring | Yes | Yes |
 | [Labels on data](labels.md) and policies on where it may go | `labels`, `removes`, `sends_to`, `Flow::policy` | The same options on the task, `policies` with `vf.deny` |
 | Task logs | `ctx.log` | `vf.log` |
-| Programs as tasks, with the `process` runner | `Task::process` | Not yet |
-| Limits on the files and the network of a program | `Process::allow` | Not yet |
-| WebAssembly components as tasks | `Task::wasm`, with the `wasm` feature | Not yet |
-| Cooperative cancellation (`ctx.cancel`) | Yes | Not yet |
+| Programs as tasks, with the `process` runner | `Task::process` | [`vf.process`](programs.md), behind `vetflow shim` |
+| Limits on the files and the network of a program | `Process::allow` | `vf.allow` |
+| WebAssembly components as tasks | `Task::wasm`, with the `wasm` feature | [`vf.wasm`](programs.md) |
+| A long function that [stops early](tasks.md#stopping-a-long-function) once it is cancelled | `ctx.cancel` | `ctx.cancelled` |
 | Verifiers and reject policies | Yes | Yes, with `vf.check`, `vf.schema` and `vf.judge` |
 | Approval by a person, and escalation of rejections | `.approve(by)`, `OnReject::Escalate` | `vf.approve`, `vf.escalate` |
 | Language model judges | Any verifier with your own client, which makes its call in `check.step` | `vf.judge`, for Anthropic and OpenAI-compatible servers |
@@ -62,7 +63,6 @@ with model providers, the integration is written in Python on top of the
 engine instead of being rebuilt in Rust. A Rust program gets the same
 behaviour by plugging its own client into the same engine interface.
 
-Tasks in other languages run through the [process runner](design/runners.md),
-which starts any executable as a task and talks to it over an authenticated
-channel, so one flow can mix Rust, Python and anything else. Besides, the CLI
+[Tasks in other languages](programs.md) run through the process runner, which starts
+any executable as a task and talks to it over an authenticated channel, so one flow can mix Rust, Python and anything else. Besides, the CLI
 with `--json` and the SQLite store can be read from any language.

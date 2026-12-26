@@ -1,7 +1,7 @@
 name: Platforms
 
-# Builds the release wheels and runs the tests on macOS and Windows, which CI
-# leaves out. It only runs by hand, before a release, since a macOS runner can
+# Builds the release wheels and runs the tests on macOS, Windows and Linux on
+# ARM, which CI leaves out. It only runs by hand, before a release, since a macOS runner can
 # take long to appear and would hold every pull request.
 
 on:
@@ -24,7 +24,8 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, target: x86_64 }
-          - { os: ubuntu-latest, target: aarch64 }
+          # The compiler that builds this one from x86_64 is too old for `ring`.
+          - { os: ubuntu-24.04-arm, target: aarch64 }
           - { os: macos-latest, target: universal2-apple-darwin }
           - { os: windows-latest, target: x64 }
     steps:
@@ -41,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [ubuntu-24.04-arm, macos-latest, windows-latest]
     env:
       VETFLOW_KEYRING: "off"
     steps:
@@ -49,9 +50,9 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
         shell: bash
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked --features vetflow-core/schema,vetflow-core/wasm --no-fail-fast
+      - run: cargo test --workspace --locked --features vetflow-core/schema,vetflow-core/telemetry,vetflow-core/wasm --no-fail-fast
       - if: ${{ !cancelled() }}
-        run: cargo clippy --workspace --all-targets --locked --features vetflow-core/schema,vetflow-core/wasm -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked --features vetflow-core/schema,vetflow-core/telemetry,vetflow-core/wasm -- -D warnings
 
   # The Python tests against the installed wheel, and then what no test covers
   # outside Linux, the keyring of the system and a real Ctrl-C.
@@ -61,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [ubuntu-24.04-arm, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
@@ -71,5 +72,5 @@ jobs:
       - run: python scripts/check_installed.py
         env:
           VETFLOW_KEYRING: "off"
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && runner.os != 'Linux' }}
         run: python scripts/check_platform.py

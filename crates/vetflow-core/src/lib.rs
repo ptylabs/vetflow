@@ -34,6 +34,8 @@ mod spawn;
 mod state;
 mod stats;
 mod store;
+#[cfg(feature = "telemetry")]
+mod telemetry;
 mod verify;
 mod wake;
 #[cfg(feature = "wasm")]
@@ -65,6 +67,8 @@ pub use store::{
     Content, Control, HistoryEntry, ProjectProcess, Pruned, RegisteredProject, RunFilter, RunInfo,
     RunSummary, ScheduleEntry, ServedFlow, Store, TaskSnapshot,
 };
+#[cfg(feature = "telemetry")]
+pub use telemetry::Collector;
 pub use tokio_util::sync::CancellationToken;
 pub use verify::{OnReject, Usage, Verdict, VerdictEntry, VerifyCtx};
 #[cfg(feature = "wasm")]
@@ -83,6 +87,8 @@ pub enum Error {
     InvalidEvent(String),
     #[error("cannot serve the metrics at {0}")]
     Metrics(String),
+    #[error("OpenTelemetry: {0}")]
+    Telemetry(String),
     #[error("no running process serves the flow {flow} of project {project}")]
     NotServed { project: String, flow: String },
     #[error("flow {flow} has a run that has not finished, {run}")]

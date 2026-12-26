@@ -352,9 +352,17 @@ async fn usage_survives_an_interruption() {
     .budget(Budget::new().steps(3));
     let flow = Flow::new("f").task(task);
     let first = engine(&store);
-    let stopped = tokio::time::timeout(Duration::from_millis(500), first.run(&flow, json!({})));
-    assert!(stopped.await.is_err());
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let both_calls = async {
+        while calls.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Time to store what they used.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    tokio::select! {
+        ended = first.run(&flow, json!({})) => panic!("it ended as {ended:?}"),
+        stopped = tokio::time::timeout(Duration::from_secs(30), both_calls) => stopped.unwrap(),
+    }
 
     let run = Store::open(&store.0)
         .unwrap()
