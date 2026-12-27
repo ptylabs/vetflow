@@ -7,15 +7,20 @@
 
 use std::collections::HashMap;
 use std::error::Error as _;
+use std::future::poll_fn;
 use std::net::IpAddr;
-use std::sync::mpsc;
+use std::pin::Pin;
+use std::sync::{Mutex, mpsc};
+use std::task::Poll;
 use std::time::Duration;
 
-use postgres::config::{Host, SslMode};
-use postgres::error::SqlState;
-use postgres::types::private::BytesMut;
-use postgres::types::{IsNull, ToSql, Type, to_sql_checked};
-use postgres::{Client, Config, Statement};
+use tokio::runtime::Runtime;
+use tokio::task::JoinHandle;
+use tokio_postgres::config::{Host, SslMode};
+use tokio_postgres::error::SqlState;
+use tokio_postgres::types::private::BytesMut;
+use tokio_postgres::types::{IsNull, ToSql, Type, to_sql_checked};
+use tokio_postgres::{Client, Config, Statement};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::sql::{BUSY_TIMEOUT, Failure, Result, Row, Value};
@@ -27,17 +32,39 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SILENCE: Duration = Duration::from_secs(30);
 /// Postgres shortens longer names without saying so.
 const LONGEST_NAME: usize = 63;
+/// How many changes may wait to be sent, so that they do not fill the memory.
+const MOST_WAITING: usize = 100;
 
 type Order = Box<dyn FnOnce(&mut Session) + Send>;
 
-/// A connection to the server. It lives in a thread of its own, because its client
-/// waits with a Tokio runtime inside, which cannot be done from a task of another.
+/// A connection to the server. It lives in a thread of its own, because it waits with
+/// a Tokio runtime inside, which cannot be done from a task of another.
 pub(crate) struct Server {
     orders: mpsc::Sender<Order>,
+    key: PoolKey,
 }
+
+/// The process, since a fork copies the list below without its threads, and a hash of
+/// the location, which may have a password.
+type PoolKey = (u32, blake3::Hash);
+
+/// Connections that nobody uses now. A new one takes as long as many statements, and
+/// the server then has to learn about each table again.
+static IDLE: Mutex<Vec<(PoolKey, mpsc::Sender<Order>)>> = Mutex::new(Vec::new());
+/// How many of them are kept. The one that has waited longest gives way to another.
+const MOST_IDLE: usize = 4;
 
 impl Server {
     pub fn connect(location: &str) -> Result<Self> {
+        let key = (std::process::id(), blake3::hash(location.as_bytes()));
+        let orders = match take_idle(key) {
+            Some(orders) => orders,
+            None => Self::start(location)?,
+        };
+        Ok(Self { orders, key })
+    }
+
+    fn start(location: &str) -> Result<mpsc::Sender<Order>> {
         let place = Place::parse(location)?;
         let (orders, received) = mpsc::channel::<Order>();
         let (opened, open) = mpsc::channel();
@@ -49,6 +76,7 @@ impl Server {
                     for order in received {
                         order(&mut session);
                     }
+                    session.line.close();
                 }
                 Err(err) => {
                     let _ = opened.send(Err(err));
@@ -56,7 +84,7 @@ impl Server {
             })
             .map_err(|err| Failure::Other(format!("cannot start a thread: {err}")))?;
         open.recv().map_err(|_| stopped())??;
-        Ok(Self { orders })
+        Ok(orders)
     }
 
     fn ask<T: Send + 'static>(
@@ -74,6 +102,11 @@ impl Server {
     pub fn execute(&self, sql: &str, values: Vec<Value>) -> Result<usize> {
         let sql = sql.to_owned();
         self.ask(move |session| session.execute(&sql, values))
+    }
+
+    pub fn write(&self, sql: &str, values: Vec<Value>) -> Result<()> {
+        let sql = sql.to_owned();
+        self.ask(move |session| session.write(&sql, values))
     }
 
     pub fn rows(&self, sql: &str, values: Vec<Value>) -> Result<Vec<Row>> {
@@ -121,7 +154,7 @@ impl Server {
     }
 
     pub fn begin_reading(&self) -> Result<()> {
-        self.ask(|session| session.begin("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+        self.ask(|session| session.begin("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY".into()))
     }
 
     pub fn commit(&self) -> Result<()> {
@@ -142,13 +175,39 @@ impl Server {
     }
 }
 
+fn take_idle(key: PoolKey) -> Option<mpsc::Sender<Order>> {
+    let mut idle = IDLE.lock().ok()?;
+    let at = idle.iter().position(|(other, _)| *other == key)?;
+    Some(idle.remove(at).1)
+}
+
+impl Drop for Server {
+    /// Leaves the connection for the next one that opens the same store.
+    fn drop(&mut self) {
+        let undo = |session: &mut Session| {
+            if session.transaction != Transaction::None {
+                let _ = session.roll_back();
+            }
+        };
+        if self.orders.send(Box::new(undo)).is_err() {
+            return;
+        }
+        if let Ok(mut idle) = IDLE.lock() {
+            if idle.len() == MOST_IDLE {
+                idle.remove(0);
+            }
+            idle.push((self.key, self.orders.clone()));
+        }
+    }
+}
+
 fn stopped() -> Failure {
     Failure::Other("the connection to Postgres stopped".into())
 }
 
 /// Whether an error says that the server was too busy or could not be reached, which
 /// passes.
-pub(crate) fn is_busy(err: &postgres::Error) -> bool {
+pub(crate) fn is_busy(err: &tokio_postgres::Error) -> bool {
     match err.code() {
         Some(code) => {
             // Classes 08 and 57P are about the connection, such as a restart.
@@ -164,14 +223,14 @@ pub(crate) fn is_busy(err: &postgres::Error) -> bool {
 }
 
 /// Whether the connection is no longer there.
-fn lost(err: &postgres::Error) -> bool {
+fn lost(err: &tokio_postgres::Error) -> bool {
     err.is_closed()
         || err.code() == Some(&SqlState::ADMIN_SHUTDOWN)
         || err.source().is_some_and(|why| why.is::<std::io::Error>())
 }
 
 /// The error with the reason that the client keeps apart.
-pub(crate) fn describe(err: &postgres::Error) -> String {
+pub(crate) fn describe(err: &tokio_postgres::Error) -> String {
     if let Some(answer) = err.as_db_error() {
         return format!("Postgres: {}", answer.message());
     }
@@ -236,13 +295,24 @@ impl Place {
         })
     }
 
-    fn client(&self) -> Result<Client> {
-        let mut client = self.config.connect(MakeRustlsConnect::new(
-            crate::tls::client().map_err(Failure::Other)?,
-        ))?;
+    fn connect(&self) -> Result<Line> {
+        let tls = MakeRustlsConnect::new(crate::tls::client().map_err(Failure::Other)?);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|err| Failure::Other(format!("cannot start the runtime: {err}")))?;
+        let (client, connection) = runtime.block_on(self.config.connect(tls))?;
+        // When it fails, whatever is asked next says that the connection is closed.
+        let traffic = runtime.spawn(async { drop(connection.await) });
+        let mut line = Line {
+            client,
+            traffic,
+            runtime,
+            statements: HashMap::new(),
+        };
         // A process that stops in the middle of a transaction, as in a machine that
         // goes to sleep, must not keep the turn to write.
-        client.batch_execute(&format!(
+        line.ask(&[Message::Batch(format!(
             "SET search_path TO {};
              SET client_min_messages TO warning;
              SET lock_timeout TO {};
@@ -250,8 +320,8 @@ impl Place {
             self.schema,
             BUSY_TIMEOUT.as_millis(),
             SILENCE.as_millis(),
-        ))?;
-        Ok(client)
+        ))])?;
+        Ok(line)
     }
 
     /// Takes the turn to write in this store, until the transaction ends.
@@ -284,13 +354,119 @@ fn is_this_machine(host: &Host) -> bool {
     }
 }
 
+/// Something to ask the server.
+enum Message {
+    /// Statements without values.
+    Batch(String),
+    Change(String, Vec<Param>),
+    Read(String, Vec<Param>),
+}
+
+#[derive(Default)]
+struct Answer {
+    rows: Vec<tokio_postgres::Row>,
+    changed: u64,
+}
+
+type Asked<T> = std::result::Result<T, tokio_postgres::Error>;
+
+/// One connection, and the runtime that moves its traffic while something waits.
+struct Line {
+    client: Client,
+    traffic: JoinHandle<()>,
+    runtime: Runtime,
+    /// The statements that were asked more than once, prepared, and `None` for those
+    /// asked once, since to prepare one takes a trip of its own.
+    statements: HashMap<String, Option<Statement>>,
+}
+
+impl Line {
+    /// Sends all the messages at once and waits for their answers, which takes one trip
+    /// to the server and not one for each. The server reads them in order, and the
+    /// error is that of the first that failed.
+    fn ask(&mut self, messages: &[Message]) -> Asked<Vec<Answer>> {
+        for message in messages {
+            if let Message::Change(sql, _) | Message::Read(sql, _) = message {
+                self.prepare(sql)?;
+            }
+        }
+        self.runtime.block_on(in_order(
+            messages
+                .iter()
+                .map(|message| Box::pin(self.answer(message)) as Pin<Box<_>>)
+                .collect(),
+        ))
+    }
+
+    fn prepare(&mut self, sql: &str) -> Asked<()> {
+        match self.statements.get_mut(sql) {
+            Some(Some(_)) => {}
+            Some(known) => *known = Some(self.runtime.block_on(self.client.prepare(sql))?),
+            None => {
+                self.statements.insert(sql.to_owned(), None);
+            }
+        }
+        Ok(())
+    }
+
+    async fn answer(&self, message: &Message) -> Asked<Answer> {
+        let mut answer = Answer::default();
+        match message {
+            Message::Batch(sql) => self.client.batch_execute(sql).await?,
+            Message::Change(sql, values) => {
+                answer.changed = match self.statements.get(sql) {
+                    Some(Some(known)) => self.client.execute(known, &untyped(values)).await?,
+                    _ => self.client.execute_typed(sql, &typed(values)).await?,
+                };
+            }
+            Message::Read(sql, values) => {
+                answer.rows = match self.statements.get(sql) {
+                    Some(Some(known)) => self.client.query(known, &untyped(values)).await?,
+                    _ => self.client.query_typed(sql, &typed(values)).await?,
+                };
+            }
+        }
+        Ok(answer)
+    }
+
+    /// Says goodbye to the server.
+    fn close(self) {
+        drop(self.client);
+        let goodbye = async { tokio::time::timeout(Duration::from_secs(1), self.traffic).await };
+        let _ = self.runtime.block_on(goodbye);
+    }
+}
+
+/// Runs the futures at the same time, each one started after the one before it.
+async fn in_order<T>(mut futures: Vec<Pin<Box<impl Future<Output = Asked<T>>>>>) -> Asked<Vec<T>> {
+    let mut answers: Vec<Option<Asked<T>>> = futures.iter().map(|_| None).collect();
+    poll_fn(|cx| {
+        let mut waits = false;
+        for (future, answer) in futures.iter_mut().zip(&mut answers) {
+            if answer.is_none() {
+                match future.as_mut().poll(cx) {
+                    Poll::Ready(done) => *answer = Some(done),
+                    Poll::Pending => waits = true,
+                }
+            }
+        }
+        if waits {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+    answers.into_iter().flatten().collect()
+}
+
 /// The connection, inside its thread.
 struct Session {
     place: Place,
-    client: Client,
-    /// The statements prepared so far, by their SQL as the store writes it.
-    statements: HashMap<String, Statement>,
+    line: Line,
     transaction: Transaction,
+    /// Changes of the open transaction that go with whatever is asked next.
+    waiting: Vec<Message>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -304,16 +480,16 @@ enum Transaction {
 impl Session {
     fn open(place: Place) -> Result<Self> {
         let mut session = Self {
-            client: place.client()?,
+            line: place.connect()?,
             place,
-            statements: HashMap::new(),
             transaction: Transaction::None,
+            waiting: Vec::new(),
         };
-        let known = session.client.query_one(
-            "SELECT to_regnamespace($1::text) IS NOT NULL",
-            &[&session.place.schema],
+        let known = session.rows(
+            "SELECT to_regnamespace(?1) IS NOT NULL",
+            vec![Value::Text(session.place.schema.clone())],
         )?;
-        if !known.try_get::<_, bool>(0)? {
+        if !known.first().map_or(Ok(false), |row| row.get::<bool>(0))? {
             session.begin_writing()?;
             session.batch(&format!(
                 "CREATE SCHEMA IF NOT EXISTS {}",
@@ -324,42 +500,37 @@ impl Session {
         Ok(session)
     }
 
-    /// Notes that an error ends the transaction it happened in.
-    fn noting<T>(&mut self, done: std::result::Result<T, postgres::Error>) -> Result<T> {
+    /// Asks for `message` after the changes that wait, and gives its answer.
+    fn ask(&mut self, message: Message) -> Result<Answer> {
+        let mut messages = std::mem::take(&mut self.waiting);
+        messages.push(message);
+        let done = match self.line.ask(&messages) {
+            // What was outside a transaction can be asked twice, on a new connection
+            // when the one there was is gone, as after a restart of the server.
+            Err(err) if self.transaction == Transaction::None && lost(&err) => {
+                self.line = self.place.connect()?;
+                self.line.ask(&messages)
+            }
+            done => done,
+        };
         if done.is_err() && self.transaction == Transaction::Open {
             self.transaction = Transaction::Failed;
         }
-        Ok(done?)
+        Ok(done?.pop().unwrap_or_default())
     }
 
-    /// Does what can be asked twice, on a new connection when the one there was is
-    /// gone, as after a restart of the server.
-    fn on_a_live_connection<T>(
-        &mut self,
-        ask: impl Fn(&mut Self) -> std::result::Result<T, postgres::Error>,
-    ) -> Result<T> {
-        match ask(self) {
-            Err(err) if self.transaction == Transaction::None && lost(&err) => {
-                self.client = self.place.client()?;
-                self.statements.clear();
-                Ok(ask(self)?)
-            }
-            done => self.noting(done),
+    fn begin(&mut self, sql: String) -> Result<()> {
+        if let Err(err) = self.ask(Message::Batch(sql)) {
+            // The transaction may have begun and then not had its turn.
+            let _ = self.roll_back();
+            return Err(err);
         }
-    }
-
-    fn begin(&mut self, sql: &str) -> Result<()> {
-        self.on_a_live_connection(|session| session.client.batch_execute(sql))
-            .inspect_err(|_| {
-                // The transaction may have begun and then not had its turn.
-                let _ = self.client.batch_execute("ROLLBACK");
-            })?;
         self.transaction = Transaction::Open;
         Ok(())
     }
 
     fn begin_writing(&mut self) -> Result<()> {
-        self.begin(&self.place.take_turn())
+        self.begin(self.place.take_turn())
     }
 
     fn commit(&mut self) -> Result<()> {
@@ -369,30 +540,27 @@ impl Session {
                 "a transaction with a failed statement cannot be committed".into(),
             ));
         }
+        // When one of the changes before it fails, this undoes the transaction.
+        let mut messages = std::mem::take(&mut self.waiting);
+        messages.push(Message::Batch("COMMIT".into()));
         self.transaction = Transaction::None;
-        Ok(self.client.batch_execute("COMMIT")?)
+        self.line.ask(&messages)?;
+        Ok(())
     }
 
     fn roll_back(&mut self) -> Result<()> {
+        self.waiting.clear();
         self.transaction = Transaction::None;
-        Ok(self.client.batch_execute("ROLLBACK")?)
+        self.line.ask(&[Message::Batch("ROLLBACK".into())])?;
+        Ok(())
     }
 
     fn batch(&mut self, sql: &str) -> Result<()> {
-        let done = self.client.batch_execute(sql);
-        self.noting(done)
+        self.ask(Message::Batch(sql.to_owned())).map(drop)
     }
 
-    fn prepared(&mut self, sql: &str) -> std::result::Result<Statement, postgres::Error> {
-        if let Some(statement) = self.statements.get(sql) {
-            return Ok(statement.clone());
-        }
-        let statement = self.client.prepare(&translate(sql))?;
-        self.statements.insert(sql.to_owned(), statement.clone());
-        Ok(statement)
-    }
-
-    /// Changes rows. Alone, it takes the turn to write as a transaction does.
+    /// Changes rows and says how many. Alone, it takes the turn to write as a
+    /// transaction does.
     fn execute(&mut self, sql: &str, values: Vec<Value>) -> Result<usize> {
         if self.transaction == Transaction::None {
             self.begin_writing()?;
@@ -405,23 +573,29 @@ impl Session {
                 }
             };
         }
-        let values: Vec<Param> = values.into_iter().map(Param).collect();
-        let values: Vec<&(dyn ToSql + Sync)> = values.iter().map(|value| value as _).collect();
-        let done = self
-            .prepared(sql)
-            .and_then(|statement| self.client.execute(&statement, &values));
-        let changed = self.noting(done)?;
-        usize::try_from(changed).map_err(|err| Failure::Other(err.to_string()))
+        let answer = self.ask(Message::Change(translate(sql), params(values)))?;
+        usize::try_from(answer.changed).map_err(|err| Failure::Other(err.to_string()))
+    }
+
+    /// Changes rows without waiting for the server. When it fails, whatever is asked
+    /// next in the transaction gives the error, its commit at the latest.
+    fn write(&mut self, sql: &str, values: Vec<Value>) -> Result<()> {
+        if self.transaction == Transaction::None {
+            self.begin_writing()?;
+            self.write(sql, values)?;
+            return self.commit();
+        }
+        let change = Message::Change(translate(sql), params(values));
+        if self.waiting.len() >= MOST_WAITING {
+            return self.ask(change).map(drop);
+        }
+        self.waiting.push(change);
+        Ok(())
     }
 
     fn rows(&mut self, sql: &str, values: Vec<Value>) -> Result<Vec<Row>> {
-        let values: Vec<Param> = values.into_iter().map(Param).collect();
-        let rows = self.on_a_live_connection(|session| {
-            let statement = session.prepared(sql)?;
-            let values: Vec<&(dyn ToSql + Sync)> = values.iter().map(|value| value as _).collect();
-            session.client.query(&statement, &values)
-        })?;
-        rows.iter().map(read).collect()
+        let answer = self.ask(Message::Read(translate(sql), params(values)))?;
+        answer.rows.iter().map(read).collect()
     }
 }
 
@@ -464,6 +638,32 @@ fn translate_schema(schema: &str) -> String {
 #[derive(Debug)]
 struct Param(Value);
 
+fn params(values: Vec<Value>) -> Vec<Param> {
+    values.into_iter().map(Param).collect()
+}
+
+fn untyped(values: &[Param]) -> Vec<&(dyn ToSql + Sync)> {
+    values.iter().map(|value| value as _).collect()
+}
+
+/// The values with their types, so that the server need not be asked for them first.
+fn typed(values: &[Param]) -> Vec<(&(dyn ToSql + Sync), Type)> {
+    values
+        .iter()
+        .map(|value| {
+            let ty = match value.0 {
+                // The server finds out which one.
+                Value::Null => Type::UNKNOWN,
+                Value::Integer(_) => Type::INT8,
+                Value::Real(_) => Type::FLOAT8,
+                Value::Text(_) => Type::TEXT,
+                Value::Blob(_) => Type::BYTEA,
+            };
+            (value as _, ty)
+        })
+        .collect()
+}
+
 impl ToSql for Param {
     fn to_sql(
         &self,
@@ -473,8 +673,8 @@ impl ToSql for Param {
         match (&self.0, ty) {
             (Value::Null, _) => Ok(IsNull::Yes),
             (Value::Integer(number), &Type::INT8) => number.to_sql(ty, out),
+            // As in a comparison with a small number.
             (Value::Integer(number), &Type::INT4) => i32::try_from(*number)?.to_sql(ty, out),
-            (Value::Integer(number), &Type::BOOL) => (*number != 0).to_sql(ty, out),
             (Value::Real(number), &Type::FLOAT8) => number.to_sql(ty, out),
             (Value::Text(text), &Type::TEXT) => text.to_sql(ty, out),
             (Value::Blob(bytes), &Type::BYTEA) => bytes.to_sql(ty, out),
@@ -490,8 +690,8 @@ impl ToSql for Param {
 }
 
 /// A row with the values that SQLite would give.
-fn read(row: &postgres::Row) -> Result<Row> {
-    let value = |(i, column): (usize, &postgres::Column)| {
+fn read(row: &tokio_postgres::Row) -> Result<Row> {
+    let value = |(i, column): (usize, &tokio_postgres::Column)| {
         let value = match *column.type_() {
             Type::BOOL => row
                 .try_get::<_, Option<bool>>(i)?

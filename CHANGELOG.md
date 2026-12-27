@@ -14,6 +14,8 @@ Faster:
   4,000, and longer than in proportion for more, while nothing else could write.
 - `verify` reads only the run it checks, so `verify --all` no longer slows down as the
   store grows.
+- A store in Postgres does three times as many short runs in the same time. Changes travel
+  to the server together, and the runs of a process share up to four open connections.
 
 ## 0.8.0, 2026-12-26
 

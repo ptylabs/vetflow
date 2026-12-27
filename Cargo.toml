@@ -55,6 +55,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
+tokio-postgres = "0.7.19"
 tokio-postgres-rustls = "0.14.0"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 tokio-util = "0.7.20"

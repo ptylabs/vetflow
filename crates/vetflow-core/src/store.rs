@@ -417,6 +417,8 @@ pub struct Store {
     keyless: bool,
     /// The blob-id key once opened.
     id_key: std::cell::OnceCell<Key>,
+    /// The key of the run read last, and the transaction it was read in.
+    last_key: std::cell::RefCell<Option<(u64, String, Key)>>,
 }
 
 impl Store {
@@ -437,6 +439,7 @@ impl Store {
             master: std::cell::OnceCell::new(),
             keyless: false,
             id_key: std::cell::OnceCell::new(),
+            last_key: std::cell::RefCell::new(None),
             signer: std::cell::OnceCell::new(),
         })
     }
@@ -527,7 +530,7 @@ impl Store {
         if !matches!(location, KeyLocation::Keyring(_)) {
             keys::write(&location, &store_id, &master)?;
         }
-        tx.execute(
+        tx.write(
             "INSERT INTO store_keys (id, store_id, id_key) VALUES (1, ?1, ?2)",
             params![store_id, id_key],
         )?;
@@ -577,8 +580,22 @@ impl Store {
             .transpose()
     }
 
-    /// The data key of a run, opened with the master key.
+    /// The data key of a run, opened with the master key. A transaction reads it once,
+    /// and the next one again, since someone may have shredded it.
     pub(crate) fn run_key(&self, run_id: &str) -> Result<Key, Error> {
+        let transaction = self.conn.open_transaction();
+        if let (Some(now), Some((then, run, key))) = (transaction, &*self.last_key.borrow())
+            && now == *then
+            && run == run_id
+        {
+            return Ok(key.clone());
+        }
+        let key = self.read_run_key(run_id)?;
+        *self.last_key.borrow_mut() = transaction.map(|now| (now, run_id.to_owned(), key.clone()));
+        Ok(key)
+    }
+
+    fn read_run_key(&self, run_id: &str) -> Result<Key, Error> {
         let sealed: Option<Vec<u8>> = self
             .conn
             .query_row(
@@ -653,7 +670,7 @@ impl Store {
         let id_key: Vec<u8> =
             tx.query_row("SELECT id_key FROM store_keys", params![], |r| r.get(0))?;
         let plain = old.open(&id_key, keys::STORE_CONTEXT)?;
-        tx.execute(
+        tx.write(
             "UPDATE store_keys SET id_key = ?1",
             [new.seal(&plain, keys::STORE_CONTEXT)?],
         )?;
@@ -665,7 +682,7 @@ impl Store {
         for (run_id, sealed) in runs {
             let context = keys::run_context(&run_id);
             let plain = old.open(&sealed, &context)?;
-            tx.execute(
+            tx.write(
                 "UPDATE run_keys SET key = ?2 WHERE run_id = ?1",
                 params![run_id, new.seal(&plain, &context)?],
             )?;
@@ -768,9 +785,9 @@ impl Store {
     ) -> Result<(), Error> {
         let now = now_ms();
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM served_flows WHERE lease_until <= ?1", [now])?;
+        tx.write("DELETE FROM served_flows WHERE lease_until <= ?1", [now])?;
         for (project, flow) in flows {
-            tx.execute(
+            tx.write(
                 "INSERT INTO served_flows (project, flow, owner, lease_until)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (project, flow, owner) DO UPDATE SET lease_until = ?4",
@@ -822,12 +839,12 @@ impl Store {
         let address = address.to_string();
         let now = now_ms();
         let tx = self.conn.transaction()?;
-        tx.execute(
+        tx.write(
             "UPDATE workers SET slots = 0 WHERE address = ?1",
             [&address],
         )?;
         for (name, (takes, slots)) in workers {
-            tx.execute(
+            tx.write(
                 "INSERT INTO workers (name, address, takes, slots, seen_at, lease_until)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (name, address) DO UPDATE
@@ -920,7 +937,7 @@ impl Store {
 
     /// Notes that a task waits for a worker, since now or since it was first noted.
     pub(crate) fn needs_worker(&self, run_id: &str, task: &str, needs: &str) -> Result<(), Error> {
-        self.conn.execute(
+        self.conn.write(
             "INSERT INTO worker_waits (run_id, task, needs, since) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (run_id, task) DO UPDATE SET needs = ?3",
             params![run_id, task, needs, now_ms()],
@@ -929,7 +946,7 @@ impl Store {
     }
 
     pub(crate) fn has_worker(&self, run_id: &str, task: &str) -> Result<(), Error> {
-        self.conn.execute(
+        self.conn.write(
             "DELETE FROM worker_waits WHERE run_id = ?1 AND task = ?2",
             [run_id, task],
         )?;
@@ -1068,7 +1085,7 @@ impl Store {
     ) -> Result<(), Error> {
         let tx = self.conn.transaction()?;
         let keep: Vec<&str> = declared.iter().map(|t| t.name.as_str()).collect();
-        tx.execute(
+        tx.write(
             "DELETE FROM triggers WHERE project = ?1 AND flow = ?2
              AND name NOT IN (SELECT value FROM json_each(?3))",
             params![project, flow, serde_json::to_string(&keep)?],
@@ -1092,7 +1109,7 @@ impl Store {
             if is_new {
                 files::note_seen(&tx, [project, flow, name], files)?;
             }
-            tx.execute(
+            tx.write(
                 "UPDATE triggers SET wanted = ?4
                  WHERE project = ?1 AND flow = ?2 AND name = ?3",
                 params![project, flow, name, ends.successes],
@@ -1216,7 +1233,7 @@ impl Store {
     /// Ends the schedule that started a run, because its `task` said so. Does
     /// nothing for a run that no schedule started.
     pub(crate) fn end_schedule_of(&self, run_id: &str, task: &str) -> Result<(), Error> {
-        self.conn.execute(
+        self.conn.write(
             "UPDATE triggers SET due_at = NULL, ended_at = ?2, ended_why = ?3
              WHERE ended_at IS NULL AND (project, flow, name) =
                    (SELECT r.project, r.flow, a.trigger
@@ -1317,7 +1334,7 @@ impl Store {
         };
         let moved = tx.execute(
             "UPDATE triggers SET due_at = NULL, started = started + ?5, after_runs = '[]',
-                    seen = CASE WHEN ?6 THEN (SELECT COALESCE(MAX(seq), 0) FROM transitions) ELSE seen END,
+                    seen = CASE WHEN ?6 = 1 THEN (SELECT COALESCE(MAX(seq), 0) FROM transitions) ELSE seen END,
                     seen_event = COALESCE(?7, seen_event)
              WHERE project = ?1 AND flow = ?2 AND name = ?3 AND due_at = ?4",
             params![project, flow, name, due, !busy, forgets_runs, event],
@@ -1344,7 +1361,7 @@ impl Store {
                 replay: None,
             },
         )?;
-        tx.execute(
+        tx.write(
             "UPDATE active_runs SET trigger = ?2 WHERE run_id = ?1",
             [&id, name],
         )?;
@@ -1578,7 +1595,7 @@ impl Store {
             "CREATE TEMP TABLE IF NOT EXISTS pruned_runs (id TEXT PRIMARY KEY);
              DELETE FROM pruned_runs;",
         )?;
-        tx.execute(
+        tx.write(
             "INSERT INTO pruned_runs
              SELECT r.id FROM runs r
              WHERE r.created_at < ?1
@@ -1639,7 +1656,7 @@ impl Store {
         let folder = folder
             .to_str()
             .ok_or_else(|| Error::Corrupt(format!("folder is not UTF-8: {}", folder.display())))?;
-        self.conn.execute(
+        self.conn.write(
             "INSERT INTO registered_projects (name, folder, command, registered_at)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (name) DO UPDATE
@@ -1709,7 +1726,7 @@ impl Store {
         pid: Option<u32>,
         detail: Option<&str>,
     ) -> Result<(), Error> {
-        self.conn.execute(
+        self.conn.write(
             "INSERT INTO project_processes (project, state, pid, since, detail)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (project) DO UPDATE
@@ -1720,7 +1737,7 @@ impl Store {
     }
 
     pub fn clear_project_process(&self, project: &str) -> Result<(), Error> {
-        self.conn.execute(
+        self.conn.write(
             "DELETE FROM project_processes WHERE project = ?1",
             [project],
         )?;
@@ -1794,7 +1811,7 @@ impl Store {
             )?;
             for l in lines {
                 let line = key.seal(l.line.as_bytes(), LOG_CONTEXT)?;
-                stmt.execute(params![run_id, l.task, l.attempt, line, l.at])?;
+                stmt.write(params![run_id, l.task, l.attempt, line, l.at])?;
             }
         }
         tx.commit()?;
@@ -1851,7 +1868,7 @@ impl Store {
         };
         let tx = self.conn.transaction()?;
         ensure_owner(&tx, run_id, owner)?;
-        tx.execute(
+        tx.write(
             "INSERT INTO steps (run_id, task, attempt, name, nth, request, answer, error,
                                 started_at, took_ms, input_tokens, output_tokens, cost)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
@@ -1884,6 +1901,17 @@ impl Store {
         run_id: &str,
         task: &str,
     ) -> Result<HashMap<Call, Result<Value, String>>, Error> {
+        // Most tasks have none, and this asks for them once and not four times.
+        let may_have: bool = self.conn.query_row(
+            "SELECT replay_of IS NOT NULL
+                    OR EXISTS (SELECT 1 FROM steps WHERE run_id = ?1 AND task = ?2)
+             FROM runs WHERE id = ?1",
+            [run_id, task],
+            |r| r.get(0),
+        )?;
+        if !may_have {
+            return Ok(HashMap::new());
+        }
         let round = self.rejected_attempts(run_id, task)?.len();
         let mut answers = match self.run_info(run_id)?.replay {
             Some(replay) => self.answers_of_round(&replay.run, task, round)?,
@@ -2033,14 +2061,14 @@ impl Store {
     ) -> Result<(), Error> {
         let tx = self.conn.transaction()?;
         ensure_owner(&tx, run_id, owner)?;
-        tx.execute("DELETE FROM budgets WHERE run_id = ?1", [run_id])?;
+        tx.write("DELETE FROM budgets WHERE run_id = ?1", [run_id])?;
         for Declared {
             name,
             is_flow,
             limits,
         } in budgets
         {
-            tx.execute(
+            tx.write(
                 "INSERT INTO budgets (run_id, task, is_flow, tokens, cost, time_ms, steps)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
@@ -2067,9 +2095,9 @@ impl Store {
     ) -> Result<(), Error> {
         let tx = self.conn.transaction()?;
         ensure_owner(&tx, run_id, owner)?;
-        tx.execute("DELETE FROM dependencies WHERE run_id = ?1", [run_id])?;
+        tx.write("DELETE FROM dependencies WHERE run_id = ?1", [run_id])?;
         for (task, after) in pairs {
-            tx.execute(
+            tx.write(
                 "INSERT INTO dependencies (run_id, task, after) VALUES (?1, ?2, ?3)",
                 [run_id, task, after],
             )?;
@@ -2515,7 +2543,7 @@ impl Store {
             .to_hex()
             .to_string();
         let sealed = self.run_key(run_id)?.seal(&data, &output_context(&hash))?;
-        self.conn.execute(
+        self.conn.write(
             "INSERT INTO blobs (run_id, hash, data) VALUES (?1, ?2, ?3)
              ON CONFLICT DO NOTHING",
             params![run_id, hash, sealed],
@@ -2636,7 +2664,7 @@ impl Store {
     }
 
     pub(crate) fn cache_put(&self, key: &str, run_id: &str, output: &str) -> Result<(), Error> {
-        self.conn.execute(
+        self.conn.write(
             "INSERT INTO cache (key, run_id, output, at) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (key) DO UPDATE SET run_id = ?2, output = ?3, at = ?4",
             params![key, run_id, output, now_ms()],
@@ -2790,7 +2818,7 @@ impl Store {
         if let Some(key) = &retry_key
             && run_state(&tx, run_id)?.is_some_and(RunState::is_terminal)
         {
-            tx.execute("INSERT INTO active_runs (run_id) VALUES (?1)", [run_id])?;
+            tx.write("INSERT INTO active_runs (run_id) VALUES (?1)", [run_id])?;
             let name = format!("user:{}", request.actor);
             append(
                 &tx,
@@ -2838,10 +2866,12 @@ impl Store {
         let tx = self.conn.transaction()?;
         ensure_owner(&tx, run_id, owner)?;
         let requests = requests(&tx, run_id, "AND applied_at IS NULL")?;
-        tx.execute(
-            "UPDATE controls SET applied_at = ?2 WHERE run_id = ?1 AND applied_at IS NULL",
-            params![run_id, now_ms()],
-        )?;
+        if !requests.is_empty() {
+            tx.write(
+                "UPDATE controls SET applied_at = ?2 WHERE run_id = ?1 AND applied_at IS NULL",
+                params![run_id, now_ms()],
+            )?;
+        }
         tx.commit()?;
         let mut opener = TextOpener::new(self, run_id);
         requests
@@ -2985,7 +3015,7 @@ fn settle_trigger(
         Next::At(due) if why.is_none() => Some(due),
         _ => None,
     };
-    conn.execute(
+    conn.write(
         "UPDATE triggers SET due_at = ?4, ended_why = ?5,
                 ended_at = CASE WHEN CAST(?5 AS TEXT) IS NOT NULL
                                 THEN COALESCE(ended_at, ?6) END
@@ -3002,11 +3032,11 @@ fn count_success(conn: &Connection, run_id: &str, owner: &str) -> Result<(), Err
     let trigger = "(project, flow, name) =
         (SELECT r.project, r.flow, a.trigger FROM active_runs a JOIN runs r ON r.id = a.run_id
          WHERE a.run_id = ?1 AND a.owner = ?2)";
-    conn.execute(
+    conn.write(
         &format!("UPDATE triggers SET succeeded = succeeded + 1 WHERE {trigger}"),
         [run_id, owner],
     )?;
-    conn.execute(
+    conn.write(
         &format!(
             "UPDATE triggers SET due_at = NULL, ended_at = ?3,
                     ended_why = succeeded || ' of its runs succeeded'
@@ -3072,7 +3102,7 @@ fn insert_run(conn: &Connection, master: &Key, run: &NewRun<'_>) -> Result<Strin
         created_at,
         replay,
     });
-    conn.execute(
+    conn.write(
         "INSERT INTO runs (id, project, flow, params, created_at, head,
                            replay_of, replay_from, replay_live)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -3088,8 +3118,8 @@ fn insert_run(conn: &Connection, master: &Key, run: &NewRun<'_>) -> Result<Strin
             replay.is_some_and(|r| r.live),
         ],
     )?;
-    conn.execute("INSERT INTO active_runs (run_id) VALUES (?1)", [&id])?;
-    conn.execute(
+    conn.write("INSERT INTO active_runs (run_id) VALUES (?1)", [&id])?;
+    conn.write(
         "INSERT INTO run_keys (run_id, key) VALUES (?1, ?2)",
         params![
             id,
@@ -3129,16 +3159,20 @@ fn run_state(conn: &Connection, run_id: &str) -> Result<Option<RunState>, Error>
 /// Fails with [`Error::LeaseLost`] unless `owner` holds the run. Meant for a
 /// transaction that already took the write lock.
 pub(crate) fn ensure_owner(conn: &Connection, run_id: &str, owner: &str) -> Result<(), Error> {
+    let fact = format!("{owner} holds {run_id}");
+    if conn.is_known(&fact) {
+        return Ok(());
+    }
     let holds: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM active_runs WHERE run_id = ?1 AND owner = ?2)",
         [run_id, owner],
         |r| r.get(0),
     )?;
-    if holds {
-        Ok(())
-    } else {
-        Err(Error::LeaseLost(run_id.into()))
+    if !holds {
+        return Err(Error::LeaseLost(run_id.into()));
     }
+    conn.note(fact);
+    Ok(())
 }
 
 /// A sealed column as the bytes it holds. A value someone wrote by hand as
@@ -3245,7 +3279,7 @@ fn sign_end(conn: &Connection, run_id: &str, signer: &Identity) -> Result<(), Er
         r.get(0)
     })?;
     let signature = signer.sign(sign::END, &end_to_sign(run_id, &head));
-    conn.execute(
+    conn.write(
         "UPDATE runs SET signer = ?2, signature = ?3 WHERE id = ?1",
         params![
             run_id,
@@ -3375,9 +3409,12 @@ fn append(
         (None, true) => "",
         (None, false) => return Err(Error::Corrupt("verdicts without a task".into())),
     };
-    let prev: String = conn.query_row("SELECT head FROM runs WHERE id = ?1", [t.run_id], |r| {
-        r.get(0)
-    })?;
+    let (prev, has_steps): (String, bool) = conn.query_row(
+        "SELECT head, EXISTS (SELECT 1 FROM steps WHERE run_id = ?1 AND transition IS NULL)
+         FROM runs WHERE id = ?1",
+        [t.run_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     let at = now_ms();
     let reason = seal_text(key, t.reason, REASON_CONTEXT)?;
     let feedback: Vec<Option<Vec<u8>>> = verdicts
@@ -3420,12 +3457,16 @@ fn append(
         labels: labels.as_deref(),
         at,
     };
-    let covered = uncovered_steps(conn, t.run_id)?;
+    let covered = if has_steps {
+        uncovered_steps(conn, t.run_id)?
+    } else {
+        Vec::new()
+    };
     let hash = chain::link(&prev, &link, &contents, &covered);
-    let seq: i64 = conn.query_row(
+    conn.write(
         "INSERT INTO transitions (run_id, task, attempt, state, reason, actor, request, output,
                                   labels, at, hash)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) RETURNING seq",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             t.run_id,
             t.task,
@@ -3439,25 +3480,26 @@ fn append(
             at,
             hash
         ],
-        |r| r.get(0),
     )?;
-    if !covered.is_empty() {
-        conn.execute(
-            "UPDATE steps SET transition = ?2 WHERE run_id = ?1 AND transition IS NULL",
-            params![t.run_id, seq],
+    // Nobody else writes meanwhile, so the newest transition is the one above.
+    if has_steps {
+        conn.write(
+            "UPDATE steps SET transition = (SELECT MAX(seq) FROM transitions)
+             WHERE run_id = ?1 AND transition IS NULL",
+            [t.run_id],
         )?;
     }
     let mut stmt = conn.prepare(
         "INSERT INTO verdicts (run_id, transition, task, attempt, verifier, passed, feedback,
                                took_ms, at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+         VALUES (?1, (SELECT MAX(seq) FROM transitions), ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
     for v in &records {
-        stmt.execute(params![
-            t.run_id, seq, v.task, v.attempt, v.verifier, v.passed, v.feedback, v.took_ms, v.at,
+        stmt.write(params![
+            t.run_id, v.task, v.attempt, v.verifier, v.passed, v.feedback, v.took_ms, v.at,
         ])?;
     }
-    conn.execute(
+    conn.write(
         "UPDATE runs SET head = ?2 WHERE id = ?1",
         params![t.run_id, hash],
     )?;
@@ -4056,6 +4098,25 @@ mod tests {
         .unwrap();
         let err = store_in(&dir).run_key(&run).unwrap_err().to_string();
         assert!(err.contains("not the one of this store"), "{err}");
+    }
+
+    #[test]
+    fn a_shredded_key_is_not_remembered_from_an_earlier_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store_in(&dir);
+        let run = store.create_run("p", "f", &Value::Null, None).unwrap();
+        store.begin().unwrap();
+        let key = *store.run_key(&run).unwrap().as_bytes();
+        assert_eq!(store.run_key(&run).unwrap().as_bytes(), &key);
+        store.commit().unwrap();
+        store_in(&dir)
+            .conn
+            .execute("DELETE FROM run_keys WHERE run_id = ?1", [&run])
+            .unwrap();
+        assert!(matches!(store.run_key(&run), Err(Error::RunKeyGone(_))));
+        store.begin().unwrap();
+        assert!(matches!(store.run_key(&run), Err(Error::RunKeyGone(_))));
+        store.roll_back();
     }
 
     #[test]

@@ -159,7 +159,7 @@ pub(crate) fn forget_others(
     [project, flow, trigger]: [&str; 3],
     present: &[String],
 ) -> Result<(), Error> {
-    conn.execute(
+    conn.write(
         "DELETE FROM seen_files WHERE project = ?1 AND flow = ?2 AND trigger = ?3
          AND mark NOT IN (SELECT value FROM json_each(?4))",
         params![project, flow, trigger, serde_json::to_string(present)?],

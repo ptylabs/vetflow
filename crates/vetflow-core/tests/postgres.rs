@@ -29,8 +29,7 @@ fn server() -> Option<(TempStore, String)> {
     Some((store, schema))
 }
 
-/// Runs statements on a connection of its own, in a thread since the client cannot be
-/// used from a task.
+/// Uses a connection of its own, in a thread since the client cannot be used from a task.
 fn run_sql(sql: String) {
     let server = std::env::var("VETFLOW_TEST_POSTGRES").unwrap();
     std::thread::spawn(move || {
@@ -123,11 +122,13 @@ async fn a_daemon_goes_on_after_its_connections_are_cut() {
     let shutdown = CancellationToken::new();
     let engine = Engine::new(&location).lease(Duration::from_secs(1));
     let daemon = Daemon::new(engine).flow(flow, [every_second]);
-    let serving = tokio::spawn(daemon.run(shutdown.clone()));
+    let mut serving = tokio::spawn(daemon.run(shutdown.clone()));
     let started = Instant::now();
     for cuts in 1..=5 {
         while ran.load(Ordering::Relaxed) < cuts {
-            assert!(!serving.is_finished(), "the daemon stopped");
+            if serving.is_finished() {
+                panic!("the daemon stopped: {:?}", (&mut serving).await);
+            }
             assert!(started.elapsed() < Duration::from_secs(60));
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

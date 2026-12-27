@@ -1,7 +1,7 @@
 //! The database under the store. The rest of the store only knows what is here, so
 //! that its SQL does not depend on which database it is.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::ops::Deref;
 use std::path::Path;
@@ -65,7 +65,7 @@ impl std::error::Error for StoreError {
 pub(crate) enum Failure {
     Sqlite(rusqlite::Error),
     #[cfg(feature = "postgres")]
-    Postgres(postgres::Error),
+    Postgres(tokio_postgres::Error),
     Other(String),
 }
 
@@ -76,8 +76,8 @@ impl From<rusqlite::Error> for Failure {
 }
 
 #[cfg(feature = "postgres")]
-impl From<postgres::Error> for Failure {
-    fn from(err: postgres::Error) -> Self {
+impl From<tokio_postgres::Error> for Failure {
+    fn from(err: tokio_postgres::Error) -> Self {
         Self::Postgres(err)
     }
 }
@@ -257,6 +257,11 @@ pub(crate) struct Connection {
     depth: Cell<u32>,
     /// Whether a transaction inside the open one was rolled back.
     part_failed: Cell<bool>,
+    /// How many transactions there have been, so that what was read in one can be told
+    /// from what was read before.
+    count: Cell<u64>,
+    /// What was found true last, and the transaction it was found in.
+    known: RefCell<Option<(u64, String)>>,
 }
 
 enum Database {
@@ -271,6 +276,8 @@ impl Connection {
             database,
             depth: Cell::new(0),
             part_failed: Cell::new(false),
+            count: Cell::new(0),
+            known: RefCell::new(None),
         }
     }
 
@@ -364,6 +371,17 @@ impl Connection {
         }
     }
 
+    /// Changes rows, for whoever does not need to know how many. A server hears of it
+    /// together with whatever it is asked next, so an error may only show then, when the
+    /// transaction is committed at the latest.
+    pub fn write(&self, sql: &str, params: impl Params) -> Result<()> {
+        match &self.database {
+            Database::Sqlite(_) => self.execute(sql, params).map(drop),
+            #[cfg(feature = "postgres")]
+            Database::Postgres(server) => server.write(sql, owned(&params)?),
+        }
+    }
+
     /// Runs several statements that take no values.
     pub fn execute_batch(&self, sql: &str) -> Result<()> {
         match &self.database {
@@ -426,7 +444,26 @@ impl Connection {
             Database::Postgres(server) => server.begin_reading()?,
         }
         self.depth.set(1);
+        self.count.set(self.count.get() + 1);
         Ok(Transaction::of(self))
+    }
+
+    /// Which transaction is open, if one is. Until it ends nobody else can change what
+    /// it has read.
+    pub fn open_transaction(&self) -> Option<u64> {
+        (self.depth.get() > 0).then(|| self.count.get())
+    }
+
+    /// Whether [`Self::note`] was told this in the transaction that is open.
+    pub fn is_known(&self, fact: &str) -> bool {
+        let known = self.known.borrow();
+        let known = known.as_ref().map(|(then, known)| (*then, known.as_str()));
+        known.is_some() && known == self.open_transaction().map(|now| (now, fact))
+    }
+
+    /// Remembers something that is true until the open transaction ends.
+    pub fn note(&self, fact: String) {
+        *self.known.borrow_mut() = self.open_transaction().map(|now| (now, fact));
     }
 
     /// Starts to write until [`Self::commit`] or [`Self::roll_back`]. Inside another
@@ -438,6 +475,7 @@ impl Connection {
                 #[cfg(feature = "postgres")]
                 Database::Postgres(server) => server.begin_writing()?,
             }
+            self.count.set(self.count.get() + 1);
         }
         self.depth.set(self.depth.get() + 1);
         Ok(())
@@ -546,6 +584,10 @@ impl Statement<'_> {
         self.connection.execute(&self.sql, params)
     }
 
+    pub fn write(&mut self, params: impl Params) -> Result<()> {
+        self.connection.write(&self.sql, params)
+    }
+
     pub fn query(&mut self, params: impl Params) -> Result<Rows> {
         Ok(Rows(self.connection.rows(&self.sql, &params)?.into_iter()))
     }
@@ -649,6 +691,26 @@ mod tests {
         add("d").unwrap();
         store.commit().unwrap();
         assert_eq!(names(&store), ["a", "b", "d"]);
+
+        // A server says at the commit, at the latest, that a change failed.
+        store.begin().unwrap();
+        store
+            .write("INSERT INTO t VALUES (?1)", ["e"])
+            .and_then(|()| store.write("INSERT INTO nowhere VALUES (?1)", ["e"]))
+            .and_then(|()| store.commit())
+            .unwrap_err();
+        store.roll_back().unwrap();
+        store.write("INSERT INTO t VALUES (?1)", ["f"]).unwrap();
+        assert_eq!(names(&store), ["a", "b", "d", "f"]);
+
+        store.begin().unwrap();
+        store.note("the turn is ours".into());
+        assert!(store.is_known("the turn is ours") && !store.is_known("another"));
+        store.commit().unwrap();
+        assert!(!store.is_known("the turn is ours"));
+        store.begin().unwrap();
+        assert!(!store.is_known("the turn is ours"));
+        store.roll_back().unwrap();
         store.execute_batch("DROP TABLE t").unwrap();
     }
 }
