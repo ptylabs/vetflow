@@ -51,7 +51,7 @@ type PoolKey = (u32, blake3::Hash);
 /// Connections that nobody uses now. A new one takes as long as many statements, and
 /// the server then has to learn about each table again.
 static IDLE: Mutex<Vec<(PoolKey, mpsc::Sender<Order>)>> = Mutex::new(Vec::new());
-/// How many of them are kept.
+/// How many of them are kept. The one that has waited longest gives way to another.
 const MOST_IDLE: usize = 4;
 
 impl Server {
@@ -178,7 +178,7 @@ impl Server {
 fn take_idle(key: PoolKey) -> Option<mpsc::Sender<Order>> {
     let mut idle = IDLE.lock().ok()?;
     let at = idle.iter().position(|(other, _)| *other == key)?;
-    Some(idle.swap_remove(at).1)
+    Some(idle.remove(at).1)
 }
 
 impl Drop for Server {
@@ -192,9 +192,10 @@ impl Drop for Server {
         if self.orders.send(Box::new(undo)).is_err() {
             return;
         }
-        if let Ok(mut idle) = IDLE.lock()
-            && idle.len() < MOST_IDLE
-        {
+        if let Ok(mut idle) = IDLE.lock() {
+            if idle.len() == MOST_IDLE {
+                idle.remove(0);
+            }
             idle.push((self.key, self.orders.clone()));
         }
     }

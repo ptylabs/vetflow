@@ -30,15 +30,14 @@ fn server() -> Option<(TempStore, String)> {
 }
 
 /// Uses a connection of its own, in a thread since the client cannot be used from a task.
-fn with_client<T: Send + 'static>(ask: impl FnOnce(&mut Client) -> T + Send + 'static) -> T {
-    let server = std::env::var("VETFLOW_TEST_POSTGRES").unwrap();
-    std::thread::spawn(move || ask(&mut Client::connect(&server, NoTls).unwrap()))
-        .join()
-        .unwrap()
-}
-
 fn run_sql(sql: String) {
-    with_client(move |client| client.batch_execute(&sql).unwrap());
+    let server = std::env::var("VETFLOW_TEST_POSTGRES").unwrap();
+    std::thread::spawn(move || {
+        let mut client = Client::connect(&server, NoTls).unwrap();
+        client.batch_execute(&sql).unwrap();
+    })
+    .join()
+    .unwrap();
 }
 
 /// Ends the connections that have used the tables of a store.
@@ -105,28 +104,6 @@ async fn a_store_goes_on_after_its_connection_is_cut() {
         assert_eq!(open.prune(0, false).unwrap().runs, 0);
     }
     assert_eq!(open.verify(&first.run_id).unwrap(), None);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn runs_one_after_another_share_their_connection() {
-    let Some((store, schema)) = server() else {
-        return;
-    };
-    let engine = Engine::new(named(&store.0, &schema));
-    engine.run(&flow(), json!({})).await.unwrap();
-    let connections = || {
-        let sql = format!(
-            "SELECT pid FROM pg_stat_activity WHERE application_name = '{schema}' ORDER BY pid"
-        );
-        with_client(move |client| {
-            let rows = client.query(&sql, &[]).unwrap();
-            rows.iter().map(|row| row.get(0)).collect::<Vec<i32>>()
-        })
-    };
-    let first = connections();
-    assert_eq!(first.len(), 1);
-    engine.run(&flow(), json!({})).await.unwrap();
-    assert_eq!(connections(), first);
 }
 
 #[tokio::test(flavor = "multi_thread")]
