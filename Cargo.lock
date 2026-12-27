@@ -4415,7 +4415,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vetflow"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "serde_json",
  "tokio",
@@ -4425,7 +4425,7 @@ dependencies = [
 
 [[package]]
 name = "vetflow-cli"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "clap",
  "clap_complete",
@@ -4452,7 +4452,7 @@ dependencies = [
 
 [[package]]
 name = "vetflow-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -4498,7 +4498,7 @@ dependencies = [
 
 [[package]]
 name = "vetflow-py"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "pyo3",
  "secrecy",
