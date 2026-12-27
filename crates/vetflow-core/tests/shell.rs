@@ -39,17 +39,17 @@ async fn failure(task: Task, params: Value) -> (String, u32) {
 #[tokio::test]
 async fn what_a_command_prints_is_its_output_and_its_log() {
     let store = TempStore::new();
-    let command = "echo one; echo; echo aside >&2; printf 'caf\\351 two\\n\\n'";
+    let command = "echo one; echo; echo aside >&2; printf 'ol\\351 two\\n\\n'";
     let flow = Flow::new("f").task(Task::shell("say", command));
     let report = run(&store, &flow, json!({})).await;
-    assert_eq!(report.outputs["say"], "one\n\ncaf\u{fffd} two");
+    assert_eq!(report.outputs["say"], "one\n\nol\u{fffd} two");
     let log = Store::open(&store.0)
         .unwrap()
         .logs(&report.run_id, "say", None, 0)
         .unwrap();
     let mut lines: Vec<_> = log.iter().map(|entry| entry.line.as_str()).collect();
     lines.sort_unstable();
-    assert_eq!(lines, ["", "", "aside", "caf\u{fffd} two", "one"]);
+    assert_eq!(lines, ["", "", "aside", "ol\u{fffd} two", "one"]);
 }
 
 #[tokio::test]

@@ -58,7 +58,7 @@ async fn a_program_that_never_answers_fails_the_handshake_once() {
 #[tokio::test]
 async fn a_program_starts_empty_in_its_own_folder_and_its_output_is_logged() {
     let store = TempStore::new();
-    let script = "echo to stderr >&2; printf 'caf\\351\\n'; echo to stdout; echo \"HOME=$HOME\"; echo \"GIVEN=$GIVEN\"; pwd";
+    let script = "echo to stderr >&2; printf 'ol\\351\\n'; echo to stdout; echo \"HOME=$HOME\"; echo \"GIVEN=$GIVEN\"; pwd";
     let flow = Flow::new("f").task(Task::process(
         "plain",
         Process::new("/bin/sh")
@@ -80,13 +80,7 @@ async fn a_program_starts_empty_in_its_own_folder_and_its_output_is_logged() {
         !std::path::Path::new(folder).exists(),
         "the folder goes with the attempt"
     );
-    for expected in [
-        "to stderr",
-        "caf\u{fffd}",
-        "to stdout",
-        "HOME=",
-        "GIVEN=yes",
-    ] {
+    for expected in ["to stderr", "ol\u{fffd}", "to stdout", "HOME=", "GIVEN=yes"] {
         assert!(
             lines.iter().any(|l| l == expected),
             "{expected} in {lines:?}"
