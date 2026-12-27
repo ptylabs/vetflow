@@ -1,6 +1,6 @@
 # Benchmarks
 
-These time what vetflow and other systems add to a flow, with tasks that do nothing. Every
+These measure what vetflow and other systems add to a flow, with tasks that do nothing. Every
 system runs the same three flows, one with a single task, one with 20 tasks where each waits
 for the one before, and one with 200 tasks that run up to 16 at a time and a last one that
 waits for them all.
@@ -10,22 +10,46 @@ python3 benchmarks/compare.py
 python3 benchmarks/chart.py
 ```
 
-It needs [uv](https://docs.astral.sh/uv/) and Docker, and the machine should have nothing
-else to do meanwhile. The first command writes the seconds of each run to
-[results.json](results.json), and the second draws the chart of the README from them.
+It needs Linux with systemd, [uv](https://docs.astral.sh/uv/) and Docker, takes about
+twenty minutes, and the machine should have nothing else to do meanwhile. The first
+command writes the numbers to [results.json](results.json), and the second draws the
+charts of the README from them.
 
-## Results
+## How long they take
 
 | System | 1 task | 20 in a row | 200 in parallel |
 | --- | ---: | ---: | ---: |
-| vetflow, SQLite | 22 ms | 51 ms | 62 ms |
-| DBOS, Postgres | 15 ms | 54 ms | 248 ms |
-| vetflow, Postgres | 25 ms | 82 ms | 253 ms |
-| DBOS, SQLite | 20 ms | 109 ms | 1.4 s |
-| Prefect, server with SQLite | 54 ms | 94 ms | 2.8 s |
-| Temporal, development server | 75 ms | 621 ms | 2.8 s |
-| Dagster, one process | 229 ms | 699 ms | 5.2 s |
-| Airflow, Postgres | 1.8 s | 19.0 s | 15.3 s |
+| vetflow, SQLite | 19 ms | 46 ms | 62 ms |
+| DBOS, Postgres | 17 ms | 55 ms | 249 ms |
+| vetflow, Postgres | 23 ms | 83 ms | 233 ms |
+| DBOS, SQLite | 21 ms | 102 ms | 1.4 s |
+| Prefect, server with SQLite | 53 ms | 87 ms | 2.6 s |
+| Temporal, development server | 79 ms | 623 ms | 2.8 s |
+| Dagster, one process | 235 ms | 696 ms | 5.2 s |
+| Airflow, Postgres | 1.8 s | 19 s | 15.9 s |
+
+## What they use
+
+| System | Processes | Memory at rest | Memory at most | CPU at rest | CPU for 200 tasks | Disk for 200 tasks | Packages | Installed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| vetflow, SQLite | 1 | 21 MB | 23 MB | 0.0 % | 68 ms | 148 KB | 6 | 58 MB |
+| DBOS, Postgres | 26 | 155 MB | 166 MB | 1.7 % | 354 ms | 82 KB | 11 | 54 MB |
+| vetflow, Postgres | 8 | 75 MB | 77 MB | 0.4 % | 250 ms | 212 KB | 6 | 58 MB |
+| DBOS, SQLite | 1 | 81 MB | 88 MB | 0.6 % | 539 ms | 47 KB | 11 | 54 MB |
+| Prefect, server with SQLite | 2 | 336 MB | 343 MB | 2.6 % | 4.1 s | 4237 KB | 105 | 229 MB |
+| Temporal, development server | 2 | 212 MB | 230 MB | 3.7 % | 2 s | 125 KB | 5 | 177 MB |
+| Dagster, one process | 1 | 106 MB | 116 MB | 0.0 % | 2.5 s | 1640 KB | 48 | 113 MB |
+| Airflow, Postgres | 64 | 2 GB | 2.4 GB | 5.0 % | 37.2 s | 3654 KB | 136 | 288 MB |
+
+- **Processes, memory and CPU** add up the program, its server and its Postgres, as the
+  control groups of Linux count them. Memory leaves out the files that the kernel keeps
+  while there is room. At rest means ten seconds without any run.
+- **CPU for 200 tasks** is the time of all the cores together for one of the runs with
+  200 tasks in parallel. In a system with a server it includes what the server does anyway
+  meanwhile.
+- **Disk** is what the state grows with each of those runs, logs included.
+- **Packages and size** are what `pip install` leaves, without Python, and for Temporal
+  the development server that it downloads. Postgres is not in it.
 
 Measured on 2026-12-27 on an AMD Ryzen 7 8745HS with an NVMe disk, with the vetflow that
 follows 0.8.0, DBOS 3.9.0, Temporal 1.38.0 for Python, Prefect 3.9.8, Dagster 1.13.35 and
@@ -34,7 +58,7 @@ Airflow 3.4.1.
 ## How each one runs
 
 Each flow runs once to warm up and then five times, with a second of rest before each run.
-The numbers are medians. Everything runs on one machine with its state on the same
+The times are medians. Everything runs on one machine with its state on the same
 disk, and Postgres and the others keep the settings they come with.
 
 - **vetflow** runs inside the program that asks, with its store in a file or in Postgres.
@@ -48,13 +72,16 @@ disk, and Postgres and the others keep the settings they come with.
   others. Its other ways to run one start a process for each task.
 - **Airflow** is `airflow standalone` with its state in Postgres. It starts a process for
   each task. Its time goes from when the run is queued until it ends, as its database says,
-  so its command line does not count.
+  so its command line does not
+  count.
 
 ## What they do not say
 
 A task that takes a minute takes a minute in all of them. These numbers matter when a flow
 has many short tasks, or when someone waits for it.
 
-They say nothing about many machines working together, which is what the servers of Airflow
+[Next to other tools](../docs/comparison.md) compares what each one can do.
+
+The numbers say nothing about many machines working together, which is what the servers of Airflow
 and Temporal are made for. The time of a disk write also changes from one machine to
 another and from one hour to the next, so compare numbers of the same round only.

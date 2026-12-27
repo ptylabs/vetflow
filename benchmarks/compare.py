@@ -1,10 +1,10 @@
-"""Times the same empty flows in vetflow and in others, one after another.
+"""Measures the same empty flows in vetflow and in others, one after another.
 
     python3 benchmarks/compare.py [--wheel vetflow.whl] [system ...]
 
-It needs uv and Docker, takes about fifteen minutes and leaves its environments in
-target/benchmarks. The machine should have nothing else to do meanwhile. The times go to
-benchmarks/results.json, and chart.py draws them.
+It needs Linux with systemd, uv and Docker, takes about twenty minutes and leaves its
+environments in target/benchmarks. The machine should have nothing else to do meanwhile.
+The numbers go to benchmarks/results.json, and chart.py draws them.
 """
 
 import argparse
@@ -18,6 +18,8 @@ import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+
+from resources import group_of
 
 HERE = Path(__file__).resolve().parent
 WORK = HERE.parent / "target" / "benchmarks"
@@ -43,6 +45,7 @@ PACKAGES = {
         f"--constraints={CONSTRAINTS}",
     ],
 }
+DATABASE = "vetflow-benchmarks"
 POSTGRES_PORT = 15432
 POSTGRES = f"postgresql://postgres@127.0.0.1:{POSTGRES_PORT}"
 PREFECT_PORT = 14200
@@ -83,6 +86,8 @@ def environment(name: str, store: str) -> dict[str, str]:
         "PATH": f"{WORK / name / 'bin'}:{os.environ['PATH']}",
         "REPEAT": str(REPEAT),
         "STORE": store,
+        "STATE": str(STATE),
+        "DATABASE": DATABASE,
         # So that nothing asks for the password of the desktop keyring.
         "VETFLOW_KEYRING": "off",
         "XDG_DATA_HOME": str(STATE / "data"),
@@ -104,32 +109,38 @@ def environment(name: str, store: str) -> dict[str, str]:
     }
 
 
+def apart(command: list[str | Path]) -> list[str | Path]:
+    """The same command in a control group of its own, which counts what it uses."""
+    return ["systemd-run", "--user", "--scope", "--quiet", *command]
+
+
 @contextmanager
-def postgres() -> Iterator[None]:
-    """With its defaults, so it waits for the disk as in production."""
-    name = "vetflow-benchmarks"
+def postgres() -> Iterator[int]:
+    """With its defaults, so it waits for the disk. Gives its process."""
     subprocess.run(
-        ["docker", "run", "--detach", "--rm", "--name", name]
+        ["docker", "run", "--detach", "--name", DATABASE]
         + ["--publish", f"127.0.0.1:{POSTGRES_PORT}:5432"]
         + ["--env", "POSTGRES_HOST_AUTH_METHOD=trust", "postgres:15-alpine"],
         check=True,
         stdout=subprocess.DEVNULL,
     )
     try:
-        ask = f"docker exec {name} psql -q -h 127.0.0.1 -U postgres -c".split()
+        ask = f"docker exec {DATABASE} psql -q -h 127.0.0.1 -U postgres -c".split()
         while subprocess.run([*ask, "SELECT 1"], capture_output=True).returncode != 0:
             time.sleep(0.5)
         for database in ["vetflow", "dbos", "airflow"]:
             subprocess.run([*ask, f"CREATE DATABASE {database}"], check=True)
-        yield
+        inspect = ["docker", "inspect", "--format", "{{.State.Pid}}", DATABASE]
+        yield int(subprocess.check_output(inspect))
     finally:
-        # Its volume goes with it.
-        subprocess.run(["docker", "stop", name], check=True, stdout=subprocess.DEVNULL)
+        remove = ["docker", "rm", "--force", "--volumes", DATABASE]
+        subprocess.run(remove, check=True, stdout=subprocess.DEVNULL)
 
 
 @contextmanager
-def server(name: str, env: dict[str, str]) -> Iterator[None]:
-    """The server of those that need one, as their guides say to start it."""
+def server(name: str, env: dict[str, str]) -> Iterator[int | None]:
+    """The server of those that need one, as their guides say to start it. Gives its
+    process."""
     if name == "prefect":
         command = ["prefect", "server", "start", "--port", str(PREFECT_PORT)]
         ready = f"http://127.0.0.1:{PREFECT_PORT}/api/health"
@@ -140,11 +151,11 @@ def server(name: str, env: dict[str, str]) -> Iterator[None]:
         command = ["airflow", "standalone"]
         ready = f"http://127.0.0.1:{AIRFLOW_PORT}/api/v2/monitor/health"
     else:
-        yield
+        yield None
         return
     with (STATE / f"{name}.log").open("w") as log:
         process = subprocess.Popen(
-            [WORK / name / "bin" / command[0], *command[1:]],
+            apart([WORK / name / "bin" / command[0], *command[1:]]),
             env=env,
             stdout=log,
             stderr=log,
@@ -154,7 +165,7 @@ def server(name: str, env: dict[str, str]) -> Iterator[None]:
             while not answers(ready):
                 time.sleep(1)
             time.sleep(20)  # Airflow still has to find its flows.
-            yield
+            yield process.pid
         finally:
             for how in [signal.SIGTERM, signal.SIGKILL]:
                 try:
@@ -173,23 +184,24 @@ def answers(address: str) -> bool:
         return False
 
 
-def times(name: str, store: str) -> dict[str, list[float]]:
+def measured(name: str, store: str) -> dict[str, dict]:
     env = environment(name, store)
-    with server(name, env):
+    runner: list[str | Path] = [WORK / name / "bin" / "python", HERE / f"run_{name}.py"]
+    with postgres() as database, server(name, env) as serving:
+        used = [serving] if serving else []
+        if store.startswith("postgres"):
+            used.append(database)
+        env["GROUPS_USED"] = ":".join(str(group_of(process)) for process in used)
         done = subprocess.run(
-            [WORK / name / "bin" / "python", HERE / f"run_{name}.py"],
-            env=env,
-            stdout=subprocess.PIPE,
-            text=True,
-            check=True,
+            apart(runner), env=env, stdout=subprocess.PIPE, text=True, check=True
         )
     line = next(line for line in done.stdout.splitlines() if line.startswith("RESULT "))
-    seconds: dict[str, list[float]] = json.loads(line.removeprefix("RESULT "))
-    return seconds
+    result: dict[str, dict] = json.loads(line.removeprefix("RESULT "))
+    return result
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Times empty flows.")
+    parser = argparse.ArgumentParser(description="Measures empty flows.")
     parser.add_argument("--wheel", help="a vetflow that is not on PyPI")
     parser.add_argument("systems", nargs="*", help=f"some of {', '.join(PACKAGES)}")
     asked = parser.parse_args()
@@ -206,11 +218,10 @@ def main() -> None:
     results = {}
     if asked.systems and RESULTS.exists():
         results = json.loads(RESULTS.read_text())
-    with postgres():
-        for label, (name, store) in chosen.items():
-            results[label] = times(name, store)
-            print(label, results[label], flush=True)
-    RESULTS.write_text(json.dumps(results, indent=1) + "\n")
+    for label, (name, store) in chosen.items():
+        results[label] = measured(name, store)
+        print(label, results[label], flush=True)
+        RESULTS.write_text(json.dumps(results, indent=1) + "\n")
 
 
 if __name__ == "__main__":

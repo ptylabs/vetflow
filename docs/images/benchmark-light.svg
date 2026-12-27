@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 352" width="880" height="352" role="img" font-size="13" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
-<title>Time that each system takes to run a flow of empty tasks</title>
+<title>Time to run a flow whose tasks do nothing</title>
 <rect width="100%" height="100%" fill="#ffffff"/>
 <text x="0" y="20" font-size="15" font-weight="600" fill="#1f2328">Time to run a flow whose tasks do nothing</text>
 <text x="0" y="40" fill="#59636e">Median of five runs on one machine. Less is better, and each line is ten times the one before.</text>
@@ -12,22 +12,22 @@
 <text x="312.9" y="336" font-size="11" text-anchor="middle" fill="#59636e">1 s</text>
 <path d="M359.8 78V318" stroke="#d1d9e0"/>
 <text x="359.8" y="336" font-size="11" text-anchor="middle" fill="#59636e">10 s</text>
-<circle cx="235.6" cy="93.0" r="5" fill="#257de0"/>
-<text x="245.6" y="97.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">22 ms</text>
-<circle cx="226.7" cy="123.0" r="5" fill="#818b98"/>
-<text x="236.7" y="127.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">15 ms</text>
-<circle cx="237.5" cy="153.0" r="5" fill="#257de0"/>
-<text x="247.5" y="157.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">25 ms</text>
-<circle cx="233.7" cy="183.0" r="5" fill="#818b98"/>
-<text x="243.7" y="187.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">20 ms</text>
-<circle cx="253.5" cy="213.0" r="5" fill="#818b98"/>
-<text x="263.5" y="217.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">54 ms</text>
-<circle cx="260.2" cy="243.0" r="5" fill="#818b98"/>
-<text x="270.2" y="247.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">75 ms</text>
-<circle cx="282.9" cy="273.0" r="5" fill="#818b98"/>
-<text x="292.9" y="277.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">229 ms</text>
-<circle cx="325.1" cy="303.0" r="5" fill="#818b98"/>
-<text x="335.1" y="307.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">1.8 s</text>
+<circle cx="232.1" cy="93.0" r="5" fill="#257de0"/>
+<text x="242.1" y="97.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">19 ms</text>
+<circle cx="230.0" cy="123.0" r="5" fill="#818b98"/>
+<text x="240.0" y="127.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">17 ms</text>
+<circle cx="236.2" cy="153.0" r="5" fill="#257de0"/>
+<text x="246.2" y="157.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">23 ms</text>
+<circle cx="233.9" cy="183.0" r="5" fill="#818b98"/>
+<text x="243.9" y="187.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">21 ms</text>
+<circle cx="252.9" cy="213.0" r="5" fill="#818b98"/>
+<text x="262.9" y="217.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">53 ms</text>
+<circle cx="261.1" cy="243.0" r="5" fill="#818b98"/>
+<text x="271.1" y="247.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">79 ms</text>
+<circle cx="283.4" cy="273.0" r="5" fill="#818b98"/>
+<text x="293.4" y="277.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">235 ms</text>
+<circle cx="325.0" cy="303.0" r="5" fill="#818b98"/>
+<text x="335.0" y="307.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">1.8 s</text>
 <text x="430" y="70" font-weight="600" fill="#1f2328">20 in a row</text>
 <path d="M444.1 78V318" stroke="#d1d9e0"/>
 <text x="444.1" y="336" font-size="11" text-anchor="middle" fill="#59636e">10 ms</text>
@@ -37,22 +37,22 @@
 <text x="537.9" y="336" font-size="11" text-anchor="middle" fill="#59636e">1 s</text>
 <path d="M584.8 78V318" stroke="#d1d9e0"/>
 <text x="584.8" y="336" font-size="11" text-anchor="middle" fill="#59636e">10 s</text>
-<circle cx="477.2" cy="93.0" r="5" fill="#257de0"/>
-<text x="487.2" y="97.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">51 ms</text>
-<circle cx="478.4" cy="123.0" r="5" fill="#818b98"/>
-<text x="488.4" y="127.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">54 ms</text>
-<circle cx="487.1" cy="153.0" r="5" fill="#257de0"/>
-<text x="497.1" y="157.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">82 ms</text>
-<circle cx="492.8" cy="183.0" r="5" fill="#818b98"/>
-<text x="502.8" y="187.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">109 ms</text>
-<circle cx="489.8" cy="213.0" r="5" fill="#818b98"/>
-<text x="499.8" y="217.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">94 ms</text>
-<circle cx="528.2" cy="243.0" r="5" fill="#818b98"/>
-<text x="538.2" y="247.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">621 ms</text>
+<circle cx="475.2" cy="93.0" r="5" fill="#257de0"/>
+<text x="485.2" y="97.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">46 ms</text>
+<circle cx="479.0" cy="123.0" r="5" fill="#818b98"/>
+<text x="489.0" y="127.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">55 ms</text>
+<circle cx="487.2" cy="153.0" r="5" fill="#257de0"/>
+<text x="497.2" y="157.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">83 ms</text>
+<circle cx="491.4" cy="183.0" r="5" fill="#818b98"/>
+<text x="501.4" y="187.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">102 ms</text>
+<circle cx="488.3" cy="213.0" r="5" fill="#818b98"/>
+<text x="498.3" y="217.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">87 ms</text>
+<circle cx="528.3" cy="243.0" r="5" fill="#818b98"/>
+<text x="538.3" y="247.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">623 ms</text>
 <circle cx="530.6" cy="273.0" r="5" fill="#818b98"/>
-<text x="540.6" y="277.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">699 ms</text>
-<circle cx="598.0" cy="303.0" r="5" fill="#818b98"/>
-<text x="608.0" y="307.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">19.0 s</text>
+<text x="540.6" y="277.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">696 ms</text>
+<circle cx="597.9" cy="303.0" r="5" fill="#818b98"/>
+<text x="607.9" y="307.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">19 s</text>
 <text x="655" y="70" font-weight="600" fill="#1f2328">200 in parallel</text>
 <path d="M669.1 78V318" stroke="#d1d9e0"/>
 <text x="669.1" y="336" font-size="11" text-anchor="middle" fill="#59636e">10 ms</text>
@@ -62,22 +62,22 @@
 <text x="762.9" y="336" font-size="11" text-anchor="middle" fill="#59636e">1 s</text>
 <path d="M809.8 78V318" stroke="#d1d9e0"/>
 <text x="809.8" y="336" font-size="11" text-anchor="middle" fill="#59636e">10 s</text>
-<circle cx="706.2" cy="93.0" r="5" fill="#257de0"/>
-<text x="716.2" y="97.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">62 ms</text>
-<circle cx="734.5" cy="123.0" r="5" fill="#818b98"/>
-<text x="744.5" y="127.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">248 ms</text>
-<circle cx="734.9" cy="153.0" r="5" fill="#257de0"/>
-<text x="744.9" y="157.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">253 ms</text>
+<circle cx="706.3" cy="93.0" r="5" fill="#257de0"/>
+<text x="716.3" y="97.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">62 ms</text>
+<circle cx="734.6" cy="123.0" r="5" fill="#818b98"/>
+<text x="744.6" y="127.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">249 ms</text>
+<circle cx="733.3" cy="153.0" r="5" fill="#257de0"/>
+<text x="743.3" y="157.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">233 ms</text>
 <circle cx="769.5" cy="183.0" r="5" fill="#818b98"/>
 <text x="779.5" y="187.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">1.4 s</text>
-<circle cx="783.6" cy="213.0" r="5" fill="#818b98"/>
-<text x="793.6" y="217.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.8 s</text>
-<circle cx="784.2" cy="243.0" r="5" fill="#818b98"/>
-<text x="794.2" y="247.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.8 s</text>
-<circle cx="796.5" cy="273.0" r="5" fill="#818b98"/>
-<text x="806.5" y="277.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">5.2 s</text>
-<circle cx="818.5" cy="303.0" r="5" fill="#818b98"/>
-<text x="828.5" y="307.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">15.3 s</text>
+<circle cx="782.2" cy="213.0" r="5" fill="#818b98"/>
+<text x="792.2" y="217.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.6 s</text>
+<circle cx="783.7" cy="243.0" r="5" fill="#818b98"/>
+<text x="793.7" y="247.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.8 s</text>
+<circle cx="796.4" cy="273.0" r="5" fill="#818b98"/>
+<text x="806.4" y="277.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">5.2 s</text>
+<circle cx="819.2" cy="303.0" r="5" fill="#818b98"/>
+<text x="829.2" y="307.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">15.9 s</text>
 <text x="0" y="97.5" fill="#1f2328" font-weight="600">vetflow, SQLite</text>
 <text x="0" y="127.5" fill="#1f2328" font-weight="400">DBOS, Postgres</text>
 <text x="0" y="157.5" fill="#1f2328" font-weight="600">vetflow, Postgres</text>
