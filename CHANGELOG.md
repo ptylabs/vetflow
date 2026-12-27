@@ -10,6 +10,10 @@ Faster:
 
 - `Engine::run` and `vf.run` open the store once, so a short run takes three quarters of
   the time on a disk.
+- `prune` takes 2.5 seconds to delete half of 100,000 runs. It took six for half of
+  4,000, and longer than in proportion for more, while nothing else could write.
+- `verify` reads only the run it checks, so `verify --all` no longer slows down as the
+  store grows.
 
 ## 0.8.0, 2026-12-26
 
