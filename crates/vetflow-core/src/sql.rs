@@ -255,6 +255,8 @@ pub(crate) struct Connection {
     database: Database,
     /// How many transactions are open, each inside the one before.
     depth: Cell<u32>,
+    /// Whether a transaction inside the open one was rolled back.
+    part_failed: Cell<bool>,
 }
 
 enum Database {
@@ -268,6 +270,7 @@ impl Connection {
         Self {
             database,
             depth: Cell::new(0),
+            part_failed: Cell::new(false),
         }
     }
 
@@ -411,7 +414,11 @@ impl Connection {
     /// Reads several things as they were at one moment, while others write.
     pub fn read_transaction(&self) -> Result<Transaction<'_>> {
         if self.depth.get() > 0 {
-            return self.transaction();
+            // The one that is open sees one moment too, and is for it to end.
+            return Ok(Transaction {
+                connection: self,
+                open: false,
+            });
         }
         match &self.database {
             Database::Sqlite(sqlite) => sqlite.execute_batch("BEGIN DEFERRED")?,
@@ -423,13 +430,14 @@ impl Connection {
     }
 
     /// Starts to write until [`Self::commit`] or [`Self::roll_back`]. Inside another
-    /// transaction it starts a part of it, which can be undone alone.
+    /// transaction it is a part of that one, which stores all of its parts or none.
     pub fn begin(&self) -> Result<()> {
-        match (self.depth.get(), &self.database) {
-            (0, Database::Sqlite(sqlite)) => sqlite.execute_batch("BEGIN IMMEDIATE")?,
-            #[cfg(feature = "postgres")]
-            (0, Database::Postgres(server)) => server.begin_writing()?,
-            _ => self.execute_batch("SAVEPOINT inner_part")?,
+        if self.depth.get() == 0 {
+            match &self.database {
+                Database::Sqlite(sqlite) => sqlite.execute_batch("BEGIN IMMEDIATE")?,
+                #[cfg(feature = "postgres")]
+                Database::Postgres(server) => server.begin_writing()?,
+            }
         }
         self.depth.set(self.depth.get() + 1);
         Ok(())
@@ -437,28 +445,34 @@ impl Connection {
 
     /// When it fails the transaction is still open, to be rolled back.
     pub fn commit(&self) -> Result<()> {
-        match (self.depth.get(), &self.database) {
-            (0 | 1, Database::Sqlite(sqlite)) => sqlite.execute_batch("COMMIT")?,
-            #[cfg(feature = "postgres")]
-            (0 | 1, Database::Postgres(server)) => server.commit()?,
-            _ => self.execute_batch("RELEASE inner_part")?,
+        if self.depth.get() <= 1 {
+            if self.part_failed.get() {
+                return Err(Failure::Other(
+                    "a part of the transaction failed, so it cannot be committed".into(),
+                ));
+            }
+            match &self.database {
+                Database::Sqlite(sqlite) => sqlite.execute_batch("COMMIT")?,
+                #[cfg(feature = "postgres")]
+                Database::Postgres(server) => server.commit()?,
+            }
         }
         self.depth.set(self.depth.get().saturating_sub(1));
         Ok(())
     }
 
+    /// Of a part, it makes sure that the whole transaction is rolled back too.
     pub fn roll_back(&self) -> Result<()> {
         let depth = self.depth.get();
         self.depth.set(depth.saturating_sub(1));
+        self.part_failed.set(depth > 1);
+        if depth > 1 {
+            return Ok(());
+        }
         match &self.database {
-            Database::Sqlite(sqlite) if depth <= 1 => Ok(sqlite.execute_batch("ROLLBACK")?),
-            Database::Sqlite(sqlite) => {
-                Ok(sqlite.execute_batch("ROLLBACK TO inner_part; RELEASE inner_part")?)
-            }
+            Database::Sqlite(sqlite) => Ok(sqlite.execute_batch("ROLLBACK")?),
             #[cfg(feature = "postgres")]
-            Database::Postgres(server) if depth <= 1 => server.roll_back(),
-            #[cfg(feature = "postgres")]
-            Database::Postgres(server) => server.roll_back_to("inner_part"),
+            Database::Postgres(server) => server.roll_back(),
         }
     }
 
@@ -550,6 +564,7 @@ impl Statement<'_> {
 /// Undone unless it is committed.
 pub(crate) struct Transaction<'c> {
     connection: &'c Connection,
+    /// Whether it still has to be ended, which is not so for a read inside another.
     open: bool,
 }
 
@@ -562,8 +577,10 @@ impl<'c> Transaction<'c> {
     }
 
     pub fn commit(mut self) -> Result<()> {
-        self.connection.commit()?;
-        self.open = false;
+        if self.open {
+            self.connection.commit()?;
+            self.open = false;
+        }
         Ok(())
     }
 }
@@ -597,38 +614,41 @@ mod tests {
 
     /// In a file, and in a server too when `VETFLOW_TEST_POSTGRES` says where it is.
     #[test]
-    fn a_transaction_inside_another_is_undone_alone() {
-        undoes_the_inner_one(":memory:");
+    fn a_transaction_stores_all_of_its_parts_or_none() {
+        stores_all_or_none(":memory:");
         #[cfg(feature = "postgres")]
         if let Ok(server) = std::env::var("VETFLOW_TEST_POSTGRES") {
-            undoes_the_inner_one(&format!("{server}?schema=inner_transactions"));
+            stores_all_or_none(&format!("{server}?schema=inner_transactions"));
         }
     }
 
-    fn undoes_the_inner_one(location: &str) {
+    fn stores_all_or_none(location: &str) {
         let store = Connection::open(Path::new(location)).unwrap();
         store.execute_batch("CREATE TABLE t (name TEXT)").unwrap();
         let add = |name: &str| store.execute("INSERT INTO t VALUES (?1)", [name]);
 
         store.begin().unwrap();
         add("a").unwrap();
-        let inner = store.transaction().unwrap();
+        let part = store.transaction().unwrap();
         add("b").unwrap();
-        // Postgres takes nothing more after an error until the inner one is undone.
-        store.execute_batch("INSERT INTO nowhere").unwrap_err();
-        drop(inner);
-        let inner = store.read_transaction().unwrap();
-        add("c").unwrap();
-        inner.commit().unwrap();
+        part.commit().unwrap();
+        // One that only read and was left is no failure.
+        drop(store.read_transaction().unwrap());
         store.commit().unwrap();
-        assert_eq!(names(&store), ["a", "c"]);
+        assert_eq!(names(&store), ["a", "b"]);
 
         store.begin().unwrap();
-        let inner = store.transaction().unwrap();
-        add("d").unwrap();
-        inner.commit().unwrap();
+        add("c").unwrap();
+        drop(store.transaction().unwrap());
+        store.commit().unwrap_err();
         store.roll_back().unwrap();
-        assert_eq!(names(&store), ["a", "c"]);
+        assert_eq!(names(&store), ["a", "b"]);
+
+        // What happened in that one is forgotten.
+        store.begin().unwrap();
+        add("d").unwrap();
+        store.commit().unwrap();
+        assert_eq!(names(&store), ["a", "b", "d"]);
         store.execute_batch("DROP TABLE t").unwrap();
     }
 }
