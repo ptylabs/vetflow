@@ -1,5 +1,7 @@
 config:
   MD013: false  # line length: prose is wrapped by hand, tables and code are not
+  MD033:  # the only way to show another image on a dark page
+    allowed_elements: [picture, source, img]
 ignores:
   - AGENTS.md
   - PROJECT.md
