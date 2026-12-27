@@ -167,7 +167,7 @@ impl Store {
         ensure_owner(&tx, run_id, owner)?;
         let now = now_ms();
         let until = wait.within.map(|within| now.saturating_add(millis(within)));
-        tx.execute(
+        tx.write(
             "INSERT INTO event_waits (run_id, task, name, key, since, until)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT DO NOTHING",
@@ -180,14 +180,14 @@ impl Store {
                 until
             ],
         )?;
-        tx.execute(
+        tx.write(
             &format!(
                 "UPDATE event_waits AS w SET event = (SELECT ({FOR_WAIT}) FROM runs r WHERE r.id = w.run_id)
                  WHERE w.run_id = ?1 AND w.task = ?2 AND w.over = 0"
             ),
             [run_id, task],
         )?;
-        tx.execute(
+        tx.write(
             "UPDATE event_waits SET over = 1
              WHERE run_id = ?1 AND task = ?2 AND over = 0 AND (event IS NOT NULL OR until < ?3)",
             params![run_id, task, now],
@@ -230,7 +230,7 @@ impl Store {
     /// Forgets what a task waited for, because it was cancelled or because it has to
     /// wait for another event.
     pub(crate) fn forget_wait(&self, run_id: &str, task: &str) -> Result<(), Error> {
-        self.conn.execute(
+        self.conn.write(
             "DELETE FROM event_waits WHERE run_id = ?1 AND task = ?2",
             [run_id, task],
         )?;
@@ -299,7 +299,7 @@ fn waits_since(conn: &Connection, run_id: &str) -> Result<i64, Error> {
 
 /// Notes that a run received an event, so that shredding the run deletes its data.
 pub(crate) fn note_run(conn: &Connection, event: i64, run_id: &str) -> Result<(), Error> {
-    conn.execute(
+    conn.write(
         "INSERT INTO event_runs (event, run_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
         params![event, run_id],
     )?;
@@ -309,7 +309,7 @@ pub(crate) fn note_run(conn: &Connection, event: i64, run_id: &str) -> Result<()
 /// Deletes the events that a run received, whose data its content has too. A flow that
 /// had not received one of them yet no longer does.
 pub(crate) fn delete_of_run(conn: &Connection, run_id: &str) -> Result<(), Error> {
-    conn.execute(
+    conn.write(
         "DELETE FROM events WHERE seq IN (SELECT event FROM event_runs WHERE run_id = ?1)",
         [run_id],
     )?;

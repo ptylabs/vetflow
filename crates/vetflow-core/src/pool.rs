@@ -134,27 +134,27 @@ impl Store {
             enters = enters && fits(recent, starts);
         }
         if enters {
-            tx.execute(
+            tx.write(
                 "INSERT INTO pool_slots (pool, run_id, task, turn) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (run_id, task, turn) DO UPDATE SET pool = ?1",
                 params![pool.name, run_id, task, turn],
             )?;
-            tx.execute(
+            tx.write(
                 "DELETE FROM pool_waits WHERE pool = ?1 AND run_id = ?2",
                 [&pool.name, run_id],
             )?;
             if let Some((_, every)) = pool.starts {
-                tx.execute(
+                tx.write(
                     "DELETE FROM pool_starts WHERE pool = ?1 AND at <= ?2",
                     params![pool.name, now - millis(every)],
                 )?;
-                tx.execute(
+                tx.write(
                     "INSERT INTO pool_starts (pool, at) VALUES (?1, ?2)",
                     params![pool.name, now],
                 )?;
             }
         } else if now - seen_at > millis(TURN) / 4 {
-            tx.execute(
+            tx.write(
                 "INSERT INTO pool_waits (pool, run_id, task, since, seen_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (pool, run_id) DO UPDATE SET task = ?3, since = ?4, seen_at = ?5",
@@ -167,7 +167,7 @@ impl Store {
 
     /// Frees the slots of a task and of all its calls.
     pub(crate) fn leave_pool(&self, run_id: &str, task: &str) -> Result<(), Error> {
-        self.conn.execute(
+        self.conn.write(
             "DELETE FROM pool_slots WHERE run_id = ?1 AND task = ?2",
             [run_id, task],
         )?;
@@ -175,7 +175,7 @@ impl Store {
     }
 
     fn end_turn(&self, run_id: &str, task: &str, turn: u32) -> Result<(), Error> {
-        self.conn.execute(
+        self.conn.write(
             "DELETE FROM pool_slots WHERE run_id = ?1 AND task = ?2 AND turn = ?3",
             params![run_id, task, turn],
         )?;
@@ -211,8 +211,8 @@ fn waiting_since(conn: &Connection, pool: &str, run_id: &str) -> Result<Option<(
 
 /// Forgets the slots and the turns of a run whose process changes.
 pub(crate) fn forget(conn: &Connection, run_id: &str) -> Result<(), Error> {
-    conn.execute("DELETE FROM pool_slots WHERE run_id = ?1", [run_id])?;
-    conn.execute("DELETE FROM pool_waits WHERE run_id = ?1", [run_id])?;
+    conn.write("DELETE FROM pool_slots WHERE run_id = ?1", [run_id])?;
+    conn.write("DELETE FROM pool_waits WHERE run_id = ?1", [run_id])?;
     Ok(())
 }
 

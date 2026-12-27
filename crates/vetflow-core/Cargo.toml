@@ -26,7 +26,7 @@ schema = ["dep:jsonschema"]
 # next to the store, and such a secret fails its task.
 keyring = ["dep:keyring"]
 # A store in Postgres, for a location such as `postgres://db.example.com/vetflow`.
-postgres = ["dep:postgres", "dep:rustls", "dep:rustls-platform-verifier", "dep:tokio-postgres-rustls"]
+postgres = ["dep:rustls", "dep:rustls-platform-verifier", "dep:tokio-postgres", "dep:tokio-postgres-rustls"]
 # Task::wasm, which runs WebAssembly components. Off by default, since the
 # runtime brings about a hundred crates and a compiler.
 telemetry = ["dep:rustls", "dep:ureq"]
@@ -45,7 +45,6 @@ getrandom.workspace = true
 glob.workspace = true
 jiff.workspace = true
 keyring = { workspace = true, optional = true }
-postgres = { workspace = true, optional = true }
 rusqlite.workspace = true
 rustls = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
@@ -56,6 +55,7 @@ serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "process"] }
+tokio-postgres = { workspace = true, optional = true }
 tokio-postgres-rustls = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 tokio-util = { workspace = true, features = ["rt"] }

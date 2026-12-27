@@ -29,16 +29,16 @@ fn server() -> Option<(TempStore, String)> {
     Some((store, schema))
 }
 
-/// Runs statements on a connection of its own, in a thread since the client cannot be
-/// used from a task.
-fn run_sql(sql: String) {
+/// Uses a connection of its own, in a thread since the client cannot be used from a task.
+fn with_client<T: Send + 'static>(ask: impl FnOnce(&mut Client) -> T + Send + 'static) -> T {
     let server = std::env::var("VETFLOW_TEST_POSTGRES").unwrap();
-    std::thread::spawn(move || {
-        let mut client = Client::connect(&server, NoTls).unwrap();
-        client.batch_execute(&sql).unwrap();
-    })
-    .join()
-    .unwrap();
+    std::thread::spawn(move || ask(&mut Client::connect(&server, NoTls).unwrap()))
+        .join()
+        .unwrap()
+}
+
+fn run_sql(sql: String) {
+    with_client(move |client| client.batch_execute(&sql).unwrap());
 }
 
 /// Ends the connections that have used the tables of a store.
@@ -108,6 +108,28 @@ async fn a_store_goes_on_after_its_connection_is_cut() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn runs_one_after_another_share_their_connection() {
+    let Some((store, schema)) = server() else {
+        return;
+    };
+    let engine = Engine::new(named(&store.0, &schema));
+    engine.run(&flow(), json!({})).await.unwrap();
+    let connections = || {
+        let sql = format!(
+            "SELECT pid FROM pg_stat_activity WHERE application_name = '{schema}' ORDER BY pid"
+        );
+        with_client(move |client| {
+            let rows = client.query(&sql, &[]).unwrap();
+            rows.iter().map(|row| row.get(0)).collect::<Vec<i32>>()
+        })
+    };
+    let first = connections();
+    assert_eq!(first.len(), 1);
+    engine.run(&flow(), json!({})).await.unwrap();
+    assert_eq!(connections(), first);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_daemon_goes_on_after_its_connections_are_cut() {
     let Some((store, schema)) = server() else {
         return;
@@ -123,11 +145,13 @@ async fn a_daemon_goes_on_after_its_connections_are_cut() {
     let shutdown = CancellationToken::new();
     let engine = Engine::new(&location).lease(Duration::from_secs(1));
     let daemon = Daemon::new(engine).flow(flow, [every_second]);
-    let serving = tokio::spawn(daemon.run(shutdown.clone()));
+    let mut serving = tokio::spawn(daemon.run(shutdown.clone()));
     let started = Instant::now();
     for cuts in 1..=5 {
         while ran.load(Ordering::Relaxed) < cuts {
-            assert!(!serving.is_finished(), "the daemon stopped");
+            if serving.is_finished() {
+                panic!("the daemon stopped: {:?}", (&mut serving).await);
+            }
             assert!(started.elapsed() < Duration::from_secs(60));
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
