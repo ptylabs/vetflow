@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 352" width="880" height="352" role="img" font-size="13" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>What each one uses, with its server and its database</title>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="0" y="20" font-size="15" font-weight="600" fill="#1f2328">What each one uses, with its server and its database</text>
+<text x="0" y="40" fill="#59636e">Less is better, and each line is ten times the one before.</text>
+<text x="205" y="70" font-weight="600" fill="#1f2328">Memory while it waits</text>
+<path d="M266.3 78V318" stroke="#d1d9e0"/>
+<text x="266.3" y="336" font-size="11" text-anchor="middle" fill="#59636e">100 MB</text>
+<path d="M340.6 78V318" stroke="#d1d9e0"/>
+<text x="340.6" y="336" font-size="11" text-anchor="middle" fill="#59636e">1 GB</text>
+<circle cx="216.3" cy="93.0" r="5" fill="#257de0"/>
+<text x="226.3" y="97.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">21 MB</text>
+<circle cx="280.5" cy="123.0" r="5" fill="#818b98"/>
+<text x="290.5" y="127.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">155 MB</text>
+<circle cx="256.9" cy="153.0" r="5" fill="#257de0"/>
+<text x="266.9" y="157.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">75 MB</text>
+<circle cx="259.6" cy="183.0" r="5" fill="#818b98"/>
+<text x="269.6" y="187.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">81 MB</text>
+<circle cx="305.4" cy="213.0" r="5" fill="#818b98"/>
+<text x="315.4" y="217.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">336 MB</text>
+<circle cx="290.5" cy="243.0" r="5" fill="#818b98"/>
+<text x="300.5" y="247.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">212 MB</text>
+<circle cx="268.1" cy="273.0" r="5" fill="#818b98"/>
+<text x="278.1" y="277.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">106 MB</text>
+<circle cx="362.8" cy="303.0" r="5" fill="#818b98"/>
+<text x="372.8" y="307.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">2 GB</text>
+<text x="430" y="70" font-weight="600" fill="#1f2328">CPU for 200 tasks</text>
+<path d="M454.5 78V318" stroke="#d1d9e0"/>
+<text x="454.5" y="336" font-size="11" text-anchor="middle" fill="#59636e">100 ms</text>
+<path d="M501.4 78V318" stroke="#d1d9e0"/>
+<text x="501.4" y="336" font-size="11" text-anchor="middle" fill="#59636e">1 s</text>
+<path d="M548.3 78V318" stroke="#d1d9e0"/>
+<text x="548.3" y="336" font-size="11" text-anchor="middle" fill="#59636e">10 s</text>
+<path d="M595.2 78V318" stroke="#d1d9e0"/>
+<text x="595.2" y="336" font-size="11" text-anchor="middle" fill="#59636e">100 s</text>
+<circle cx="446.6" cy="93.0" r="5" fill="#257de0"/>
+<text x="456.6" y="97.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">68 ms</text>
+<circle cx="480.3" cy="123.0" r="5" fill="#818b98"/>
+<text x="490.3" y="127.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">354 ms</text>
+<circle cx="473.2" cy="153.0" r="5" fill="#257de0"/>
+<text x="483.2" y="157.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">250 ms</text>
+<circle cx="488.8" cy="183.0" r="5" fill="#818b98"/>
+<text x="498.8" y="187.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">539 ms</text>
+<circle cx="530.2" cy="213.0" r="5" fill="#818b98"/>
+<text x="540.2" y="217.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">4.1 s</text>
+<circle cx="515.8" cy="243.0" r="5" fill="#818b98"/>
+<text x="525.8" y="247.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">2 s</text>
+<circle cx="519.7" cy="273.0" r="5" fill="#818b98"/>
+<text x="529.7" y="277.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">2.5 s</text>
+<circle cx="575.1" cy="303.0" r="5" fill="#818b98"/>
+<text x="585.1" y="307.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">37.2 s</text>
+<text x="655" y="70" font-weight="600" fill="#1f2328">Size once installed</text>
+<path d="M716.3 78V318" stroke="#d1d9e0"/>
+<text x="716.3" y="336" font-size="11" text-anchor="middle" fill="#59636e">100 MB</text>
+<path d="M790.6 78V318" stroke="#d1d9e0"/>
+<text x="790.6" y="336" font-size="11" text-anchor="middle" fill="#59636e">1 GB</text>
+<circle cx="698.8" cy="93.0" r="5" fill="#257de0"/>
+<text x="708.8" y="97.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">58 MB</text>
+<circle cx="696.4" cy="123.0" r="5" fill="#818b98"/>
+<text x="706.4" y="127.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">54 MB</text>
+<circle cx="698.8" cy="153.0" r="5" fill="#257de0"/>
+<text x="708.8" y="157.5" fill="#1f2328" font-weight="600" stroke="#ffffff" stroke-width="4" paint-order="stroke">58 MB</text>
+<circle cx="696.4" cy="183.0" r="5" fill="#818b98"/>
+<text x="706.4" y="187.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">54 MB</text>
+<circle cx="743.0" cy="213.0" r="5" fill="#818b98"/>
+<text x="753.0" y="217.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">229 MB</text>
+<circle cx="734.7" cy="243.0" r="5" fill="#818b98"/>
+<text x="744.7" y="247.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">177 MB</text>
+<circle cx="720.1" cy="273.0" r="5" fill="#818b98"/>
+<text x="730.1" y="277.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">113 MB</text>
+<circle cx="750.4" cy="303.0" r="5" fill="#818b98"/>
+<text x="760.4" y="307.5" fill="#1f2328" font-weight="400" stroke="#ffffff" stroke-width="4" paint-order="stroke">288 MB</text>
+<text x="0" y="97.5" fill="#1f2328" font-weight="600">vetflow, SQLite</text>
+<text x="0" y="127.5" fill="#1f2328" font-weight="400">DBOS, Postgres</text>
+<text x="0" y="157.5" fill="#1f2328" font-weight="600">vetflow, Postgres</text>
+<text x="0" y="187.5" fill="#1f2328" font-weight="400">DBOS, SQLite</text>
+<text x="0" y="217.5" fill="#1f2328" font-weight="400">Prefect, server with SQLite</text>
+<text x="0" y="247.5" fill="#1f2328" font-weight="400">Temporal, development server</text>
+<text x="0" y="277.5" fill="#1f2328" font-weight="400">Dagster, one process</text>
+<text x="0" y="307.5" fill="#1f2328" font-weight="400">Airflow, Postgres</text>
+</svg>

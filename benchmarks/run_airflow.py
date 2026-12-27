@@ -1,5 +1,6 @@
 """Starts runs in an Airflow that is already up. Its database says how long each one
-took, from when it was asked for until it ended, so its slow command does not count."""
+took, from when it was asked for until it ended, so its slow command does not count,
+and neither does what it uses since it runs in a control group of its own."""
 
 import os
 import subprocess
@@ -15,8 +16,9 @@ database.autocommit = True
 
 def run(kind: str, count: int) -> float:
     name = uuid.uuid4().hex
+    apart = ["systemd-run", "--user", "--scope", "--quiet"]
     subprocess.run(
-        ["airflow", "dags", "trigger", f"{kind}{count}", "--run-id", name],
+        [*apart, "airflow", "dags", "trigger", f"{kind}{count}", "--run-id", name],
         check=True,
         capture_output=True,
     )

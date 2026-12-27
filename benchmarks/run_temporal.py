@@ -1,5 +1,6 @@
 import asyncio
 import os
+import sys
 import uuid
 from datetime import timedelta
 
@@ -38,6 +39,8 @@ async def start() -> tuple[WorkflowEnvironment, Worker]:
     server = await WorkflowEnvironment.start_local(
         dev_server_extra_args=["--db-filename", os.environ["STORE"]],
         dev_server_log_level="error",
+        # So that its size counts too.
+        download_dest_dir=sys.prefix,
     )
     worker = Worker(
         server.client,
