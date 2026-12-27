@@ -4,6 +4,19 @@ What changed in each version for the people who use vetflow. What needs a change
 your code or leaves a store behind comes first. [What a version promises](docs/stability.md)
 says when that can happen.
 
+## Unreleased
+
+New:
+
+- `vf.shell("dump", "pg_dump shop > shop.sql")` makes a task out of a shell command, and so
+  does `Task::shell` in Rust. What it prints is the output, and an exit status other than
+  0 fails the attempt.
+
+Fixed:
+
+- A program that wrote something other than UTF-8 lost the rest of its log, and could
+  be stopped by its next line.
+
 ## 0.8.1, 2026-12-27
 
 Faster:

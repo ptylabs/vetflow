@@ -10,6 +10,7 @@ import copy
 import hashlib
 import inspect
 import json
+import keyword
 import os
 import signal
 import sys
@@ -38,7 +39,7 @@ from vetflow._budget import Budget
 from vetflow._conditions import Condition
 from vetflow._labels import Policy, names
 from vetflow._pool import Pool
-from vetflow._runner import Process, Runner, Wasm
+from vetflow._runner import Process, Runner, Wasm, environment
 from vetflow._schedule import After, ScheduleSpec, moment, seconds
 from vetflow._verify import Feedback, OnReject, Verifier, _Check, _code_hash
 from vetflow.secret import SecretRef
@@ -1132,6 +1133,116 @@ def wait_for(
     )
 
 
+@dataclass(frozen=True)
+class _Shell:
+    """A command of ``shell``, as the Rust side reads it."""
+
+    command: str
+    reads: list[str]
+    env: dict[str, str]
+    folder: str | None
+
+
+class _ShellTask(Task):
+    """A task that runs a command, made with ``shell``. Its parameters are what the
+    command reads."""
+
+    def __init__(
+        self, name: str, shell: _Shell, *, version: str | None, **options: Any
+    ) -> None:
+        def body(**_: Any) -> str:
+            raise TypeError(f"{name} is a shell command, so it cannot be called")
+
+        kind = inspect.Parameter.KEYWORD_ONLY
+        parameters = [inspect.Parameter(read, kind) for read in shell.reads]
+        body.__signature__ = inspect.Signature(parameters)  # type: ignore[attr-defined]
+        super().__init__(body, name=name, version=version, **options)
+        self.shell = shell
+        if version is None:
+            parts = [vars(shell), *([v.name, v.key] for v in self.verifiers)]
+            text = json.dumps(parts, sort_keys=True)
+            self.version = hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def shell(
+    name: str,
+    command: str,
+    *,
+    reads: Task | str | Iterable[Task | str] = (),
+    env: Mapping[str, str] | None = None,
+    folder: str | os.PathLike[str] | None = None,
+    cache: bool = False,
+    retries: int = 0,
+    retry_delay: float | None = None,
+    timeout: float | None = None,
+    pool: Pool | None = None,
+    on: str | None = None,
+    budget: Budget | None = None,
+    version: str | None = None,
+    depends_on: Dependency | Iterable[Dependency] = (),
+    run_if: RunIf = "all_succeeded",
+    verify: Iterable[Verifier] = (),
+    on_reject: OnReject | None = None,
+    spawned_by: Task | str | Iterable[Task | str] = (),
+    item: str | None = None,
+    tolerate: int = 0,
+    labels: str | Iterable[str] = (),
+    removes: str | Iterable[str] = (),
+    sends_to: str | Iterable[str] | None = None,
+) -> Task:
+    """A task that runs a command of the shell, as you would write it in a terminal.
+
+    What the command prints, without the line breaks at the end, is the output of the
+    task, as text. That and what it writes to stderr go to the log. An exit status
+    other than 0 fails the attempt, and so does the first line that fails in a command
+    of several lines. It runs with ``sh``, or with ``cmd`` on Windows.
+
+    ``reads`` names the tasks and the run parameters that the command needs. Each one
+    is an environment variable with that name, so write ``"$day"`` in the command and
+    never build it with an f-string, which would run whatever the value says. Text goes
+    as it is, ``None`` leaves the variable unset and anything else goes as JSON.
+
+    The command has the environment and the folder of this process. ``env`` adds
+    variables and ``folder`` is another place to run it. Secrets cannot go here, use
+    ``vf.process`` for a program that needs one. The other options are those of
+    ``vf.task``.
+    """
+    if not isinstance(command, str):
+        raise TypeError(f"{name}: the command is one text, not {command!r}")
+    if isinstance(reads, Task | str):
+        reads = [reads]
+    names_read = [read.name if isinstance(read, Task) else read for read in reads]
+    for read in names_read:
+        if not (read.isascii() and read.isidentifier()) or keyword.iskeyword(read):
+            raise ValueError(
+                f"{name}: {read!r} cannot be the name of a variable, so the command"
+                " cannot read it"
+            )
+    place = None if folder is None else os.fspath(folder)
+    return _ShellTask(
+        name,
+        _Shell(command, names_read, environment(env), place),
+        cache=cache,
+        retries=retries,
+        retry_delay=retry_delay,
+        timeout=timeout,
+        pool=pool,
+        on=on,
+        budget=budget,
+        version=version,
+        depends_on=depends_on,
+        run_if=run_if,
+        verify=verify,
+        on_reject=on_reject,
+        spawned_by=spawned_by,
+        item=item,
+        tolerate=tolerate,
+        labels=labels,
+        removes=removes,
+        sends_to=sends_to,
+    )
+
+
 def run(
     flow: Flow, /, *, store: str | os.PathLike[str] | None = None, **params: Any
 ) -> Report:
@@ -1477,6 +1588,7 @@ class _Spec:
         ]
         self.inner = self._inner(task, flow_tasks)
         self.wait = task.wait if isinstance(task, _WaitTask) else None
+        self.shell = task.shell if isinstance(task, _ShellTask) else None
         self.map = self._mapping(task.mapping) if task.mapping else None
         self.spawned = self._spawning(task) if task.spawned_by else None
         self.after_any = self._tasks_of("any_of")

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
 
 use crate::channel::{self, Message};
 use crate::{Logger, OpenStep, Step, Usage};
@@ -463,10 +463,27 @@ async fn wait_for_all(readers: [tokio::task::JoinHandle<()>; 2]) {
 }
 
 async fn log_lines<R: AsyncRead + Unpin>(stream: R, logger: Logger) {
-    let mut lines = BufReader::new(stream).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    let mut stream = BufReader::new(stream);
+    let mut raw = Vec::new();
+    while let Ok(Some(line)) = next_line(&mut stream, &mut raw).await {
         logger.log(line);
     }
+}
+
+/// The next line of what a program writes, or `None` at the end. `raw` receives its
+/// bytes with the line break. What is not UTF-8 is replaced in the line, since a
+/// program may write in any encoding.
+pub(crate) async fn next_line(
+    stream: &mut (impl AsyncBufRead + Unpin),
+    raw: &mut Vec<u8>,
+) -> std::io::Result<Option<String>> {
+    raw.clear();
+    if stream.read_until(b'\n', raw).await? == 0 {
+        return Ok(None);
+    }
+    let line = raw.strip_suffix(b"\n").unwrap_or(raw);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    Ok(Some(String::from_utf8_lossy(line).into_owned()))
 }
 
 /// Opens the channel, with one end for the program that `command` will start, which

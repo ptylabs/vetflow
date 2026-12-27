@@ -81,6 +81,7 @@ module secret
   keyring(service, account, *, version=None)
 send_event(name, data=None, *, key=None, project=None, store=None)
 serve(flows, *, store=None, max_runs=None, metrics=None, workers=None)
+shell(name, command, *, reads=(), env=None, folder=None, cache=False, retries=0, retry_delay=None, timeout=None, pool=None, on=None, budget=None, version=None, depends_on=(), run_if='all_succeeded', verify=(), on_reject=None, spawned_by=(), item=None, tolerate=0, labels=(), removes=(), sends_to=None)
 task(fn=None, *, name=None, cache=False, retries=0, retry_delay=None, timeout=None, pool=None, on=None, budget=None, version=None, depends_on=(), secrets=None, run_if='all_succeeded', verify=(), on_reject=None, spawned_by=(), item=None, tolerate=0, labels=(), removes=(), sends_to=None, runner=None)
 verified(*tasks)
 wait_for(event, *, key=None, timeout=None, name=None, depends_on=(), verify=(), on_reject=None, labels=())

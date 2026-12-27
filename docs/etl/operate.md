@@ -51,10 +51,10 @@ without opening the database.
 
 ## Find out when it fails
 
-vetflow does not send alerts yet. Hooks called at the end of a run are
-designed in [#59](https://github.com/ptylabs/vetflow/issues/59). Until then, a
-small flow of its own can watch the others. It reads the latest runs with the
-`vetflow` command and reports the failed ones it has not reported before.
+Give the flow an `on_failure` function that writes to whoever has to know, or
+`vf.webhook` with the address of a chat. [Hearing about a run that ended or
+waits](../hooks.md) has both. A hook cannot tell you about a run that never began,
+so look now and then at when each flow ran last, with `vetflow runs`.
 
 ```python
 @vf.task
@@ -113,7 +113,7 @@ for that day.
 
 - **Disk.** Downloads and the store grow. Clean up files in their own task, as
   in [Large files](large-files.md), and watch the free space.
-- **The store.** Back it up with `sqlite3 store-v2.db ".backup copy.db"`,
+- **The store.** Back it up with `sqlite3 store-v8.db ".backup copy.db"`,
   which is safe while runs are writing.
 - **Cost.** A flow that calls a paid API, or a language model, should record
   what it spends where someone will see it.

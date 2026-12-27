@@ -114,6 +114,68 @@ returning where it put it, as [Shaping the flow](etl/shape.md) shows. An
 output over 1 MB gets a note in the task's history, as
 [Large outputs](cache.md#large-outputs) explains.
 
+## A shell command
+
+A command that you would type in a terminal is a task in one line, with its retries,
+its cache and its place in the flow like any other.
+
+```python
+dump = vf.shell("dump", "pg_dump shop | gzip > shop.gz", retries=2)
+
+report = vf.shell(
+    "report",
+    'python report.py --day "$day" --rows "$count"',
+    reads=["day", count],
+    depends_on=dump,
+)
+```
+
+What the command prints is the output of the task, as text and without the line breaks
+at the end. That and what it writes to stderr go to the log. A later task can take the
+output with a parameter `report: str`, or as an `int` when the command prints a number. An exit
+status other than 0 fails the attempt, and the reason has the last line of stderr.
+
+```text
+the command ended with exit status 1: psql: error: database "shop" does not exist
+```
+
+`reads` lists the tasks and the run parameters that the command needs, and each one is
+an environment variable with its name. Text goes as it is, `None` leaves the variable
+unset and anything else goes as JSON. Keep the quotes around `"$day"` and do not build the
+command with an f-string, because the shell would then run whatever the value says.
+
+The command has the environment of the flow and runs in its folder. `env` adds
+variables, and `folder` runs it somewhere else. `sh` runs it, and a command of several
+lines stops at the first one that fails. In a pipe only the last program counts, as in any
+shell, so `pg_dump` above can fail unnoticed. When that matters, call a script for bash that
+begins with `set -o pipefail`.
+
+A timeout or a cancel kills the shell and what it started, without a chance to clean
+up. The text of the command is part of the version of the task, but not the scripts it calls,
+so give the task another `version` when one of them changes and it has the cache on.
+
+A command cannot receive [secrets](secrets.md), since the other programs of the same user
+can read its environment. Use [`vf.process`](programs.md) for a program that needs one. It
+also starts with an empty environment, and it can be limited in what it reaches.
+
+On Windows `cmd` runs the command, with the variables written as `%day%`. It puts the
+value in the text before reading it, so quotes do not protect you from a value that somebody
+else wrote. A timeout stops `cmd` there, but not the programs it started.
+
+In Rust it is `Task::shell`, which takes the text alone or a `Shell` with the rest.
+
+```rust
+let report = Shell::new(r#"python report.py --day "$day""#).reads(["day"]);
+
+let flow = Flow::new("sales")
+    .task(Task::shell("dump", "pg_dump shop | gzip > shop.gz").retries(2))
+    .task(Task::shell("report", report).after(["dump"]));
+```
+
+Limits: the output is kept in memory while the command runs, so one that prints gigabytes
+should write a file and print its path. On Linux a value of more than 128 KB does not fit in a
+variable, and the task fails and says so.
+
 ## One task per element of a list
 
 Often the amount of work is only known once the run is going, such as one
@@ -742,5 +804,6 @@ In Rust each option is a method of `Task`, as in `.cache(true)`,
 `.timeout(Duration::from_secs(60))`, `.budget(Budget::new().steps(20))`,
 `.pool(Pool::new("api", 2))`, `.version("2")`, `.secret(name, source)`,
 `.run_if(RunIf::AllDone)`, `.verify(name, check)`
-and `.on_reject(OnReject::Repair(2))`. `Task::process` runs another program
-as a task, see [Tasks in other languages](programs.md).
+and `.on_reject(OnReject::Repair(2))`. `Task::shell` runs a
+[command](#a-shell-command) and `Task::process` a program that
+[talks to vetflow](programs.md).

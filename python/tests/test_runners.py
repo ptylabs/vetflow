@@ -226,7 +226,7 @@ def test_a_runner_that_makes_no_sense_is_refused(tmp_path: Path) -> None:
         vf.process("node", allow=["data"])  # type: ignore[arg-type]
     with pytest.raises(TypeError, match=r"read takes a list, such as \['data'\]"):
         vf.allow(read="data")
-    with pytest.raises(TypeError, match="secrets go in the secrets of the task"):
+    with pytest.raises(TypeError, match="it is no place for a secret"):
         vf.process("node", env={"KEY": vf.secret.env("KEY")})  # type: ignore[dict-item]
     with pytest.raises(FileNotFoundError):
         vf.wasm(tmp_path / "missing.wasm")

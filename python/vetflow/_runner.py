@@ -158,7 +158,7 @@ def process(
     """
     return Process(
         (os.fspath(program), *args),
-        _environment(env),
+        environment(env),
         None if folder is None else os.fspath(folder),
         _limits(allow),
         channel,
@@ -185,7 +185,7 @@ def wasm(
         raise ValueError(f"max_memory must be a number of bytes, not {max_memory!r}")
     file = Path(component)
     code = hashlib.sha256(file.read_bytes()).hexdigest()
-    return Wasm((str(file), *args), _environment(env), _limits(allow), max_memory, code)
+    return Wasm((str(file), *args), environment(env), _limits(allow), max_memory, code)
 
 
 def interpreter_folders() -> tuple[str, ...]:
@@ -194,12 +194,12 @@ def interpreter_folders() -> tuple[str, ...]:
     return (sys.prefix, sys.base_prefix, str(package.parent))
 
 
-def _environment(env: Mapping[str, str] | None) -> dict[str, str]:
+def environment(env: Mapping[str, str] | None) -> dict[str, str]:
     for name, value in (env or {}).items():
         if not isinstance(value, str):
             raise TypeError(
-                f"env takes text, not {value!r} for {name}, and secrets go in the"
-                " secrets of the task"
+                f"env takes text, not {value!r} for {name}, and it is no place for a"
+                " secret"
             )
     return dict(env or {})
 

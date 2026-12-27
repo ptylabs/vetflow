@@ -20,7 +20,7 @@ use vetflow_core::remote::Known;
 use vetflow_core::{
     After, Allow, Backfill, Budget, CancellationToken, Daemon, EarlierRuns, Engine, Error, Event,
     Flow, Journal, Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Process,
-    Replay, RunIf, RunReport, Schedule, SecretRef, Spawned, Spawner, Step, Task, TaskCtx,
+    Replay, RunIf, RunReport, Schedule, SecretRef, Shell, Spawned, Spawner, Step, Task, TaskCtx,
     TaskError, Turn, Turns, Usage, Verdict, VerifyCtx, WaitFor, Wasm, Worker, Workers,
 };
 
@@ -112,6 +112,7 @@ struct TaskSpec {
     spawned: Option<SpawnedSpec>,
     inner: Option<InnerSpec>,
     wait: Option<WaitSpec>,
+    shell: Option<ShellSpec>,
     runner: Option<RunnerSpec>,
     read_output: Py<PyAny>,
     instance_key: Py<PyAny>,
@@ -146,6 +147,15 @@ struct WaitSpec {
     event: String,
     key: Option<String>,
     timeout: Option<f64>,
+}
+
+/// The command of a task made with `vf.shell`.
+#[derive(FromPyObject)]
+struct ShellSpec {
+    command: String,
+    reads: Vec<String>,
+    env: BTreeMap<String, String>,
+    folder: Option<PathBuf>,
 }
 
 /// What `vf.pool` gives.
@@ -989,13 +999,18 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
     let call = Arc::new(spec.call);
     let secret_names: Vec<String> = spec.secrets.iter().map(|(name, _)| name.clone()).collect();
     let secret_names = Arc::new(secret_names);
-    let new_task = match (spec.inner, spec.wait, spec.runner) {
-        (Some(inner), _, _) => flow_task(spec.name, inner)?,
-        (None, Some(wait), _) => Task::wait_for(spec.name, event_to_wait_for(wait)?),
-        (None, None, Some(runner)) => program_task(spec.name, runner, spec.read_output)?,
-        (None, None, None) => Task::new(spec.name, move |ctx| {
+    let new_task = if let Some(inner) = spec.inner {
+        flow_task(spec.name, inner)?
+    } else if let Some(wait) = spec.wait {
+        Task::wait_for(spec.name, event_to_wait_for(wait)?)
+    } else if let Some(shell) = spec.shell {
+        Task::shell(spec.name, command_to_run(shell))
+    } else if let Some(runner) = spec.runner {
+        program_task(spec.name, runner, spec.read_output)?
+    } else {
+        Task::new(spec.name, move |ctx| {
             call_python(Arc::clone(&call), Arc::clone(&secret_names), ctx)
-        }),
+        })
     };
     let mut task = new_task
         .after(spec.after)
@@ -1110,6 +1125,17 @@ fn event_to_wait_for(spec: WaitSpec) -> PyResult<WaitFor> {
         wait = wait.within(duration("timeout", seconds)?);
     }
     Ok(wait)
+}
+
+fn command_to_run(spec: ShellSpec) -> Shell {
+    let mut shell = Shell::new(spec.command).reads(spec.reads);
+    for (name, value) in spec.env {
+        shell = shell.env(name, value);
+    }
+    match spec.folder {
+        Some(folder) => shell.dir(folder),
+        None => shell,
+    }
 }
 
 fn flow_task(name: String, inner: InnerSpec) -> PyResult<Task> {
