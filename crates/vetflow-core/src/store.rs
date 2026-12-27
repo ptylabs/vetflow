@@ -1587,6 +1587,7 @@ impl Store {
                     ORDER BY seq DESC LIMIT 1) IN ('succeeded', 'failed', 'cancelled')",
             [before],
         )?;
+        tx.execute_batch(PRUNE_INDEXES)?;
         // A cache entry whose newest copy was in a deleted run goes with it.
         // What points at another table goes before it.
         tx.execute_batch(
@@ -1607,6 +1608,13 @@ impl Store {
         let runs = tx.execute(
             "DELETE FROM runs WHERE id IN (SELECT id FROM pruned_runs)",
             params![],
+        )?;
+        tx.execute_batch(
+            "DROP INDEX prune_cache;
+             DROP INDEX prune_controls;
+             DROP INDEX prune_steps;
+             DROP INDEX prune_transitions;
+             DROP INDEX prune_verdicts;",
         )?;
         let events = tx.execute("DELETE FROM events WHERE at < ?1", [before])?;
         if dry_run {
@@ -2391,7 +2399,8 @@ impl Store {
         let mut stmt = tx.prepare(
             "SELECT seq, task, state, actor, output, request,
                     EXISTS (SELECT 1 FROM verdicts v
-                            WHERE v.transition = t.seq AND v.verifier LIKE 'user:%')
+                            WHERE v.run_id = t.run_id AND v.transition = t.seq
+                              AND v.verifier LIKE 'user:%')
              FROM transitions t WHERE run_id = ?1 ORDER BY seq",
         )?;
         let mut rows = stmt.query([run_id])?;
@@ -2901,6 +2910,16 @@ pub(crate) struct Trigger<'a> {
 
 /// How many transitions a trigger that waits for runs looks at again at most.
 const LOOK_BACK: i64 = 1_000;
+
+/// For each row that goes, the database looks for others that point at it. Without
+/// these it reads a whole table every time. They only last while runs are pruned, since
+/// to make them takes a moment and to keep them would slow every task down.
+const PRUNE_INDEXES: &str = "
+    CREATE INDEX prune_cache ON cache(run_id, output);
+    CREATE INDEX prune_controls ON controls(run_id);
+    CREATE INDEX prune_steps ON steps(transition);
+    CREATE INDEX prune_transitions ON transitions(request) WHERE request IS NOT NULL;
+    CREATE INDEX prune_verdicts ON verdicts(transition);";
 
 /// How `ended_why` begins for a schedule that one of its runs ended.
 const ENDED_BY_TASK: &str = "ended by ";
@@ -3514,6 +3533,40 @@ mod tests {
         let mut store = Store::open(":memory:").unwrap();
         let run = store.create_run("p", "f", &Value::Null, None).unwrap();
         (store, run)
+    }
+
+    /// With a key nobody has an index for, pruning half of a store takes four times as
+    /// long for one that is twice as large.
+    #[test]
+    fn pruning_reads_no_whole_table_for_each_row_that_goes() {
+        let store = Store::open(":memory:").unwrap();
+        store.conn.execute_batch(PRUNE_INDEXES).unwrap();
+        // Of the events only the few that a task waits for are pointed at.
+        let mut keys = store
+            .conn
+            .prepare(
+                r#"SELECT 'SELECT 1 FROM ' || child.name || ' WHERE '
+                          || group_concat(key."from" || ' = 1', ' AND ')
+                   FROM sqlite_master child, pragma_foreign_key_list(child.name) key
+                   WHERE key."table" IN ('runs', 'blobs', 'controls', 'transitions')
+                   GROUP BY child.name, key.id"#,
+            )
+            .unwrap();
+        let looked_up: Vec<String> = keys
+            .query_map(params![], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(looked_up.len() > 10, "{looked_up:?}");
+        for query in looked_up {
+            let plan: String = store
+                .conn
+                .query_row(&format!("EXPLAIN QUERY PLAN {query}"), params![], |r| {
+                    r.get(3)
+                })
+                .unwrap();
+            assert!(plan.starts_with("SEARCH"), "{query}: {plan}");
+        }
     }
 
     /// Declares one trigger of project `p` that comes due at `next`.
