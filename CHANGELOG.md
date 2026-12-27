@@ -4,7 +4,7 @@ What changed in each version for the people who use vetflow. What needs a change
 your code or leaves a store behind comes first. [What a version promises](docs/stability.md)
 says when that can happen.
 
-## Unreleased
+## 0.8.1, 2026-12-27
 
 Faster:
 
