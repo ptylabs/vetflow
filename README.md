@@ -3,9 +3,9 @@
 Durable, verifiable task orchestration for Rust and Python, with no server.
 
 [![CI](https://github.com/ptylabs/vetflow/actions/workflows/ci.yml/badge.svg)](https://github.com/ptylabs/vetflow/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/vetflow)](https://pypi.org/project/vetflow/)
-[![crates.io](https://img.shields.io/crates/v/vetflow)](https://crates.io/crates/vetflow)
-[![MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/ptylabs/vetflow/blob/main/LICENSE)
+[![PyPI](https://badgen.net/pypi/v/vetflow)](https://pypi.org/project/vetflow/)
+[![crates.io](https://badgen.net/crates/v/vetflow)](https://crates.io/crates/vetflow)
+[![MIT](https://badgen.net/badge/license/MIT/blue)](https://github.com/ptylabs/vetflow/blob/main/LICENSE)
 
 Write a pipeline as plain functions. vetflow remembers what every step returned,
 checks it before the next step uses it, and carries on where it stopped after a
