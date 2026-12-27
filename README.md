@@ -109,25 +109,47 @@ not solve well:
 2. **They are non-deterministic.** A task can finish and still be wrong.
 3. **They are dynamic.** An agent decides at runtime which subtasks to run.
 
-## How fast it is
+## Next to others
 
 An orchestrator should not be what you wait for. This is what each one takes to run a
 flow whose tasks do nothing, so all of it is its own work.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ptylabs/vetflow/main/docs/images/benchmark-dark.svg">
-  <img alt="Time to run 1 task, 20 in a row and 200 in parallel. vetflow on SQLite takes 22, 51 and 62 ms, DBOS on Postgres 15, 54 and 248 ms, and Airflow 1.8, 19 and 15.3 seconds" src="https://raw.githubusercontent.com/ptylabs/vetflow/main/docs/images/benchmark-light.svg">
+  <img alt="Time to run 1 task, 20 in a row and 200 in parallel. vetflow on SQLite takes 19, 46 and 62 ms, DBOS on Postgres 17, 55 and 249 ms, and Airflow 1.8, 19 and 15.9 seconds" src="https://raw.githubusercontent.com/ptylabs/vetflow/main/docs/images/benchmark-light.svg">
 </picture>
 
-With its state in a file, vetflow runs 200 tasks in 62 ms, where Airflow takes 15
-seconds and Prefect and Temporal nearly 3. DBOS, a library too, is the closest. On
-Postgres it is faster than vetflow with a single task or a chain, and they tie with
-many tasks at once. If your tasks take minutes, any of them will do, and the reasons
-above matter more.
+It should not need a machine of its own either.
 
-The servers of Airflow and Temporal are made to spread work over many machines, which
-this does not measure. [benchmarks/](https://github.com/ptylabs/vetflow/tree/main/benchmarks)
-has the scripts, the versions and how each one was set up, so you can repeat it.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ptylabs/vetflow/main/docs/images/resources-dark.svg">
+  <img alt="Memory at rest, CPU for 200 tasks and installed size. vetflow on SQLite uses 21 MB, 68 ms and 58 MB, DBOS on Postgres 155 MB, 354 ms and 54 MB, and Airflow 2 GB, 37.2 seconds and 288 MB" src="https://raw.githubusercontent.com/ptylabs/vetflow/main/docs/images/resources-light.svg">
+</picture>
+
+DBOS, a library too, is the closest. On Postgres it is a little faster than vetflow with
+one task or a chain, and it needs less disk. If your tasks take minutes, any of them is fast enough, and
+what they can do matters more.
+
+| | vetflow | DBOS | Temporal | Prefect | Dagster | Airflow |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Works without a server | ✓ | ✓ | | | ✓ | |
+| Goes on after a crash where it was | ✓ | ✓ | ✓ | | | ✓ |
+| Reuses results while code and inputs are the same | ✓ | | | ✓ | ✓ | |
+| Checks a result before others use it | ✓ | | | | ✓ | |
+| Asks for a repair when the check fails | ✓ | | | | | |
+| Waits for a person | ✓ | ✓ | ✓ | ✓ | | ✓ |
+| Limits tokens and cost | ✓ | | | | | |
+| Encrypts inputs and results from the start | ✓ | | | | | |
+| Ready for many machines | | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Packages for dozens of services | | | | ✓ | ✓ | ✓ |
+| Years of use in production | | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+A mark means that it comes built in. Most of the rest can be written by hand or turned on,
+and [Next to other tools](https://ptylabs.github.io/vetflow/comparison.html) says how, with
+links to their documentation and when another one suits you better. The scripts, the
+versions and more numbers are in
+[benchmarks/](https://github.com/ptylabs/vetflow/tree/main/benchmarks), so you can repeat
+them.
 
 ## Core ideas
 
