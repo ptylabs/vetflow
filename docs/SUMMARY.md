@@ -62,5 +62,6 @@
 
 # Project
 
+- [Next to other tools](comparison.md)
 - [What a version promises](stability.md)
 - [Releasing](releasing.md)
