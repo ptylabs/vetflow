@@ -173,6 +173,7 @@ says what each system enforces. The `container` runner is not built yet.
 | Runner | Isolation |
 | --- | --- |
 | `inline` | None: same process |
+| [Shell command](tasks.md#a-shell-command) | None: the environment, the files and the network of the flow |
 | `process` | Empty environment (only `SystemRoot` on Windows) and own working directory. With `.allow()`, on Linux, only the files and hosts listed |
 | `wasm` | On every system, no files and no network unless given, and a limit on its memory |
 | `container` | Rootless, no network unless granted |

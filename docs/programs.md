@@ -2,7 +2,8 @@
 
 A task can leave its work to another program, written in any language, or to a
 WebAssembly component. It is still a task like the others, with its retries, its
-cache, its verifiers and its place in the flow.
+cache, its verifiers and its place in the flow. For a command that only has to run, such as
+`pg_dump shop`, [`vf.shell`](tasks.md#a-shell-command) is shorter.
 
 ```python
 import vetflow as vf

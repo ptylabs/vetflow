@@ -38,6 +38,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | Secrets from the environment, a file or the OS keyring | Yes | Yes |
 | [Labels on data](labels.md) and policies on where it may go | `labels`, `removes`, `sends_to`, `Flow::policy` | The same options on the task, `policies` with `vf.deny` |
 | Task logs | `ctx.log` | `vf.log` |
+| [Shell commands](tasks.md#a-shell-command) as tasks | `Task::shell` | `vf.shell` |
 | Programs as tasks, with the `process` runner | `Task::process` | [`vf.process`](programs.md), behind `vetflow shim` |
 | [Tasks on another machine](workers.md) | `Task::on`, `Daemon::workers` and `Worker` | `on` on the task, `workers` of `vf.serve` and `vf.work` |
 | [List of workers](workers.md#which-machines-there-are) | `Store::workers`, `retire_worker` and `return_worker` | `vetflow workers` |
