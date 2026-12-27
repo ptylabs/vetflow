@@ -109,6 +109,26 @@ not solve well:
 2. **They are non-deterministic.** A task can finish and still be wrong.
 3. **They are dynamic.** An agent decides at runtime which subtasks to run.
 
+## How fast it is
+
+An orchestrator should not be what you wait for. This is what each one takes to run a
+flow whose tasks do nothing, so all of it is its own work.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ptylabs/vetflow/main/docs/images/benchmark-dark.svg">
+  <img alt="Time to run 1 task, 20 in a row and 200 in parallel. vetflow on SQLite takes 22, 51 and 62 ms, DBOS on Postgres 15, 54 and 248 ms, and Airflow 1.8, 19 and 15.3 seconds" src="https://raw.githubusercontent.com/ptylabs/vetflow/main/docs/images/benchmark-light.svg">
+</picture>
+
+With its state in a file, vetflow runs 200 tasks in 62 ms, where Airflow takes 15
+seconds and Prefect and Temporal nearly 3. DBOS, a library too, is the closest. On
+Postgres it is faster than vetflow with a single task or a chain, and they tie with
+many tasks at once. If your tasks take minutes, any of them will do, and the reasons
+above matter more.
+
+The servers of Airflow and Temporal are made to spread work over many machines, which
+this does not measure. [benchmarks/](https://github.com/ptylabs/vetflow/tree/main/benchmarks)
+has the scripts, the versions and how each one was set up, so you can repeat it.
+
 ## Core ideas
 
 - **Durable and cached.** Every task result is stored under a content hash of
