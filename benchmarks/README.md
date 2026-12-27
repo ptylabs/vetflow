@@ -34,8 +34,8 @@ Airflow 3.4.1.
 ## How each one runs
 
 Each flow runs once to warm up and then five times, with a second of rest before each run.
-The numbers are medians. Everything runs on one machine and waits for its real disk, and
-Postgres keeps the settings it comes with.
+The numbers are medians. Everything runs on one machine with its state on the same
+disk, and Postgres and the others keep the settings they come with.
 
 - **vetflow** runs inside the program that asks, with its store in a file or in Postgres.
 - **DBOS** does too. Its steps are part of one function that Postgres or SQLite remembers.
@@ -44,8 +44,8 @@ Postgres keeps the settings it comes with.
 - **Prefect** has its own server running, with SQLite, which is what it starts with.
   It tells the server about its tasks in the background, so a run may end before all of
   them are written down.
-- **Dagster** runs the flow in one process, the fastest of its ways to run one, and that way
-  does one task at a time.
+- **Dagster** runs the flow in one process, which does one task at a time but starts no
+  others. Its other ways to run one start a process for each task.
 - **Airflow** is `airflow standalone` with its state in Postgres. It starts a process for
   each task. Its time goes from when the run is queued until it ends, as its database says,
   so its command line does not count.
