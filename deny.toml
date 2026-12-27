@@ -3,6 +3,12 @@
 [advisories]
 # Known vulnerabilities fail the check by default. Yanked versions do too.
 yanked = "deny"
+ignore = [
+    # Another program of the same user can cut the connection to the keyring, and then
+    # reading the master key fails. It reads nothing. The fix is in zbus 6.9, which no
+    # stable version of `keyring` takes yet. To be removed with the first one that does.
+    { id = "RUSTSEC-2026-0724", reason = "no stable keyring takes the fixed zbus" },
+]
 
 [licenses]
 # Licences compatible with shipping vetflow under MIT. A crate offered under
