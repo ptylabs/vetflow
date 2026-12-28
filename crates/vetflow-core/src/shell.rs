@@ -2,7 +2,8 @@
 //! `process` task the command knows nothing about vetflow. It has the environment and
 //! the folder of the flow, and what it prints is the output.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::env::consts::{ARCH, OS};
 use std::path::PathBuf;
 use std::process::Stdio;
 
@@ -12,8 +13,16 @@ use tokio::io::{AsyncRead, BufReader};
 use crate::process::next_line;
 use crate::{Logger, Task, TaskCtx, TaskError};
 
-/// How much of the last line of stderr goes into the reason of a failure.
+/// The shell of this system. The flow cannot choose another, and what ran where is
+/// in the log and in the reason of a failure.
+const SHELL: &str = if cfg!(windows) { "cmd" } else { "sh" };
+/// How many of the last lines of stderr go into the reason of a failure. When `cmd`
+/// does not find a program it takes two lines to say so.
+const REASON_LINES: usize = if cfg!(windows) { 2 } else { 1 };
+/// How much of each of them.
 const REASON_CHARS: usize = 500;
+/// The exit status of `sh` when it does not find a program.
+const NOT_FOUND: i32 = 127;
 
 /// The command a [`Task::shell`] runs.
 ///
@@ -76,13 +85,14 @@ impl<S: Into<String>> From<S> for Shell {
 impl Task {
     /// A task that runs a command with `sh -e -c`, or with `cmd /C` on Windows. What
     /// it prints, without the line breaks at the end, is the output as text. An exit
-    /// status other than 0 fails the attempt. The command is part of the task's
-    /// version.
+    /// status other than 0 fails the attempt. The log begins with the system, the
+    /// folder and the command. The command and the system are part of the task's
+    /// version, since the same command can print something else on another system.
     /// Limit: the output is kept in memory until the command ends. A command that
     /// prints gigabytes should write them to a file and print its path.
     pub fn shell(name: impl Into<String>, shell: impl Into<Shell>) -> Self {
         let shell = shell.into();
-        let version = blake3::hash(json!(shell).to_string().as_bytes())
+        let version = blake3::hash(json!([OS, shell]).to_string().as_bytes())
             .to_hex()
             .to_string();
         Task::new(name, move |ctx| {
@@ -117,6 +127,7 @@ async fn run(shell: &Shell, ctx: TaskCtx) -> Result<Value, TaskError> {
     if let Some(dir) = &shell.dir {
         command.current_dir(dir);
     }
+    log_what_runs(shell, &ctx)?;
     let mut child = command.spawn().map_err(cannot_start)?;
     #[cfg(unix)]
     let group = KilledOnDrop::group_of(&child);
@@ -134,20 +145,41 @@ async fn run(shell: &Shell, ctx: TaskCtx) -> Result<Value, TaskError> {
     if status.success() {
         return Ok(Value::String(output));
     }
+    let not_found = cfg!(unix) && status.code() == Some(NOT_FOUND);
     let status = match status.code() {
         Some(code) => format!("exit status {code}"),
         None => status.to_string(),
     };
-    Err(TaskError::msg(if last_error.is_empty() {
-        format!("the command ended with {status}")
-    } else {
-        format!("the command ended with {status}: {last_error}")
-    }))
+    let mut reason = format!("the command ended with {status} in {SHELL} on {OS}");
+    if !last_error.is_empty() {
+        reason = format!("{reason}: {last_error}");
+    }
+    if not_found {
+        // Another attempt would not find it either.
+        return Err(TaskError::fatal(format!(
+            "{reason}. A program it needs is not installed on this machine, or not in the PATH"
+        )));
+    }
+    Err(TaskError::msg(reason))
+}
+
+/// Begins the log with what somebody needs to run the same by hand.
+fn log_what_runs(shell: &Shell, ctx: &TaskCtx) -> std::io::Result<()> {
+    let here = std::env::current_dir()?;
+    let folder = shell
+        .dir
+        .as_ref()
+        .map_or(here.clone(), |dir| here.join(dir));
+    ctx.log(format!("{SHELL} on {OS} {ARCH}, in {}", folder.display()));
+    for line in shell.command.lines() {
+        ctx.log(format!("$ {line}"));
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
 fn interpreter(command: &str) -> tokio::process::Command {
-    let mut sh = tokio::process::Command::new("sh");
+    let mut sh = tokio::process::Command::new(SHELL);
     // A group of its own, to stop with the shell the programs it started.
     sh.args(["-e", "-c", command]).process_group(0);
     sh
@@ -157,7 +189,7 @@ fn interpreter(command: &str) -> tokio::process::Command {
 /// would need a job object.
 #[cfg(windows)]
 fn interpreter(command: &str) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new("cmd");
+    let mut cmd = tokio::process::Command::new(SHELL);
     // With /S it takes off the outer quotes and leaves the rest as it is written.
     cmd.args(["/D", "/S", "/C"])
         .raw_arg(format!("\"{command}\""));
@@ -210,17 +242,20 @@ async fn read_output(stream: impl AsyncRead + Unpin, logger: Logger) -> std::io:
     Ok(output.trim_end_matches(['\r', '\n']).to_owned())
 }
 
-/// Logs what the command writes to stderr and returns the last line with text.
+/// Logs what the command writes to stderr and returns the last lines with text.
 async fn read_errors(stream: impl AsyncRead + Unpin, logger: Logger) -> std::io::Result<String> {
     let mut stream = BufReader::new(stream);
-    let (mut last, mut raw) = (String::new(), Vec::new());
+    let (mut last, mut raw) = (VecDeque::new(), Vec::new());
     while let Some(line) = next_line(&mut stream, &mut raw).await? {
         if !line.trim().is_empty() {
-            last = line.trim().chars().take(REASON_CHARS).collect();
+            if last.len() == REASON_LINES {
+                last.pop_front();
+            }
+            last.push_back(line.trim().chars().take(REASON_CHARS).collect::<String>());
         }
         logger.log(line);
     }
-    Ok(last)
+    Ok(Vec::from(last).join(" "))
 }
 
 /// Kills the shell and the programs it started when the attempt is dropped, which is

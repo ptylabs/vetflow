@@ -47,7 +47,15 @@ async fn what_a_command_prints_is_its_output_and_its_log() {
         .unwrap()
         .logs(&report.run_id, "say", None, 0)
         .unwrap();
-    let mut lines: Vec<_> = log.iter().map(|entry| entry.line.as_str()).collect();
+    let lines: Vec<_> = log.iter().map(|entry| entry.line.as_str()).collect();
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let here = std::env::current_dir().unwrap();
+    assert_eq!(
+        lines[0],
+        format!("sh on {os} {arch}, in {}", here.display())
+    );
+    assert_eq!(lines[1], format!("$ {command}"));
+    let mut lines = lines[2..].to_vec();
     lines.sort_unstable();
     assert_eq!(lines, ["", "", "aside", "ol\u{fffd} two", "one"]);
 }
@@ -64,14 +72,24 @@ async fn a_command_that_fails_says_why_and_is_retried() {
     let fails = "echo first >&2; echo 'no such table' >&2; echo >&2; exit 3";
     let task = Task::shell("load", fails).retries(1);
     let (reason, attempts) = failure(task.retry_delay(Duration::ZERO), json!({})).await;
-    assert_eq!(
-        reason,
-        "the command ended with exit status 3: no such table"
-    );
+    let ended = |status: u8| {
+        let os = std::env::consts::OS;
+        format!("the command ended with exit status {status} in sh on {os}")
+    };
+    assert_eq!(reason, format!("{}: no such table", ended(3)));
     assert_eq!(attempts, 2);
 
     let (reason, _) = failure(Task::shell("load", "false\necho went on"), json!({})).await;
-    assert_eq!(reason, "the command ended with exit status 1");
+    assert_eq!(reason, ended(1));
+}
+
+#[tokio::test]
+async fn a_program_that_is_not_installed_fails_once_and_is_named() {
+    let task = Task::shell("find", "no-such-program here").retries(3);
+    let (reason, attempts) = failure(task, json!({})).await;
+    assert!(reason.contains("no-such-program"), "{reason}");
+    assert!(reason.contains("not installed on this machine"), "{reason}");
+    assert_eq!(attempts, 1, "another attempt would not find it either");
 }
 
 #[tokio::test]

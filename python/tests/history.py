@@ -39,3 +39,15 @@ def failure_reason(store: Path, run_id: str, name: str) -> str:
 def verdicts(store: Path, run_id: str) -> list[dict[str, Any]]:
     """Every verdict of the run, in the order they were given."""
     return vetflow_json(store, "show", run_id)["verdicts"]
+
+
+def logs(store: Path, target: str, *args: str) -> list[dict[str, object]]:
+    """The lines of ``vetflow logs``, as it prints them with ``--json``."""
+    shown = subprocess.run(
+        [sys.executable, "-m", "vetflow", "--store", str(store), "--json"]
+        + ["logs", target, *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return [json.loads(line) for line in shown.stdout.splitlines()]

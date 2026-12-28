@@ -6,9 +6,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from history import failure_reason, vetflow_json
+from history import failure_reason, logs
 
 import vetflow as vf
+
+SHELL = {
+    "win32": "cmd on windows",
+    "darwin": "sh on macos",
+    "linux": "sh on linux",
+}[sys.platform]
 
 in_sh = pytest.mark.skipif(sys.platform == "win32", reason="the command is for sh")
 
@@ -28,7 +34,12 @@ def test_what_a_command_prints_is_its_output(tmp_path: Path) -> None:
     store = tmp_path / "runs.db"
     report = vf.run(vf.Flow("f", [said, shout]), store=store, name="Ana")
     assert report.outputs == {"said": "hello Ana", "shout": "HELLO ANA"}
-    assert "hello Ana" in str(vetflow_json(store, "logs", f"{report.run_id}/said"))
+    began, command, *printed = [
+        str(entry["line"]) for entry in logs(store, f"{report.run_id}/said")
+    ]
+    assert began.startswith(SHELL) and began.endswith(str(Path.cwd()))
+    assert command == f"$ echo hello {variable('name')}"
+    assert printed == ["hello Ana"]
 
 
 def test_a_command_that_fails_fails_its_task(tmp_path: Path) -> None:
@@ -37,8 +48,21 @@ def test_a_command_that_fails_fails_its_task(tmp_path: Path) -> None:
     report = vf.run(flow, store=store)
     assert not report.ok
     assert failure_reason(store, report.run_id, "load") == (
-        "the command ended with exit status 3: no such table"
+        f"the command ended with exit status 3 in {SHELL}: no such table"
     )
+
+
+def test_a_program_that_is_not_there_is_named(tmp_path: Path) -> None:
+    store = tmp_path / "runs.db"
+    flow = vf.Flow("f", [vf.shell("find", "no-such-program here")])
+    reason = failure_reason(store, vf.run(flow, store=store).run_id, "find")
+    assert SHELL in reason and "no-such-program" in reason
+
+
+def test_the_system_is_part_of_the_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    here = vf.shell("t", "ls").version
+    monkeypatch.setattr(sys, "platform", "another")
+    assert vf.shell("t", "ls").version != here
 
 
 @in_sh

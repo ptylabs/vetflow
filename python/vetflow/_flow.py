@@ -1159,7 +1159,12 @@ class _ShellTask(Task):
         super().__init__(body, name=name, version=version, **options)
         self.shell = shell
         if version is None:
-            parts = [vars(shell), *([v.name, v.key] for v in self.verifiers)]
+            # The same command can print something else on another system.
+            parts = [
+                sys.platform,
+                vars(shell),
+                *([v.name, v.key] for v in self.verifiers),
+            ]
             text = json.dumps(parts, sort_keys=True)
             self.version = hashlib.sha256(text.encode()).hexdigest()[:16]
 
@@ -1195,7 +1200,8 @@ def shell(
     What the command prints, without the line breaks at the end, is the output of the
     task, as text. That and what it writes to stderr go to the log. An exit status
     other than 0 fails the attempt, and so does the first line that fails in a command
-    of several lines. It runs with ``sh``, or with ``cmd`` on Windows.
+    of several lines. It runs with the shell of the system, which is ``sh``, or ``cmd``
+    on Windows. The log begins with the system, the folder and the command.
 
     ``reads`` names the tasks and the run parameters that the command needs. Each one
     is an environment variable with that name, so write ``"$day"`` in the command and

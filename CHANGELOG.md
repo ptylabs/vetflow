@@ -10,7 +10,8 @@ New:
 
 - `vf.shell("dump", "pg_dump shop > shop.sql")` makes a task out of a shell command, and so
   does `Task::shell` in Rust. What it prints is the output, and an exit status other than
-  0 fails the attempt.
+  0 fails the attempt. It runs with the shell of the system, and the log begins with
+  which one it was, the folder and the command.
 
 Fixed:
 
