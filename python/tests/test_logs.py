@@ -2,25 +2,12 @@
 ``vetflow logs``."""
 
 import asyncio
-import json
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from history import logs
 
 import vetflow as vf
-
-
-def logs(store: Path, target: str, *args: str) -> list[dict[str, object]]:
-    shown = subprocess.run(
-        [sys.executable, "-m", "vetflow", "--store", str(store), "--json"]
-        + ["logs", target, *args],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return [json.loads(line) for line in shown.stdout.splitlines()]
 
 
 def test_each_attempt_keeps_its_lines(tmp_path: Path) -> None:
