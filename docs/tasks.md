@@ -136,7 +136,7 @@ output with a parameter `report: str`, or as an `int` when the command prints a 
 status other than 0 fails the attempt, and the reason has the last line of stderr.
 
 ```text
-the command ended with exit status 1: psql: error: database "shop" does not exist
+the command ended with exit status 1 in sh on linux: psql: error: database "shop" does not exist
 ```
 
 `reads` lists the tasks and the run parameters that the command needs, and each one is
@@ -145,10 +145,32 @@ unset and anything else goes as JSON. Keep the quotes around `"$day"` and do not
 command with an f-string, because the shell would then run whatever the value says.
 
 The command has the environment of the flow and runs in its folder. `env` adds
-variables, and `folder` runs it somewhere else. `sh` runs it, and a command of several
-lines stops at the first one that fails. In a pipe only the last program counts, as in any
+variables, and `folder` runs it somewhere else. A command of several lines stops at the
+first one that fails. In a pipe only the last program counts, as in any
 shell, so `pg_dump` above can fail unnoticed. When that matters, call a script for bash that
 begins with `set -o pipefail`.
+
+You do not say which shell to use. vetflow takes the one that every system of its kind has,
+`sh` on Linux and macOS and `cmd` on Windows, and not the one of your terminal, so a flow
+does the same for everyone on that system. The programs are another matter. Windows has no
+`grep`, and `sed` takes other options on macOS than on Linux. That is why the log begins with
+where the command ran and what it was, which is also what you need to run it again by hand.
+
+```text
+sh on linux x86_64, in /srv/shop
+$ rg --count ERROR app.log
+```
+
+When a program is missing, the task fails without retries.
+
+```text
+the command ended with exit status 127 in sh on linux: sh: 1: rg: not found.
+A program it needs is not installed on this machine, or not in the PATH
+```
+
+On Windows the reason has what `cmd` says about it, but the task does use its retries, because
+the exit status is the one of any other error. The system is part of the version of the
+task, so in a shared store a result from Linux is not reused on Windows.
 
 A timeout or a cancel kills the shell and what it started, without a chance to clean
 up. The text of the command is part of the version of the task, but not the scripts it calls,
@@ -158,9 +180,9 @@ A command cannot receive [secrets](secrets.md), since the other programs of the 
 can read its environment. Use [`vf.process`](programs.md) for a program that needs one. It
 also starts with an empty environment, and it can be limited in what it reaches.
 
-On Windows `cmd` runs the command, with the variables written as `%day%`. It puts the
-value in the text before reading it, so quotes do not protect you from a value that somebody
-else wrote. A timeout stops `cmd` there, but not the programs it started.
+On Windows the variables are written as `%day%`. `cmd` puts the value in the text before
+reading it, so quotes do not protect you from a value that somebody else wrote. A timeout
+stops `cmd` there, but not the programs it started.
 
 In Rust it is `Task::shell`, which takes the text alone or a `Shell` with the rest.
 
