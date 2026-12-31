@@ -625,6 +625,8 @@ struct Exec<'f> {
     paused: bool,
     /// Whether a daemon has it, which takes it again when it is time to ask.
     by_daemon: bool,
+    /// When it last began to look at what can run, also in unix ms.
+    looked_at: (Instant, i64),
     /// Pools that had no slot for this run the last time it asked.
     full_pools: HashSet<String>,
     /// Whether the run's last recorded state is `waiting`.
@@ -723,6 +725,7 @@ impl<'f> Exec<'f> {
             outputs: vec![None; n],
             paused: false,
             by_daemon: false,
+            looked_at: (Instant::now(), now_ms()),
             full_pools: HashSet::new(),
             waiting: false,
             stopped_to_wait: false,
@@ -1110,6 +1113,7 @@ impl<'f> Exec<'f> {
         if has_to_stop {
             self.stop_running(SCHEDULER, "stopped by shutdown");
         }
+        self.looked_at = (Instant::now(), now_ms());
         if stopping || self.paused {
             return Ok(());
         }
@@ -3550,24 +3554,24 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// Sleep until the next retry or question is due, or one poll interval. One that is
-    /// due already waits for something else, such as a free place.
+    /// Sleep until the next retry or question is due, or one poll interval. One that was
+    /// due the last time it looked waits for something else, such as a free place.
     fn next_wake(&self) -> Duration {
         let (now, now_ms) = (Instant::now(), now_ms());
+        let (looked, looked_ms) = self.looked_at;
         self.slots
             .iter()
             .filter_map(|s| match s {
                 Slot::Pending {
                     not_before: Some(t),
                     ..
-                } => Some(t.saturating_duration_since(now)),
-                Slot::Asleep { next_at, .. } => {
+                } if *t > looked => Some(t.saturating_duration_since(now)),
+                Slot::Asleep { next_at, .. } if *next_at > looked_ms => {
                     let left = next_at.saturating_sub(now_ms);
                     Some(Duration::from_millis(u64::try_from(left).unwrap_or(0)))
                 }
                 _ => None,
             })
-            .filter(|left| !left.is_zero())
             .fold(self.poll, Duration::min)
     }
 
