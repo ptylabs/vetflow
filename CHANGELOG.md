@@ -19,6 +19,8 @@ Fixed:
   be stopped by its next line.
 - A task with a worker (`on`) and a pool that limits how often tasks start used up those
   starts while it waited for a worker, and held back the other tasks of the pool.
+- A task that failed at the very moment someone cancelled it could be tried again, also
+  when the whole run was cancelled.
 
 ## 0.8.1, 2026-12-27
 

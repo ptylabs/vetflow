@@ -2815,6 +2815,11 @@ impl<'f> Exec<'f> {
             },
             other => other,
         };
+        // It ended in the moment before it heard of the cancel, which was there first.
+        let outcome = match stop {
+            Some(Stop::Cancel(_)) => Outcome::Stopped,
+            _ => outcome,
+        };
         // Kept, such a value would break the cache and resume, and trying
         // again gives the same value.
         let outcome = match outcome {

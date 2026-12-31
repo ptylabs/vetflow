@@ -831,3 +831,32 @@ async fn a_large_output_succeeds_with_a_note_in_the_history() {
     assert!(note.starts_with("large output of 2.0 MB"), "{note}");
     assert_eq!(done_reason("small"), None);
 }
+
+#[tokio::test]
+async fn an_attempt_that_fails_while_it_is_cancelled_is_not_tried_again() {
+    // Which of the two the engine hears of first is a matter of luck.
+    for round in 0..30 {
+        let store = TempStore::new();
+        let path = store.0.clone();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = attempts.clone();
+        let flow = Flow::new("f").task(
+            Task::new("stubborn", move |ctx| {
+                let (path, seen) = (path.clone(), seen.clone());
+                async move {
+                    if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                        let mut s = Store::open(&path).unwrap();
+                        s.request(&ctx.run_id, Control::Cancel, None, "tester", None)
+                            .unwrap();
+                    }
+                    Err(TaskError::msg("it fails"))
+                }
+            })
+            .retries(3)
+            .retry_delay(Duration::from_millis(1)),
+        );
+        let report = engine(&store).run(&flow, json!({})).await.unwrap();
+        assert_eq!(report.state, RunState::Cancelled);
+        assert_eq!(attempts.load(Ordering::SeqCst), 1, "round {round}");
+    }
+}
