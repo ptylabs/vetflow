@@ -26,6 +26,10 @@
    parent, the child is withdrawn before anything else starts, and the next
    attempt spawns another one.
 
+   A task may be what brings its process down. From `MaxLost` interruptions in a
+   row on, each one counts as an error, as when a daemon resumes the run. Steps,
+   which start that count again, are not modelled.
+
    With `Fenced` true, a write happens only while the writer still holds the
    run, as the store checks in the same transaction. Run.cfg checks that. With
    it false, writes do not look at the lease, as before that check existed,
@@ -38,6 +42,7 @@ CONSTANTS
     Parent,      \* the task that spawns others, or 0
     Children,    \* the tasks it can spawn, lowest first
     MaxRetries,  \* retries after an error, as in `Task::retries`
+    MaxLost,     \* interruptions in a row from which on they count, `MAX_LOST`
     MaxCrashes,  \* bounds on crashes and stalls, to keep the model finite
     MaxStalls,
     Approved,      \* tasks that wait for a person, as with `Task::approve`
@@ -94,7 +99,12 @@ Last(t) == IF Absent(t)
            THEN [task |-> t, attempt |-> 0, state |-> "absent", cause |-> "none",
                  writer |-> None, holder |-> None]
            ELSE log[CHOOSE i \in Rows(t) : \A j \in Rows(t) : j <= i]
-Errors(t) == Cardinality({i \in Rows(t) : log[i].cause = "error"})
+Errors(t) == Cardinality({i \in Rows(t) : log[i].cause \in {"error", "killed"}})
+\* How many times in a row the process died while the task ran.
+Interruptions(t) == Cardinality({i \in Rows(t) :
+    /\ log[i].cause \in {"interrupted", "killed"}
+    /\ \A j \in Rows(t) :
+        j > i => log[j].cause \in {"started", "interrupted", "killed"}})
 Rejections(t) == Cardinality({i \in Rows(t) : log[i].cause = "rejected"})
 
 \* A write to the transitions table by process p. Fenced, it only happens
@@ -118,7 +128,8 @@ Stale(p) == {c \in Children :
 
 \* `Engine::resume`: take a free or expired lease and read every task's last
 \* transition. A task that was running when its process died gets a pending
-\* row and starts again with a new attempt, keeping the errors it had.
+\* row and starts again with a new attempt, keeping the errors it had. After
+\* too many in a row that counts as one more, which may fail the task.
 Claim(p) ==
     /\ pc[p] = "idle"
     /\ ~finished
@@ -127,15 +138,18 @@ Claim(p) ==
     /\ expired' = FALSE
     /\ pc' = [pc EXCEPT ![p] = "driving"]
     /\ LET wasRunning == {t \in Tasks : Last(t).state = "running"}
+           counts(t) == t \in wasRunning /\ Interruptions(t) + 1 >= MaxLost
+           next(t) == IF counts(t) /\ Errors(t) >= MaxRetries THEN "failed" ELSE "pending"
+           cause(t) == IF counts(t) THEN "killed" ELSE "interrupted"
            order == CHOOSE f \in [1..Cardinality(wasRunning) -> wasRunning] :
                         \A i, j \in DOMAIN f : i < j => f[i] < f[j]
        IN /\ log' = log \o [i \in 1..Cardinality(wasRunning) |->
-                              [Row(order[i], Last(order[i]).attempt, "pending",
-                                   "interrupted", p) EXCEPT !.holder = p]]
+                              [Row(order[i], Last(order[i]).attempt, next(order[i]),
+                                   cause(order[i]), p) EXCEPT !.holder = p]]
           /\ view' = [view EXCEPT ![p] = [t \in Tasks |->
-                [state |-> IF t \in wasRunning THEN "pending" ELSE Last(t).state,
+                [state |-> IF t \in wasRunning THEN next(t) ELSE Last(t).state,
                  attempt |-> Last(t).attempt,
-                 errors |-> Errors(t),
+                 errors |-> IF counts(t) THEN Errors(t) + 1 ELSE Errors(t),
                  rejections |-> Rejections(t)]]]
     /\ UNCHANGED <<finished, crashes, stalls, requests, asked>>
 
@@ -332,6 +346,10 @@ RejectionsKept ==
 \* Errors never go past the retries plus the last one that fails the task.
 RetriesKept ==
     \A t \in Tasks : Errors(t) <= MaxRetries + 1
+
+\* A task that brings its process down is not tried for ever.
+InterruptionsEnd ==
+    \A t \in Tasks : Interruptions(t) <= MaxLost + MaxRetries
 
 \* A closed run has every task finished in the store.
 ClosedMeansFinished ==

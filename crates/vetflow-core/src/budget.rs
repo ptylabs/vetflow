@@ -193,6 +193,14 @@ fn is_inside(task: &str, flow: &str) -> bool {
 
 /// The reason in the history of an attempt whose process died.
 pub(crate) const INTERRUPTED: &str = "interrupted; restarting";
+/// The same when it had happened too many times in a row, and so counts as a failure.
+pub(crate) const KILLED: &str =
+    "the process died again and again while this ran, which may be what brings it down";
+
+/// Whether that is why an attempt ended, so that nobody saw when.
+pub(crate) fn is_interruption(reason: &str) -> bool {
+    reason == INTERRUPTED || reason.ends_with(KILLED)
+}
 
 /// What each attempt of a run used, from its history and its calls.
 /// Limit: nobody saw when an interrupted attempt ended, so its time counts up
@@ -212,8 +220,10 @@ pub(crate) fn uses(history: &[HistoryEntry], mut calls: CallsOf) -> Vec<AttemptU
         };
         let before = previous.insert(task, state);
         if let Some(at) = running.remove(task) {
-            let interrupted = state == TaskState::Pending
-                && entry.reason.as_deref().is_none_or(|r| r == INTERRUPTED);
+            let interrupted = match entry.reason.as_deref() {
+                Some(reason) => is_interruption(reason),
+                None => state == TaskState::Pending,
+            };
             if !interrupted {
                 attempts[at].ended_at = entry.at;
             }
