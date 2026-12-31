@@ -211,9 +211,9 @@ after the decision, or returns it as `waiting` again if nobody decided yet.
 
 Each decision is stored as a verdict under `user:<name>`, with the reason of
 a rejection and how long the output waited, and in the history with the time
-it was made. The name is the user who ran the command, which is not proof of
-who they are. Signed approvals come with identities later. An approved output
-is cached like any verified one, and who approves it is part of the cache key,
+it was made. The name is the user who ran the command. The decision is signed with
+their key, and `vetflow verify` checks it, as [Security](security.md) explains. An approved
+output is cached like any verified one, and who approves it is part of the cache key,
 so the same inputs later reuse it without asking again.
 
 A task can also wait for another system and not for a person, see
