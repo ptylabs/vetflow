@@ -9,6 +9,9 @@ from contextlib import closing
 from pathlib import Path
 
 import history
+import pytest
+
+import vetflow as vf
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 
@@ -47,6 +50,33 @@ def test_sales_example_loads_the_same_rows_when_run_twice(tmp_path: Path) -> Non
     with closing(sqlite3.connect(tmp_path / "sales.db")) as db:
         (rows,) = db.execute("SELECT count(*) FROM sales_daily").fetchone()
     assert rows == 3
+
+
+def test_the_warehouse_of_the_benchmarks_audits_good_and_bad_days(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(EXAMPLES.parent / "benchmarks" / "warehouse")
+    import in_vetflow
+    import steps
+
+    steps.make_sources(tmp_path, orders=1_000)
+    store = tmp_path / "runs.db"
+
+    def run(day: str) -> str:
+        flow = in_vetflow.flow
+        return vf.run(flow, folder=str(tmp_path), day=day, store=store).state
+
+    assert run("2026-12-01") == "succeeded"
+    assert run("2026-12-01") == "succeeded"
+    monkeypatch.setattr(steps, "find", lambda folder, source: 1 / 0)
+    assert run("2026-12-02") == "failed"
+
+    with closing(sqlite3.connect(tmp_path / "warehouse.db")) as db:
+        audit = db.execute("SELECT day, state FROM audit ORDER BY day").fetchall()
+        (kept,) = db.execute("SELECT count(*) FROM orders").fetchone()
+        (refused,) = db.execute("SELECT count(*) FROM refused").fetchone()
+    assert audit == [("2026-12-01", "succeeded"), ("2026-12-02", "failed")]
+    assert (kept, refused) == (990, 10)
 
 
 def test_weather_example_takes_its_second_run_from_the_cache(tmp_path: Path) -> None:
