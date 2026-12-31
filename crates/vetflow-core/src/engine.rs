@@ -1723,17 +1723,16 @@ impl<'f> Exec<'f> {
         }
         if ended.is_none() && !task.conditions.is_empty() {
             self.nodes[i].had = self.succeeded_of(i);
-            let inputs = self.inputs_of(i);
-            ended = task
-                .conditions
-                .iter()
-                .find_map(|condition| match condition.holds(&inputs) {
+            let (inputs, params) = (self.inputs_of(i), self.params_of(i));
+            ended = task.conditions.iter().find_map(|condition| {
+                match condition.holds(&inputs, &params) {
                     Ok(true) => None,
                     Ok(false) => {
                         Some((TaskState::Skipped, format!("`{}` is false", condition.name)))
                     }
                     Err(err) => Some((TaskState::Failed, err.to_string())),
-                });
+                }
+            });
         }
         Ok(ended)
     }

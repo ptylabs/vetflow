@@ -810,7 +810,7 @@ class Flow:
         names = {t.name for t in self.tasks}
         self._specs = [_Spec(t, names) for t in self.tasks]
         for spec, t in zip(self._specs, self.tasks, strict=True):
-            if "store" in spec.from_params:
+            if "store" in spec.run_params():
                 raise TypeError(
                     f"{t.name}: a run parameter cannot be called `store`, which is"
                     " where vf.run keeps the run"
@@ -968,7 +968,7 @@ class Flow:
         """
         if given := [p for p in _INTERVAL if p in params]:
             raise TypeError(f"{given[0]} is given by vetflow, leave it out")
-        read = {p for spec in self._specs for p in spec.from_params}
+        read = {p for spec in self._specs for p in spec.run_params()}
         ends = [p for p in _INTERVAL if p in read]
         if not ends:
             raise TypeError(
@@ -983,7 +983,7 @@ class Flow:
         """
         if given in params:
             raise TypeError(f"{given} is given by vetflow, leave it out")
-        read = any(given in spec.from_params for spec in self._specs)
+        read = any(given in spec.run_params() for spec in self._specs)
         self._check_params(params | {given: None} if read else params)
 
     def _check_params(self, params: dict[str, Any]) -> None:
@@ -1001,9 +1001,9 @@ class Flow:
         read: list[str] = []
         missing: list[str] = []
         for spec in self._specs:
-            for p in spec.from_params:
+            for p, is_needed in spec.run_params().items():
                 read.append(p)
-                if spec.task.parameters[p] and p not in params and p not in missing:
+                if is_needed and p not in params and p not in missing:
                     missing.append(p)
         unread = [p for p in params if p not in read]
         if unread:
@@ -1046,8 +1046,8 @@ class _FlowTask(Task):
         # Whether each run parameter of the flow has to be given.
         needed: dict[str, bool] = {}
         for spec in flow._specs:
-            for p in spec.from_params:
-                needed[p] = needed.get(p, False) or spec.task.parameters[p]
+            for p, is_needed in spec.run_params().items():
+                needed[p] = needed.get(p, False) or is_needed
         unread = [p for p in params if p not in needed]
         if unread:
             raise TypeError(
@@ -1714,10 +1714,12 @@ class _Spec:
         self.after_verified = [d for group in self._tasks_of("verified") for d in group]
         self.tests = [c for c in task.conditions if c.test is not None]
         self.conditions = [c.name for c in self.tests]
+        # The tasks whose outputs the ``vf.when`` functions read.
+        self.tested = [p for c in self.tests for p in c.tasks if p in flow_tasks]
         optional = {d for group in self.after_any for d in group}
         # Reading a task makes this one wait for it, unless one of several is
         # enough.
-        read = self.from_tasks + [d for c in self.tests for d in c.tasks]
+        read = self.from_tasks + self.tested
         self.after = list(
             dict.fromkeys([d for d in read if d not in optional] + task.depends_on)
         )
@@ -1742,7 +1744,7 @@ class _Spec:
             for p in task.parameters
             if p not in task.secrets and p not in special
         }
-        self.test_inputs = [self._test_inputs(c, flow_tasks) for c in self.tests]
+        self.test_inputs = [self._test_inputs(c) for c in self.tests]
         needed = [*self.after, *self.after_changed, *self.after_verified]
         for d in optional.difference(needed):
             self._check_takes_none(task.name, d, self.inputs)
@@ -1773,24 +1775,38 @@ class _Spec:
     def _tasks_of(self, kind: str) -> list[list[str]]:
         return [c.tasks for c in self.task.conditions if c.kind == kind]
 
+    def run_params(self) -> dict[str, bool]:
+        """The run parameters that the body and the ``vf.when`` functions read, and
+        whether each one has to be given."""
+        needed = {p: self.task.parameters[p] for p in self.from_params}
+        for condition in self.tests:
+            assert condition.test is not None
+            for p, parameter in inspect.signature(condition.test).parameters.items():
+                if p not in self.tested:
+                    has_default = parameter.default is not inspect.Parameter.empty
+                    needed[p] = needed.get(p, False) or not has_default
+        return needed
+
     def _test_inputs(
-        self, condition: Condition, flow_tasks: set[str]
+        self, condition: Condition
     ) -> dict[str, pydantic.TypeAdapter[Any] | None]:
         """How each parameter of a ``vf.when`` function is checked, by its own
-        hint or by the one the task gives to the same output."""
+        hint or by the one the task gives to the same value."""
         assert condition.test is not None
         hints = typing.get_type_hints(condition.test, include_extras=True)
         adapters: dict[str, pydantic.TypeAdapter[Any] | None] = {}
+        elements = [m.item for m in (self.map, self.spawned) if m is not None]
         for p in condition.tasks:
-            if p not in flow_tasks or p == self.name:
+            if p == self.name or (p in elements and p not in self.tested):
                 raise TypeError(
                     f"{self.name}: condition `{condition.name}` reads `{p}`, which is"
-                    " not another task of the flow"
+                    " neither another task of the flow nor a run parameter"
                 )
             if p in hints:
                 adapters[p] = _adapter(hints[p])
             else:
-                adapters[p] = self.inputs[p] if p in self.from_tasks else None
+                is_read = p in self.from_tasks or p in self.from_params
+                adapters[p] = self.inputs[p] if is_read else None
         return adapters
 
     def _reads(self) -> list[tuple[str, str]]:
@@ -1808,7 +1824,7 @@ class _Spec:
             inputs += [
                 (p, adapter)
                 for p, adapter in adapters.items()
-                if self.map is None or p != self.map.item
+                if p in self.tested and (self.map is None or p != self.map.item)
             ]
         for p, adapter in inputs:
             schema = _shape.read(adapter)
@@ -1848,10 +1864,12 @@ class _Spec:
             ) from None
 
     # The engine calls this from one of its own threads, like ``call``.
-    def holds(self, index: int, inputs: str) -> bool:  # pragma: no cover
-        """Whether condition ``index`` is true of the inputs, given as JSON
-        text. Called by the engine."""
-        values = json.loads(inputs)
+    def holds(  # pragma: no cover
+        self, index: int, inputs: str, params: str
+    ) -> bool:
+        """Whether condition ``index`` is true of the inputs and the run
+        parameters, given as JSON text. Called by the engine."""
+        values = {**json.loads(params), **json.loads(inputs)}
         kwargs = _checked(self.test_inputs[index], values)
         condition = self.tests[index]
         assert condition.test is not None

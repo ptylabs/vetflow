@@ -1058,10 +1058,15 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
     let holds = Arc::new(spec.holds);
     for (index, name) in spec.conditions.into_iter().enumerate() {
         let holds = Arc::clone(&holds);
-        task = task.when(name, move |inputs| {
+        task = task.when(name, move |inputs, params| {
             let inputs = serde_json::to_string(inputs)?;
-            Python::attach(|py| holds.call1(py, (index, inputs))?.extract::<bool>(py))
-                .map_err(|err: PyErr| TaskError::msg(err.to_string()))
+            let params = params.to_string();
+            Python::attach(|py| {
+                holds
+                    .call1(py, (index, inputs, params))?
+                    .extract::<bool>(py)
+            })
+            .map_err(|err: PyErr| TaskError::msg(err.to_string()))
         });
     }
     if let Some(seconds) = spec.retry_delay {

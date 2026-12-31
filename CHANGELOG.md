@@ -24,9 +24,13 @@ New:
   the time that is left goes on after a restart.
 - `timeout` and `retry_delay` of a task also take a `timedelta`, as the other lengths of
   time already did.
+- The function of `vf.when` can read the parameters of the run, so a task can run only on
+  Mondays or only in production.
 
 Changed:
 
+- In Rust the function of `Task::when` also gets the parameters of the run, after the
+  inputs, so `|inputs|` has to be `|inputs, _|`.
 - A verifier that takes more than ten minutes is an error of the attempt. Before, one that
   never answered held the run for ever. `timeout=` in `vf.check` and `vf.judge` gives another
   limit, and so does `Task::verify_within` in Rust.

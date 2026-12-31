@@ -66,7 +66,7 @@ fn last_run(store: &TempStore) -> Option<String> {
 }
 
 fn has_rows(task: Task) -> Task {
-    task.after(["extract"]).when("has_rows", |inputs| {
+    task.after(["extract"]).when("has_rows", |inputs, _| {
         Ok(inputs["extract"]
             .as_array()
             .is_some_and(|rows| !rows.is_empty()))
@@ -99,7 +99,7 @@ async fn every_condition_has_to_hold() {
     let store = TempStore::new();
     let flow = Flow::new("f")
         .task(source("extract", &holding(json!([1]))))
-        .task(has_rows(echo("load")).when("many", |inputs| {
+        .task(has_rows(echo("load")).when("many", |inputs, _| {
             Ok(inputs["extract"]
                 .as_array()
                 .is_some_and(|rows| rows.len() > 5))
@@ -109,12 +109,31 @@ async fn every_condition_has_to_hold() {
     assert_eq!(reason(&store, &report.run_id, "load"), "`many` is false");
 }
 
+/// Inside another flow they are the params of the inner one.
+#[tokio::test]
+async fn a_condition_reads_the_params_of_its_run() {
+    let store = TempStore::new();
+    let shop = |city: &'static str| {
+        let load = echo("load").when("in Lugo", |_, params| Ok(params["city"] == "Lugo"));
+        let report = Task::flow("report", Flow::new("shop").task(load), "load")
+            .params(move |_, _| Ok(json!({ "city": city })));
+        Flow::new("f").task(report)
+    };
+    for (city, state) in [("Lugo", TaskState::Done), ("Vigo", TaskState::Skipped)] {
+        let report = engine(&store)
+            .run(&shop(city), json!({"city": "Ourense"}))
+            .await
+            .unwrap();
+        assert_eq!(report.tasks["report/load"], state, "{city}");
+    }
+}
+
 #[tokio::test]
 async fn an_error_or_a_panic_in_a_condition_fails_the_task() {
     let store = TempStore::new();
     let flow = Flow::new("f")
-        .task(echo("error").when("asks", |_| Err(TaskError::msg("no idea"))))
-        .task(echo("panic").when("breaks", |inputs| Ok(inputs["missing"].is_null())))
+        .task(echo("error").when("asks", |_, _| Err(TaskError::msg("no idea"))))
+        .task(echo("panic").when("breaks", |inputs, _| Ok(inputs["missing"].is_null())))
         .task(echo("after").after(["error"]));
     let report = engine(&store).run(&flow, json!({})).await.unwrap();
     assert_eq!(report.state, RunState::Failed);
@@ -142,7 +161,7 @@ async fn a_condition_is_asked_once_and_not_on_each_attempt() {
         flaky
             .retries(5)
             .retry_delay(Duration::ZERO)
-            .when("first time", move |_| {
+            .when("first time", move |_, _| {
                 Ok(counter.fetch_add(1, Ordering::Relaxed) == 0)
             }),
     );
@@ -170,7 +189,7 @@ async fn a_resumed_run_takes_the_branch_it_had_taken() {
                 Ok(json!("loaded"))
             }
         });
-        Flow::new("f").task(load.when("first time", move |_| {
+        Flow::new("f").task(load.when("first time", move |_, _| {
             Ok(asked.fetch_add(1, Ordering::Relaxed) == 0)
         }))
     };
@@ -194,7 +213,7 @@ async fn a_condition_combines_with_run_if_and_is_asked_again_after_a_retry() {
         echo("alert")
             .after(["extract"])
             .run_if(RunIf::AllDone)
-            .when("nothing came", |inputs| Ok(inputs["extract"].is_null())),
+            .when("nothing came", |inputs, _| Ok(inputs["extract"].is_null())),
     );
     let failed = engine(&store).run(&flow, json!({})).await.unwrap();
     assert_eq!(failed.tasks["alert"], TaskState::Done);
@@ -576,7 +595,7 @@ async fn what_comes_after_a_skip_does_not_wait_for_the_next_poll() {
         .task(clean.after(["report"]).run_if(RunIf::AllDone))
         .task(echo("report").after(["load"]))
         .task(long)
-        .task(echo("load").when("never", |_| Ok(false)));
+        .task(echo("load").when("never", |_, _| Ok(false)));
     let engine = Engine::new(&store.0).poll_interval(Duration::from_secs(60));
     let run = engine.run(&flow, json!({}));
     let report = tokio::time::timeout(Duration::from_secs(10), run).await;
@@ -638,7 +657,7 @@ fn conditions_that_make_no_sense_are_refused_before_the_run() {
         (
             echo("t")
                 .spawned(Spawned::by(["a"], "x"))
-                .when("w", |_| Ok(true)),
+                .when("w", |_, _| Ok(true)),
             "cannot have conditions",
         ),
     ];
@@ -665,7 +684,7 @@ async fn a_condition_can_write_in_the_store() {
         .task(
             echo("order")
                 .after(["price"])
-                .when("tell others", move |_| {
+                .when("tell others", move |_, _| {
                     let mut store = Store::open(&path)?;
                     store.send_event("default", &Event::new("asked"), "ana")?;
                     Ok(true)

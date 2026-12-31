@@ -28,7 +28,8 @@ class Condition:
     ) -> None:
         self.kind = kind
         self.name = name
-        # The tasks it is about. The ones ``test`` reads are its parameters.
+        # The tasks it is about. For ``vf.when``, the parameters of ``test``, which
+        # are tasks or parameters of the run.
         self.tasks = tasks
         self.test = test
 
@@ -40,9 +41,9 @@ def when(test: Callable[..., bool], *, name: str | None = None) -> Condition:
     """Runs the task only if ``test`` returns ``True``, and skips it otherwise.
 
     The parameters of ``test`` are named like the tasks whose outputs it reads,
-    and the task runs after them. Each output arrives as the type hint of the
-    parameter says, or as the one the task gives to its own parameter with that
-    name. ``name`` is what the history shows, the function's name unless given,
+    and the task runs after them. The others are parameters of the run. Each one
+    arrives as its type hint says, or as the task's own parameter with that name
+    has it. ``name`` is what the history shows, the function's name unless given,
     or ``when`` for a lambda. An error in ``test`` fails the task.
 
     Limit: it runs on the scheduler, so it must not do slow work.

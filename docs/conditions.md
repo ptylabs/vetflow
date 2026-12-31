@@ -30,15 +30,28 @@ A lambda works too, and `name` says what to call it in the history, as in
 `vf.when(lambda extract: len(extract) > 0, name="has_rows")`. A parameter
 without a type hint gets the value as the task itself does.
 
-In Rust the function gets all the inputs of the task as JSON, and its name
-goes first.
+In Rust the function gets all the inputs of the task and the parameters of the run
+as JSON, and its name goes first.
 
 ```rust
 Task::new("load", load)
     .after(["extract"])
-    .when("has_rows", |inputs| {
+    .when("has_rows", |inputs, _params| {
         Ok(inputs["extract"].as_array().is_some_and(|rows| !rows.is_empty()))
     })
+```
+
+A parameter that is not named like a task gets the parameter of the run with
+that name, also as in a task. That is how something runs only on Mondays or only in
+production.
+
+```python
+def is_monday(day: date) -> bool:
+    return day.weekday() == 0
+
+
+@vf.task(depends_on=[load, vf.when(is_monday)])
+def weekly_report() -> str: ...
 ```
 
 With several conditions all of them have to hold. An error in one fails the
