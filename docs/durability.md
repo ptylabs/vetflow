@@ -84,6 +84,32 @@ count, and neither does a run that you continue by hand.
 
 It does not notice a [verifier](verification.md) that brings the process down.
 
+## When a run cannot go on
+
+Sometimes a daemon finds a run that it cannot continue. The usual reason is that the flow
+has changed since, and no longer has a task that the run had already started. Another is a
+store that gives an error, as when the disk is full. Trying again all the time would not
+help, and could repeat calls that cost money, so the run becomes `stuck` and the daemon goes
+on with the others.
+
+```text
+$ vetflow show 01MDF2
+01MDF2J8Q4T0K6W3N5R7V9X1ZB  shop  report  stuck  started 2026-12-31 19:40:02  duration 12.4s
+
+nobody can go on with this run: invalid flow run 01MDF2J8Q4T0K6W3N5R7V9X1ZB has task `clean`, not in the flow
+`vetflow resume` tries again, and `vetflow cancel` ends it
+```
+
+Once the cause is gone, `vetflow resume` asks the daemon to try again. A daemon that starts
+also tries once, so a flow that gets its task back goes on by itself. `vetflow cancel` works
+even when the flow is no longer the one the run began with. `vetflow runs --state stuck`
+lists every run like this.
+
+A schedule that waits for its last run to end also waits for a `stuck` one.
+
+A run that no daemon looks at does not become `stuck`. It stays as `running` when the only
+daemon of its flow is off, or when no daemon has that flow any more.
+
 ## Stopping a daemon
 
 When a daemon is asked to stop, with Ctrl-C, SIGTERM or the supervisor, it

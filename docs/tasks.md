@@ -726,10 +726,11 @@ inside its step.
 | `skipped` | A task it needs did not finish, or it runs [only sometimes](conditions.md) and this was not one of them |
 | `cancelled` | Stopped by a user |
 
-A run is `running`, `paused`, `waiting`, `succeeded`, `failed` or
+A run is `running`, `paused`, `waiting`, `stuck`, `succeeded`, `failed` or
 `cancelled`. A `paused` run goes on once someone resumes it, and a `waiting`
-run once a person decides on a waiting task or its event arrives. No process holds either of them
-in the meantime. Every
+run once a person decides on a waiting task or its event arrives. One is `stuck` when
+[a daemon could not go on with it](durability.md#when-a-run-cannot-go-on). No process holds
+any of the three in the meantime. Every
 change of state is stored with its time, its reason and who caused it, so the
 previous state and the full history of any task are always available.
 [Watching and steering runs](cli.md) shows how to read them.
