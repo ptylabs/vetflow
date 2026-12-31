@@ -52,7 +52,7 @@ charts of the README from them.
   the development server that it downloads. Postgres is not in it.
 
 Measured on 2026-12-27 on an AMD Ryzen 7 8745HS with an NVMe disk, with the vetflow that
-follows 0.8.0, DBOS 3.9.0, Temporal 1.38.0 for Python, Prefect 3.9.8, Dagster 1.13.35 and
+became 0.8.1, DBOS 3.9.0, Temporal 1.38.0 for Python, Prefect 3.9.8, Dagster 1.13.35 and
 Airflow 3.4.1.
 
 ## How each one runs
@@ -74,6 +74,40 @@ disk, and Postgres and the others keep the settings they come with.
   each task. Its time goes from when the run is queued until it ends, as its database says,
   so its command line does not
   count.
+
+## A whole pipeline
+
+[warehouse](warehouse) is a pipeline that does something, written for Airflow and for
+vetflow. It follows the shape of a public DAG that loads a warehouse every day. It looks for
+three files, loads 200,000 orders, sets apart those without units, adds up the sales by city
+and notes how the day went, also when something failed. Both call the same functions of
+[steps.py](warehouse/steps.py), with the same files, and leave the same rows.
+
+```sh
+python3 benchmarks/warehouse/measure.py
+```
+
+| | vetflow, SQLite | Airflow, Postgres |
+| --- | ---: | ---: |
+| One run, of which the work alone is 2.9 s | 3.7 s | 7.8 s |
+| Memory at rest | 27 MB | 1.3 GB |
+| Memory at most | 85 MB | 2 GB |
+| Lines of the pipeline, without the steps and the blank ones | 34 | 36 |
+| State of a run without one of its files | failed | succeeded |
+| From killing everything during the load until the run ends | 33 s | 311 s |
+
+- **Without a file**, both note in the audit that the day failed. Airflow decides the state
+  of a run by its last tasks, so an audit that always runs makes it a success. People add a
+  last task that fails on purpose to avoid it.
+- **After a crash**, both wait for as long as they are told to before they take a task for
+  dead, and these are the values they come with. It is 30 seconds in vetflow and 300 in Airflow.
+- **Memory** is of a daemon that runs the tasks in its own process. Airflow starts a process
+  for each task, which keeps the libraries of one apart from the rest.
+- **What Airflow has and vetflow does not** is a page to start and change runs from a browser,
+  users with permissions, and ready-made connections to hundreds of services.
+
+Measured on 2026-12-31 on the same machine, with the vetflow that follows 0.8.1 and Airflow
+3.4.1 as `airflow standalone`.
 
 ## What they do not say
 

@@ -812,7 +812,7 @@ closure can take a clone of `ctx.cancel` and stop early when
 | --- | --- |
 | `name` | The task's name, the function's name unless set. |
 | `cache` | Reuse a stored result when the cache key matches. |
-| `retries`, `retry_delay`, `timeout` | Retry on error, waiting `retry_delay` seconds before the first retry (0.2 unless set) and twice as long after each further failure, and fail after a time limit. |
+| `retries`, `retry_delay`, `timeout` | Retry on error, waiting `retry_delay` before the first retry (0.2 seconds unless set) and twice as long after each further failure, and fail after a time limit. The two are in seconds or a `timedelta`. |
 | `pool` | A slot that the task takes while it runs, or a limit on how often it starts, see [Limits shared between runs](#limits-shared-between-runs). |
 | `budget` | What all its attempts may use together, see [Limiting what a run spends](budgets.md). |
 | `version` | Replaces the hash of the code in the cache key. |

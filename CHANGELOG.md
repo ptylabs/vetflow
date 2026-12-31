@@ -18,6 +18,8 @@ New:
 - A run that a daemon cannot continue, because its flow has changed for instance, is now
   `stuck`, and `vetflow show` says why. Before, it looked as if it were running for ever.
   `vetflow resume` tries again without a restart of the daemon, and `vetflow cancel` ends it.
+- `timeout` and `retry_delay` of a task also take a `timedelta`, as the other lengths of
+  time already did.
 
 Changed:
 

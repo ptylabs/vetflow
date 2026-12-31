@@ -60,8 +60,8 @@ if answer.status_code == 404:
     raise vf.Fatal(f"there is no station {station}")
 ```
 
-A `timeout` is in seconds in Python and a `Duration` in Rust, and applies to
-each attempt on its own. When it runs out, the attempt fails and the task
+A `timeout` is in seconds or a `timedelta` in Python, as `retry_delay` is, and a
+`Duration` in Rust. It applies to each attempt on its own. When it runs out, the attempt fails and the task
 moves on to its next attempt or to `failed`. A Python function cannot be
 stopped halfway, so it keeps running in the background until it returns, and
 its result is thrown away. It does not keep the script from exiting, since it

@@ -1,5 +1,6 @@
 """End-to-end behaviour of the Python API against a real store file."""
 
+import asyncio
 import json
 import re
 import signal
@@ -10,6 +11,7 @@ import textwrap
 import time
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -539,6 +541,23 @@ def test_a_run_parameter_may_have_any_name_but_the_one_of_the_store(
 
     with pytest.raises(TypeError, match="cannot be called `store`"):
         vf.Flow("shops", [sales])
+
+
+def test_the_times_of_a_task_are_seconds_or_a_timedelta(store: Path) -> None:
+    @vf.task(
+        retries=1,
+        retry_delay=timedelta(milliseconds=10),
+        timeout=timedelta(milliseconds=200),
+    )
+    async def hang() -> None:
+        await asyncio.sleep(60)
+
+    report = vf.run(vf.Flow("slow", [hang]), store=store)
+    assert failure_reason(store, report.run_id, "hang") == "timed out after 200ms"
+    with pytest.raises(ValueError, match="late: timeout must be 0 or more"):
+        vf.Task(lambda: 1, name="late", timeout=timedelta(seconds=-1))
+    with pytest.raises(ValueError, match="late: retry_delay must be 0 or more"):
+        vf.shell("late", "true", retry_delay=-1)
 
 
 def test_a_fatal_error_leaves_the_retries_unused(store: Path) -> None:
