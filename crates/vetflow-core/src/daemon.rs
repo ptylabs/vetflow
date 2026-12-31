@@ -174,7 +174,7 @@ impl Daemon {
             stop,
             running: JoinSet::new(),
             mine: HashSet::new(),
-            broken: HashSet::new(),
+            stuck: HashMap::new(),
             watches: Watches::new(),
             owner: ulid::Ulid::generate().to_string(),
             // A daemon that looks at the store less often also says it less often.
@@ -195,7 +195,7 @@ impl Daemon {
             tokio::select! {
                 () = shutdown.cancelled() => {}
                 Some(done) = work.running.join_next() => {
-                    finished(done, &mut work.mine, &mut work.broken);
+                    finished(done, &mut work.mine, &mut work.stuck);
                 }
                 () = tokio::time::sleep(wait) => {}
             }
@@ -203,8 +203,9 @@ impl Daemon {
         tracing::info!(runs = work.running.len(), "daemon stopping");
         work.store.stop_serving(&work.owner)?;
         while let Some(done) = work.running.join_next().await {
-            finished(done, &mut work.mine, &mut work.broken);
+            finished(done, &mut work.mine, &mut work.stuck);
         }
+        work.tell_stuck();
         if let Some(workers) = &self.engine.workers {
             let address = workers.address();
             work.store.has_workers(address, &[], work.serving)?;
@@ -239,24 +240,39 @@ impl Daemon {
             }
         }
         self.fire_due(&mut work.store, &mut work.watches)?;
+        work.tell_stuck();
         for (project, run_id, flow) in free_runs(&work.store, &work.projects)? {
             if self.max_runs.is_some_and(|max| work.mine.len() >= max) {
                 break;
             }
-            if work.mine.contains(&run_id) || work.broken.contains(&run_id) {
+            if work.mine.contains(&run_id) {
                 continue;
             }
             // A run of a flow this daemon lacks is left for a process that has it.
             let Some(flow) = flows.get(&(project, flow)) else {
                 continue;
             };
+            let asked = work.store.newest_request(&run_id)?;
+            // One that is stuck is tried again when someone asks for something new.
+            if work
+                .stuck
+                .get(&run_id)
+                .is_some_and(|was| asked <= was.asked)
+            {
+                continue;
+            }
+            work.stuck.remove(&run_id);
             let engine = self.engine.clone();
             let (flow, stop) = (Arc::clone(flow), work.stop.clone());
             work.mine.insert(run_id.clone());
             tracing::info!(run = %run_id, flow = %flow.name, "executing run");
             work.running.spawn(async move {
                 let result = engine.resume_until(&flow, &run_id, stop).await;
-                (run_id, result)
+                Ended {
+                    run_id,
+                    asked,
+                    result,
+                }
             });
         }
         self.wait(&mut work.store)
@@ -301,11 +317,12 @@ struct Work {
     store: Store,
     projects: BTreeSet<String>,
     stop: Shutdown,
-    running: JoinSet<(String, Result<RunReport, Error>)>,
+    running: JoinSet<Ended>,
     /// The runs executing here.
     mine: HashSet<String>,
-    /// The runs that could not be continued, which wait until the daemon restarts.
-    broken: HashSet<String>,
+    /// The runs that could not be continued, which wait until someone asks for something
+    /// or the daemon restarts.
+    stuck: HashMap<String, Stuck>,
     watches: Watches,
     owner: String,
     /// How long what the daemon says of itself counts.
@@ -313,6 +330,39 @@ struct Work {
     announced: Option<Instant>,
     /// The workers that the store was last told of.
     present: Option<Vec<Present>>,
+}
+
+/// A run that is no longer executing here.
+struct Ended {
+    run_id: String,
+    /// The newest request that nobody had applied when it began.
+    asked: i64,
+    result: Result<RunReport, Error>,
+}
+
+struct Stuck {
+    why: String,
+    asked: i64,
+    /// Whether the store says it, which may not work at first, as with a full disk.
+    is_told: bool,
+}
+
+impl Work {
+    /// Writes in the store which runs are stuck, or ends them when someone wants that.
+    fn tell_stuck(&mut self) {
+        for (run_id, stuck) in self.stuck.iter_mut().filter(|(_, stuck)| !stuck.is_told) {
+            let told = match self.store.cancel_stuck(run_id) {
+                Ok(false) => self.store.mark_stuck(run_id, &stuck.why),
+                cancelled => cancelled,
+            };
+            match told {
+                Ok(told) => stuck.is_told = told,
+                Err(err) => {
+                    tracing::debug!(run = %run_id, error = %err, "cannot store that a run is stuck yet");
+                }
+            }
+        }
+    }
 }
 
 /// What the daemon remembers of the files that schedules watch, by project, flow and
@@ -432,11 +482,15 @@ fn due(
 }
 
 fn finished(
-    done: Result<(String, Result<RunReport, Error>), tokio::task::JoinError>,
+    done: Result<Ended, tokio::task::JoinError>,
     mine: &mut HashSet<String>,
-    broken: &mut HashSet<String>,
+    stuck: &mut HashMap<String, Stuck>,
 ) {
-    let (run_id, result) = match done {
+    let Ended {
+        run_id,
+        asked,
+        result,
+    } = match done {
         Ok(done) => done,
         Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
         Err(err) => {
@@ -457,7 +511,12 @@ fn finished(
         }
         Err(err) => {
             tracing::error!(run = %run_id, error = %err, "cannot continue run");
-            broken.insert(run_id);
+            let stuck_now = Stuck {
+                why: err.to_string(),
+                asked,
+                is_told: false,
+            };
+            stuck.insert(run_id, stuck_now);
         }
     }
 }
@@ -468,19 +527,23 @@ mod tests {
 
     use super::*;
 
-    /// The runs given up after one ends with an error of SQLite.
-    fn given_up_after(code: std::ffi::c_int) -> HashSet<String> {
+    /// The runs that are stuck after one ends with an error of SQLite.
+    fn stuck_after(code: std::ffi::c_int) -> usize {
         let err = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
         let err = crate::sql::Failure::from(err);
-        let mut broken = HashSet::new();
-        let done = Ok(("run".into(), Err(err.into())));
-        finished(done, &mut HashSet::new(), &mut broken);
-        broken
+        let mut stuck = HashMap::new();
+        let done = Ended {
+            run_id: "run".into(),
+            asked: 0,
+            result: Err(err.into()),
+        };
+        finished(Ok(done), &mut HashSet::new(), &mut stuck);
+        stuck.len()
     }
 
     #[test]
-    fn a_run_is_given_up_when_its_store_is_broken_and_not_when_it_is_busy() {
-        assert!(given_up_after(ffi::SQLITE_BUSY).is_empty());
-        assert_eq!(given_up_after(ffi::SQLITE_CORRUPT).len(), 1);
+    fn a_run_is_stuck_when_its_store_is_broken_and_not_when_it_is_busy() {
+        assert_eq!(stuck_after(ffi::SQLITE_BUSY), 0);
+        assert_eq!(stuck_after(ffi::SQLITE_CORRUPT), 1);
     }
 }

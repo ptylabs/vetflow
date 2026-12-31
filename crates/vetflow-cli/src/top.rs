@@ -585,7 +585,7 @@ fn state_style(state: &str) -> Style {
     let word = state.split(' ').next().unwrap_or_default();
     match word {
         "succeeded" | "done" | "verified" => Color::Green.into(),
-        "failed" => Color::Red.into(),
+        "failed" | "stuck" => Color::Red.into(),
         "running" => Color::Cyan.into(),
         "waiting" | "paused" => Color::Yellow.into(),
         _ => Style::new().dim(),

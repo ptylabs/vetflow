@@ -55,6 +55,8 @@ pub struct RunRow {
     pub started_at: Option<i64>,
     pub finished_at: Option<i64>,
     pub duration_ms: Option<i64>,
+    /// Why nobody can go on with it, when it is stuck.
+    pub stuck_because: Option<String>,
     /// How many instances failed in a run that succeeded.
     pub tolerated_failures: u32,
 }
@@ -276,6 +278,7 @@ pub fn run(history: &[HistoryEntry], now: i64) -> RunRow {
         started_at: None,
         finished_at: None,
         duration_ms: None,
+        stuck_because: None,
         tolerated_failures: 0,
     };
     for entry in history.iter().filter(|e| e.task.is_none()) {
@@ -286,6 +289,8 @@ pub fn run(history: &[HistoryEntry], now: i64) -> RunRow {
             .parse::<RunState>()
             .is_ok_and(RunState::is_terminal);
         row.finished_at = terminal.then_some(entry.at);
+        let is_stuck = entry.state == RunState::Stuck.as_str();
+        row.stuck_because = entry.reason.clone().filter(|_| is_stuck);
     }
     row.duration_ms = row
         .started_at
@@ -581,5 +586,19 @@ mod tests {
             (Some(1_000), Some(4_500), Some(3_500))
         );
         assert_eq!(run(&history[..2], 9_000).duration_ms, Some(8_000));
+    }
+
+    #[test]
+    fn says_why_a_run_is_stuck_only_while_it_is() {
+        let mut stuck = entry(2, None, 0, "stuck", 2_000);
+        stuck.reason = Some("the disk is full".into());
+        let history = [
+            entry(1, None, 0, "running", 1_000),
+            stuck,
+            entry(3, None, 0, "running", 3_000),
+        ];
+        let why = run(&history[..2], 9_000).stuck_because;
+        assert_eq!(why.as_deref(), Some("the disk is full"));
+        assert_eq!(run(&history, 9_000).stuck_because, None);
     }
 }

@@ -173,8 +173,8 @@ enum Command {
         /// Only runs of flows with this name.
         #[arg(long)]
         flow: Option<String>,
-        /// Only runs in this state: running, paused, succeeded, failed or
-        /// cancelled.
+        /// Only runs in this state: running, paused, waiting, stuck,
+        /// succeeded, failed or cancelled.
         #[arg(long, value_parser = parse_state)]
         state: Option<RunState>,
         /// Only runs created in this time, such as `30m`, `6h`, `2d` or `1w`.
@@ -277,7 +277,7 @@ enum Command {
         #[arg(long)]
         hard: bool,
     },
-    /// Continue a paused run.
+    /// Continue a paused run, or try again with a stuck one.
     Resume { run: String },
     /// Cancel a whole run (`<run>`) or one task (`<run>/<task>`).
     Cancel {
@@ -834,6 +834,13 @@ fn replay(store: &mut Store, run: &str, from: Option<&str>, live: bool, json: bo
     Ok(())
 }
 
+/// Why a run is stuck, and what to do about it.
+fn stuck_note(why: &str) -> String {
+    format!(
+        "nobody can go on with this run: {why}\n`vetflow resume` tries again, and `vetflow cancel` ends it"
+    )
+}
+
 /// Which run a replay takes its answers from.
 fn replay_note(replay: &ReplayInfo) -> String {
     let mut note = format!("replays run {}", replay.run);
@@ -875,6 +882,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
     }
+    let stuck_because = run_row.stuck_because;
     println!(
         "{run_id}  {}  {}  {}  started {}  duration {}\n",
         info.project,
@@ -885,6 +893,9 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     );
     if let Some(replay) = &info.replay {
         println!("{}\n", replay_note(replay));
+    }
+    if let Some(why) = &stuck_because {
+        println!("{}\n", stuck_note(why));
     }
     if let Some(why) = unreadable(&content) {
         println!("{why}\n");
@@ -1002,7 +1013,7 @@ fn run_and_task(target: &str) -> std::result::Result<(&str, &str), &'static str>
 
 fn parse_state(text: &str) -> std::result::Result<RunState, String> {
     text.parse().map_err(|_| {
-        format!("unknown state `{text}`, expected running, paused, waiting, succeeded, failed or cancelled")
+        format!("unknown state `{text}`, expected running, paused, waiting, stuck, succeeded, failed or cancelled")
     })
 }
 

@@ -7,8 +7,8 @@ mod common;
 
 use common::TempStore;
 use vetflow_core::{
-    After, CancellationToken, Daemon, Engine, Error, Flow, Outcome, Overlap, Replay, RunFilter,
-    RunState, Schedule, Store, Task, TaskError, TaskState,
+    After, CancellationToken, Control, Daemon, Engine, Error, Flow, Outcome, Overlap, Replay,
+    RunFilter, RunState, Schedule, Store, Task, TaskError, TaskState,
 };
 
 fn engine(store: &TempStore) -> Engine {
@@ -691,4 +691,112 @@ async fn a_task_that_gets_further_each_time_survives_every_death() {
     };
     let state = die_again_and_again(&store, flow, &there, 20).await;
     assert_eq!(state, RunState::Succeeded);
+}
+
+/// A run left halfway by a flow with a task that [`changed`] no longer has.
+async fn left_by_another_version(store: &TempStore) -> String {
+    let before = Flow::new("f").task(Task::new("old", |_| std::future::pending()));
+    let engine = engine(store);
+    let run = engine.run(&before, json!({}));
+    let stopped = tokio::time::timeout(Duration::from_millis(200), run);
+    assert!(stopped.await.is_err());
+    let runs = Store::open(&store.0).unwrap().runs(1, RunFilter::default());
+    runs.unwrap().remove(0).id
+}
+
+fn changed() -> Flow {
+    Flow::new("f").task(Task::new("new", |_| async { Ok(json!(1)) }))
+}
+
+fn state(s: &Store, run: &str) -> Option<RunState> {
+    s.run_state(run).unwrap()
+}
+
+/// The reasons why the run got stuck, each time.
+fn stuck(s: &Store, run: &str) -> Vec<String> {
+    let history = s.history(run).unwrap();
+    let stuck = history.into_iter().filter(|entry| entry.state == "stuck");
+    stuck.map(|entry| entry.reason.unwrap()).collect()
+}
+
+#[tokio::test]
+async fn a_run_that_cannot_go_on_says_so_and_a_person_can_end_it() {
+    let store = TempStore::in_file();
+    let run = left_by_another_version(&store).await;
+    let shutdown = CancellationToken::new();
+    let serving = tokio::spawn(daemon(&store).flow(changed(), []).run(shutdown.clone()));
+    let is = |wanted| {
+        let run = run.clone();
+        move |s: &Store| state(s, &run) == Some(wanted)
+    };
+    wait_for(&store, "the run to be stuck", is(RunState::Stuck)).await;
+    let mut s = Store::open(&store.0).unwrap();
+    let why = format!("invalid flow run {run} has task `old`, not in the flow");
+    assert_eq!(stuck(&s, &run), [why]);
+
+    s.request(&run, Control::Cancel, None, "ana", None).unwrap();
+    wait_for(&store, "the run to end", is(RunState::Cancelled)).await;
+    shutdown.cancel();
+    serving.await.unwrap().unwrap();
+    let tasks = s.task_states(&run).unwrap();
+    assert!(tasks.iter().all(|t| t.state == TaskState::Cancelled));
+    assert_eq!(s.history(&run).unwrap().pop().unwrap().actor, "user:ana");
+    assert_eq!(s.verify(&run).unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_stuck_run_goes_on_with_a_daemon_that_can_and_says_the_same_only_once() {
+    let store = TempStore::in_file();
+    let run = left_by_another_version(&store).await;
+    for _ in 0..2 {
+        let shutdown = CancellationToken::new();
+        let serving = tokio::spawn(daemon(&store).flow(changed(), []).run(shutdown.clone()));
+        wait_for(&store, "the run to be stuck", |s| {
+            !stuck(s, &run).is_empty()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        shutdown.cancel();
+        serving.await.unwrap().unwrap();
+    }
+    assert_eq!(stuck(&Store::open(&store.0).unwrap(), &run).len(), 1);
+
+    let whole = Flow::new("f").task(Task::new("old", |_| async { Ok(json!(1)) }));
+    let shutdown = CancellationToken::new();
+    let serving = tokio::spawn(daemon(&store).flow(whole, []).run(shutdown.clone()));
+    wait_for(&store, "the run", |s| finished_runs(s).contains(&run)).await;
+    shutdown.cancel();
+    serving.await.unwrap().unwrap();
+}
+
+/// The store refuses what a task gives back, as a full disk would, until it no longer does.
+#[tokio::test]
+async fn a_stuck_run_is_tried_again_when_someone_asks() {
+    let store = TempStore::in_file();
+    let task = Task::new("a", |_| async { Ok(json!("much")) });
+    let flow = Flow::new("f").in_project("p").task(task);
+    drop(Store::open(&store.0).unwrap());
+    let sql = rusqlite::Connection::open(&store.0).unwrap();
+    sql.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON blobs BEGIN SELECT RAISE(ABORT, 'no room'); END",
+    )
+    .unwrap();
+    let shutdown = CancellationToken::new();
+    let serving = tokio::spawn(daemon(&store).flow(flow, []).run(shutdown.clone()));
+    let mut s = Store::open(&store.0).unwrap();
+    wait_for(&store, "the daemon", |s| {
+        !s.served_flows().unwrap().is_empty()
+    })
+    .await;
+    let run = s.start("p", "f", &json!({}), "ana", false).unwrap();
+    wait_for(&store, "the run to be stuck", |s| stuck(s, &run).len() == 1).await;
+    assert!(stuck(&s, &run)[0].contains("no room"));
+
+    sql.execute_batch("DROP TRIGGER full").unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(state(&s, &run), Some(RunState::Stuck));
+    s.request(&run, Control::Resume, None, "ana", None).unwrap();
+    wait_for(&store, "the run", |s| finished_runs(s).contains(&run)).await;
+    shutdown.cancel();
+    serving.await.unwrap().unwrap();
 }

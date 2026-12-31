@@ -87,7 +87,7 @@ known vulnerabilities.
 
 ## Where the state goes
 
-The first run creates the store, a file called `store-v8.db` in the user's
+The first run creates the store, a file called `store-v9.db` in the user's
 data folder, `~/.local/share/vetflow` on Linux. Every vetflow program of the
 user writes there unless told otherwise, which is why `vetflow runs` sees the
 runs of every project without being told where to look.
@@ -97,7 +97,7 @@ projects share this one.
 ## Versions
 
 Until 1.0, a new minor version of vetflow can change the API and the store
-format. A new store format means a new file, such as `store-v8.db`, and
+format. A new store format means a new file, such as `store-v9.db`, and
 the old one stays untouched, so an upgrade never damages existing runs, but it
 does not carry them over either. The
 [changelog](https://github.com/ptylabs/vetflow/blob/main/CHANGELOG.md) says when this

@@ -75,7 +75,7 @@ RUN                         PROJECT  FLOW  STATE      STARTED
 
 `runs` lists the newest twenty runs, newest first, and filters by project and
 by flow. `--state` keeps the runs in one state, `running`, `paused`,
-`waiting`, `succeeded`, `failed` or `cancelled`, and `--since` the runs created in the
+`waiting`, `stuck`, `succeeded`, `failed` or `cancelled`, and `--since` the runs created in the
 last `45s`, `30m`, `6h`, `2d` or `1w`. The filters combine, and `--limit`
 counts only the runs that pass them, so `--state failed --limit 1` is the
 latest failure however many runs came after it. A run that succeeded although
@@ -386,7 +386,8 @@ finished. `resume` on the command line asks for it to go on, and the daemon
 picks it up then, or `vf.resume` does. Decisions on waiting tasks still apply
 while a run is paused, but nothing new starts until it is resumed. A run
 whose process died is continued by a daemon or by `vf.resume`, as
-[Crashes and resume](durability.md) explains.
+[Crashes and resume](durability.md) explains. `resume` also makes the daemon try again with a
+`stuck` run, one [that it could not continue](durability.md#when-a-run-cannot-go-on).
 
 ## Cleaning up old runs
 

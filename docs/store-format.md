@@ -8,7 +8,7 @@ it gives the same data and [its fields are kept](stability.md).
 is the definition. It says what each column holds, and it is the text that vetflow runs
 to make a new store. A store in a file is a SQLite database with that number of format
 in `user_version`. A store in Postgres has the same tables in a schema of its own, and
-the number in a table called `store_format`. This page describes format 8.
+the number in a table called `store_format`. This page describes format 9.
 
 ## The tables
 
