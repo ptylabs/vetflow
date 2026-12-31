@@ -13,6 +13,12 @@ New:
   0 fails the attempt. It runs with the shell of the system, and the log begins with
   which one it was, the folder and the command.
 
+Changed:
+
+- A verifier that takes more than ten minutes is an error of the attempt. Before, one that
+  never answered held the run for ever. `timeout=` in `vf.check` and `vf.judge` gives another
+  limit, and so does `Task::verify_within` in Rust.
+
 Fixed:
 
 - A program that wrote something other than UTF-8 lost the rest of its log, and could

@@ -47,7 +47,7 @@ class Secret
 class StoreError
 class Task(fn, *, name=None, cache=False, retries=0, retry_delay=None, timeout=None, pool=None, on=None, budget=None, version=None, depends_on=(), secrets=None, run_if='all_succeeded', verify=(), on_reject=None, spawned_by=(), item=None, tolerate=0, labels=(), removes=(), sends_to=None, runner=None)
   map(over, *, item=None, key=None, tolerate=0)
-class Verifier(name, fn, key, *, schema=False, own_type=False, sees=(), approval=None, sends_to=None)
+class Verifier(name, fn, key, *, schema=False, own_type=False, sees=(), approval=None, sends_to=None, timeout=datetime.timedelta(seconds=600))
 class Wasm(command, env, allow, max_memory, code)
   folder
   kind
@@ -61,10 +61,10 @@ approve(by)
 backfill(flow, start, end, /, *, every='1d', tz='UTC', parallel=1, force=False, store=None, **params)
 budget(*, tokens=None, cost=None, seconds=None, steps=None)
 changed(*tasks)
-check(fn, message=None, *, name=None)
+check(fn, message=None, *, name=None, timeout=datetime.timedelta(seconds=600))
 deny(label, *, to=None)
 escalate()
-judge(question, model, *, sees=(), name='judge', pool=None)
+judge(question, model, *, sees=(), name='judge', pool=None, timeout=datetime.timedelta(seconds=600))
 log(message)
 openai(model, *, base_url=None, api_key=None, price=None, max_tokens=1024)
 pool(name, *, slots=None, starts=None, per=60)

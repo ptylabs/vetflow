@@ -11,12 +11,13 @@ import json
 from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from vetflow import _core
 from vetflow._pool import Pool
-from vetflow._verify import Verifier, _Check
+from vetflow._verify import _TIMEOUT, Verifier, _Check
 from vetflow.secret import SecretRef, env
 
 # What the model has to answer with. The reason comes first, so the model
@@ -129,6 +130,7 @@ def judge(
     sees: Iterable[str] = (),
     name: str = "judge",
     pool: Pool | None = None,
+    timeout: float | timedelta = _TIMEOUT,
 ) -> Verifier:
     """A verifier that asks ``model`` a yes or no question about the output,
     and passes when the answer is yes. The model's reason is the feedback of
@@ -138,7 +140,9 @@ def judge(
     this one runs after, so it can compare a summary with its source. It sees
     nothing else. ``name`` is how its verdicts are stored, and two judges on
     one task need different names. With a ``pool`` each question waits for a
-    slot of it, like a call inside ``ctx.turn``.
+    slot of it, like a call inside ``ctx.turn``. When the answer takes longer
+    than ``timeout``, in seconds or a ``timedelta``, the attempt fails with an
+    error. The wait for the pool does not count.
 
     For the policies of ``vf.deny`` it sends that to ``anthropic``, to
     ``openai``, or to the host of the model's ``base_url``.
@@ -167,7 +171,9 @@ def judge(
     # The key and the price change nothing in what the model is asked.
     identity = [question, model.provider, model.name, model.base_url or "", *sees]
     key = hashlib.sha256("\n".join(identity).encode()).hexdigest()[:16]
-    return Verifier(name, verdict, key, sees=sees, sends_to=model.sends_to)
+    return Verifier(
+        name, verdict, key, sees=sees, sends_to=model.sends_to, timeout=timeout
+    )
 
 
 def _make_call(

@@ -2669,7 +2669,6 @@ impl<'f> Exec<'f> {
 
     /// Runs the verifiers of task `i` on its stored output, one after another
     /// until the first rejection.
-    /// Limit: verifiers have no timeout of their own.
     fn launch_verifiers(&mut self, i: usize, attempt: u32, tries: Tries) -> Result<(), Error> {
         let Slot::Unchecked { output: hash, .. } =
             std::mem::replace(&mut self.slots[i], Slot::Finished(TaskState::Done))
@@ -2714,11 +2713,14 @@ impl<'f> Exec<'f> {
                     },
                     turns: of_verifiers.clone(),
                 });
+                let limit = verifier.timeout;
                 let result = tokio::select! {
                     biased;
                     () = token.cancelled() => return Outcome::Stopped,
-                    result = check => result,
+                    result = of_verifiers.within(limit, check) => result,
                 };
+                let result = result
+                    .unwrap_or_else(|| Err(TaskError::msg(format!("timed out after {limit:?}"))));
                 let verdict = match result {
                     Ok(verdict) => verdict,
                     Err(err) => {

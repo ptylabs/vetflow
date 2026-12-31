@@ -1552,7 +1552,7 @@ class _Spec:
         self.run_if = task.run_if
         self.is_async = task.is_async
         self.secrets = list(task.secrets.items())
-        self.verifiers = [verifier.name for verifier in task.verifiers]
+        self.verifiers = [(v.name, v.timeout) for v in task.verifiers]
         self.on_reject = (task.on_reject.policy, task.on_reject.times)
         self.approval = task.approval
         self.labels = task.labels

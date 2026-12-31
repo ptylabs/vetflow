@@ -171,6 +171,11 @@ inside a verifier, such as a provider that does not answer or a judge whose
 answer is not a verdict, counts as an error of the attempt, and the body runs
 again on the retry.
 
+A verifier may take ten minutes. After that it is an error too, so a service that never
+answers does not hold the run for ever. `timeout=` in `vf.check` and `vf.judge` changes it,
+in seconds or as a `timedelta`, and so does `verify_within` in place of `verify` in Rust. The
+time that it waits for a [pool](tasks.md#limits-shared-between-runs) does not count.
+
 ## People in the loop
 
 Some outputs need a person to look at them before they count. `vf.approve`

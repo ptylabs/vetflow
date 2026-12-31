@@ -1,4 +1,6 @@
+import threading
 import time
+from datetime import timedelta
 from pathlib import Path
 
 import history
@@ -118,6 +120,27 @@ def test_a_check_that_breaks_fails_the_attempt_like_an_error(store: Path) -> Non
     )
     assert "the check itself broke" in failure_reason(store, report.run_id, "two")
     assert verdicts(store, report.run_id) == []
+
+
+def test_a_check_that_never_ends_is_an_error_and_not_a_wait_for_ever(
+    store: Path,
+) -> None:
+    over = threading.Event()
+
+    def stuck(_: object) -> bool:
+        return over.wait(60)
+
+    @vf.task(verify=[vf.check(stuck, timeout=timedelta(milliseconds=100))])
+    def one() -> int:
+        return 1
+
+    report = vf.run(vf.Flow("stuck", [one]), store=store)
+    over.set()
+    assert report.tasks == {"one": "failed"}
+    reason = failure_reason(store, report.run_id, "one")
+    assert "verifier `stuck`: timed out after 100ms" in reason
+    with pytest.raises(ValueError, match="timeout must be 0 or more"):
+        vf.check(stuck, timeout=-1)
 
 
 def test_bad_verifiers_and_policies_are_refused_when_declared(store: Path) -> None:

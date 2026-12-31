@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::channel::RunKey;
 use crate::hooks::Hook;
 use crate::labels::{self, Labels};
-use crate::verify::Verifier;
+use crate::verify::{VERIFY_TIMEOUT, Verifier};
 use crate::{
     Budget, EarlierRuns, Error, Journal, Logger, OnReject, Policy, Pool, RunReport, RunState,
     Secret, SecretRef, Spawner, Turn, Turns, Verdict, VerifyCtx, WaitFor, shape,
@@ -730,15 +730,33 @@ impl Task {
     /// in the order they are added and the first rejection stops the rest.
     /// Once they all pass the task is `verified`. Their names are part of the
     /// cache key, so only an output that passed the same verifiers is reused.
+    /// One that takes more than ten minutes is an error, and
+    /// [`Task::verify_within`] gives it another limit.
     /// Limit: an error in a verifier fails the attempt like an error in the
     /// body, so the body runs again on a retry.
-    pub fn verify<F, Fut>(mut self, name: impl Into<String>, check: F) -> Self
+    pub fn verify<F, Fut>(self, name: impl Into<String>, check: F) -> Self
+    where
+        F: Fn(VerifyCtx) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Verdict, TaskError>> + Send + 'static,
+    {
+        self.verify_within(VERIFY_TIMEOUT, name, check)
+    }
+
+    /// Like [`Task::verify`], for a verifier that may take up to `timeout`. The time
+    /// that it waits for a pool does not count.
+    pub fn verify_within<F, Fut>(
+        mut self,
+        timeout: Duration,
+        name: impl Into<String>,
+        check: F,
+    ) -> Self
     where
         F: Fn(VerifyCtx) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Verdict, TaskError>> + Send + 'static,
     {
         self.verifiers.push(Verifier {
             name: name.into(),
+            timeout,
             check: Arc::new(move |ctx| Box::pin(check(ctx))),
         });
         self

@@ -101,7 +101,8 @@ struct TaskSpec {
     version: String,
     secrets: Vec<(String, SecretSpec)>,
     run_if: String,
-    verifiers: Vec<String>,
+    /// The name of each and the seconds that it may take.
+    verifiers: Vec<(String, f64)>,
     on_reject: (String, u32),
     approval: Option<String>,
     labels: Vec<String>,
@@ -1073,9 +1074,10 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
         task = task.secret(name, secret_ref(secret)?);
     }
     let verify = Arc::new(spec.verify);
-    for (index, name) in spec.verifiers.into_iter().enumerate() {
+    for (index, (name, timeout)) in spec.verifiers.into_iter().enumerate() {
         let verify = Arc::clone(&verify);
-        task = task.verify(name, move |check| {
+        let timeout = duration("timeout", timeout)?;
+        task = task.verify_within(timeout, name, move |check| {
             let verify = Arc::clone(&verify);
             async move { verify_python(verify, index, check).await }
         });

@@ -10,12 +10,17 @@ import hashlib
 import inspect
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Literal
 
 import pydantic
 
 from vetflow import _core
 from vetflow._pool import Pool
+from vetflow._schedule import seconds
+
+# How long a verifier may take unless it says otherwise.
+_TIMEOUT = timedelta(minutes=10)
 
 
 class Feedback(list[str]):
@@ -78,6 +83,7 @@ class Verifier:
         sees: Iterable[str] = (),
         approval: str | None = None,
         sends_to: str | None = None,
+        timeout: float | timedelta = _TIMEOUT,
     ) -> None:
         self.name = name
         # Returns the feedback of a rejection, or None when the output passes.
@@ -96,6 +102,8 @@ class Verifier:
         self.approval = approval
         # Where it sends what it looks at, for policies on labelled data.
         self.sends_to = sends_to
+        # In seconds, without the time that it waits for a pool.
+        self.timeout = seconds("timeout", timeout)
 
     def __repr__(self) -> str:
         return f"<vetflow verifier {self.name}>"
@@ -116,14 +124,20 @@ def _code_hash(fn: Callable[..., Any]) -> str:
 
 
 def check(
-    fn: Callable[[Any], bool], message: str | None = None, *, name: str | None = None
+    fn: Callable[[Any], bool],
+    message: str | None = None,
+    *,
+    name: str | None = None,
+    timeout: float | timedelta = _TIMEOUT,
 ) -> Verifier:
     """A verifier that passes when ``fn(output)`` returns ``True``.
 
     ``fn`` receives the output as the task's return hint describes it, so a
     task that returns a pydantic model gives it the model. ``message`` is
     the feedback of a rejection. ``name`` is how its verdicts are stored, the
-    function's name unless given, or ``check`` for a lambda.
+    function's name unless given, or ``check`` for a lambda. When ``fn`` takes
+    longer than ``timeout``, in seconds or a ``timedelta``, the attempt fails with
+    an error.
     """
     if name is None:
         name = "check" if fn.__name__ == "<lambda>" else fn.__name__
@@ -140,7 +154,7 @@ def check(
             )
         return None if passed else feedback
 
-    return Verifier(name, verdict, _code_hash(fn))
+    return Verifier(name, verdict, _code_hash(fn), timeout=timeout)
 
 
 def schema(hint: Any = None) -> Verifier:

@@ -408,3 +408,34 @@ async fn a_run_with_verdicts_can_be_pruned() {
     assert_eq!(s.prune(i64::MAX, false).unwrap().runs, 1);
     assert!(s.verdicts(&run).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_verifier_that_never_answers_is_an_error_of_the_attempt() {
+    let store = TempStore::new();
+    let calls = counter();
+    let flow = Flow::new("f").task(
+        numbered("draft", &calls)
+            .retries(1)
+            .retry_delay(Duration::from_millis(1))
+            .verify_within(Duration::from_millis(50), "judge", |ctx| async move {
+                if ctx.attempt == 1 {
+                    std::future::pending::<()>().await;
+                }
+                Ok(Verdict::Pass)
+            }),
+    );
+    let running = engine(&store);
+    let running = running.run(&flow, json!({}));
+    let report = tokio::time::timeout(Duration::from_secs(20), running).await;
+    let report = report.expect("the run ends").unwrap();
+    assert_eq!(report.tasks["draft"], TaskState::Verified);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let history = Store::open(&store.0).unwrap().history(&report.run_id);
+    let reasons = history
+        .unwrap()
+        .into_iter()
+        .filter_map(|entry| entry.reason);
+    let reasons: Vec<String> = reasons.collect();
+    let expected = "verifier `judge`: timed out after 50ms";
+    assert!(reasons.iter().any(|r| r.contains(expected)), "{reasons:?}");
+}
