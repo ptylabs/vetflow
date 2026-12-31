@@ -442,7 +442,7 @@ A list with one of these per interval, once they have all ended.
 | --- | --- | --- |
 | `task` | text | The task |
 | `since` | number | When it asked for the first time |
-| `next_at` | number | When it asks next, in the past while it asks |
+| `next_at` | number | When it asks next, or since when it asks now |
 | `until` | number or null | Until when it waits, `null` for ever |
 
 ### Content

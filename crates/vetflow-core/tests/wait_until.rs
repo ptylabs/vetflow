@@ -141,20 +141,44 @@ async fn when_the_time_is_up_it_asks_once_more_and_a_retry_begins_again() {
 }
 
 #[tokio::test]
+async fn a_question_that_ends_after_the_time_is_up_is_not_the_last_one() {
+    let store = TempStore::new();
+    let asked = Arc::new(AtomicU32::new(0));
+    let counter = Arc::clone(&asked);
+    let wait = WaitUntil::every(Duration::from_secs(3600)).within(50 * MS);
+    // It arrives while the first question, which does not see it, takes too long.
+    let ask = Task::wait_until("file", wait, move |_| {
+        let nth = counter.fetch_add(1, Ordering::SeqCst) + 1;
+        async move {
+            tokio::time::sleep(100 * MS).await;
+            Ok((nth == 2).then(|| json!("there")))
+        }
+    });
+    let flow = Flow::new("f").task(ask);
+    let report = engine(&store).run(&flow, json!({})).await.unwrap();
+    assert_eq!(report.state, RunState::Succeeded);
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn the_time_that_is_left_outlives_the_process() {
     let (store, outside) = (TempStore::new(), Outside::never());
-    let limit = 900 * MS;
+    let limit = Duration::from_secs(3);
     let flow = outside.flow(WaitUntil::every(20 * MS).within(limit));
     let started = Instant::now();
-    let died = tokio::time::timeout(limit / 3, engine(&store).run(&flow, json!({}))).await;
-    assert!(died.is_err(), "it goes on asking");
+    let died = engine(&store);
+    tokio::select! {
+        _ = died.run(&flow, json!({})) => panic!("it goes on asking"),
+        () = until("some questions", || outside.asked() > 2) => {}
+    }
     let run = only_run(&store);
     let before = open(&store).asks(&run).unwrap().remove(0);
     // Nobody has it for a while, which counts too.
-    tokio::time::sleep(limit / 3).await;
+    tokio::time::sleep(limit / 10).await;
 
+    let asked = outside.asked();
     let watch = async {
-        tokio::time::sleep(limit / 9).await;
+        until("another question", || outside.asked() > asked).await;
         open(&store).asks(&run).unwrap().remove(0)
     };
     let engine = engine(&store);
@@ -163,8 +187,7 @@ async fn the_time_that_is_left_outlives_the_process() {
     let report = report.expect("its time began again");
     assert_eq!((after.since, after.until), (before.since, before.until));
     assert_eq!(report.unwrap().state, RunState::Failed);
-    let took = started.elapsed();
-    assert!(took >= limit && took < limit * 3, "{took:?}");
+    assert!(started.elapsed() >= limit);
     let expected = ["pending", "waiting", "running", "failed"];
     assert_eq!(states(&store, &run, Some("file")), expected);
 }

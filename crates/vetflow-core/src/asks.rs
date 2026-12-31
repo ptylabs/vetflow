@@ -44,7 +44,7 @@ pub struct Asks {
     pub task: String,
     /// When it asked for the first time, in Unix milliseconds.
     pub since: i64,
-    /// When it asks next. In the past while it asks.
+    /// When it asks next, or since when it asks now.
     pub next_at: i64,
     /// Until when it waits, `None` for ever.
     pub until: Option<i64>,
@@ -91,7 +91,8 @@ impl Store {
         tx.write(
             "INSERT INTO asks (run_id, task, since, next_at, until, unanswered)
              VALUES (?1, ?2, ?3, ?3, ?4, 1)
-             ON CONFLICT (run_id, task) DO UPDATE SET unanswered = asks.unanswered + 1",
+             ON CONFLICT (run_id, task) DO UPDATE
+                 SET next_at = excluded.next_at, unanswered = asks.unanswered + 1",
             params![run_id, task, now, until],
         )?;
         let until = tx.query_row(
@@ -113,23 +114,23 @@ impl Store {
     }
 
     /// Notes that something was not ready yet, and gives when to ask again. That is
-    /// `None` when the time is up.
+    /// `None` when the time was up already as the question began. One that began before
+    /// may have missed what came meanwhile, so another one follows.
     pub(crate) fn ask_again(
         &self,
         run_id: &str,
         task: &str,
         every: Duration,
     ) -> Result<Option<i64>, Error> {
-        let until: Option<i64> = self.conn.query_row(
-            "SELECT until FROM asks WHERE run_id = ?1 AND task = ?2",
+        let (began, until): (i64, Option<i64>) = self.conn.query_row(
+            "SELECT next_at, until FROM asks WHERE run_id = ?1 AND task = ?2",
             [run_id, task],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let now = now_ms();
-        if until.is_some_and(|until| until <= now) {
+        if until.is_some_and(|until| until <= began) {
             return Ok(None);
         }
-        let next = now.saturating_add(millis(every));
+        let next = now_ms().saturating_add(millis(every));
         let next = until.map_or(next, |until| next.min(until));
         self.conn.write(
             "UPDATE asks SET unanswered = 0, next_at = ?3 WHERE run_id = ?1 AND task = ?2",
