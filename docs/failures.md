@@ -167,7 +167,7 @@ daemon continues reopened runs on its own.
 A crash is different from a failure. When the process dies in the middle of
 an attempt, that attempt does not count as a failure, and the task keeps the
 retries it had left when the run is continued. [Crashes and resume](durability.md)
-explains how.
+explains how, and what happens when the task itself brings the process down.
 
 ## Checking an output before it counts
 

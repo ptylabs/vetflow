@@ -313,9 +313,11 @@ impl Turns {
         work: impl Future<Output = T>,
     ) -> Option<T> {
         let started = Instant::now();
+        let waited_before = self.waited();
         tokio::pin!(work);
         loop {
-            let left = (limit + self.waited()).saturating_sub(started.elapsed());
+            let waited = self.waited() - waited_before;
+            let left = (limit + waited).saturating_sub(started.elapsed());
             if left.is_zero() {
                 return None;
             }
@@ -400,6 +402,12 @@ mod tests {
         assert_eq!(turns.within(ms(100), work).await, None);
         let took = started.elapsed();
         assert!((ms(250)..ms(600)).contains(&took), "{took:?}");
+        // What was waited before does not make the next limit longer.
+        let started = Instant::now();
+        let next = turns.within(ms(20), std::future::pending::<()>());
+        assert_eq!(next.await, None);
+        let took = started.elapsed();
+        assert!(took < ms(120), "{took:?}");
     }
 
     #[test]

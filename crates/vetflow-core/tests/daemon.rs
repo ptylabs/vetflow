@@ -599,3 +599,96 @@ async fn a_run_asked_for_by_hand_needs_a_daemon_that_has_the_flow_free() {
     assert_eq!(s.params(&first).unwrap(), params);
     assert_eq!(s.served_flows().unwrap(), [], "it stopped serving");
 }
+
+/// Runs `flow` with daemons that die each time a body tells that it is `there`, until
+/// the run ends or `deaths` of them did. Gives the state of the run.
+async fn die_again_and_again(
+    store: &TempStore,
+    flow: impl Fn() -> Flow,
+    there: &tokio::sync::Notify,
+    deaths: usize,
+) -> RunState {
+    // Somebody starts it by hand, and that process is the first to die.
+    let (by_hand, first) = (engine(store), flow());
+    tokio::select! {
+        () = there.notified() => {}
+        _ = by_hand.run(&first, json!({})) => panic!("it ended"),
+    }
+    let s = Store::open(&store.0).unwrap();
+    let run = s.runs(1, RunFilter::default()).unwrap().remove(0).id;
+    let state = || {
+        let s = Store::open(&store.0).unwrap();
+        s.run_state(&run).unwrap().unwrap()
+    };
+    for _ in 0..deaths {
+        let daemon = daemon(store).flow(flow(), []);
+        let daemon = tokio::spawn(daemon.run(CancellationToken::new()));
+        let ended = async {
+            while !state().is_terminal() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            () = there.notified() => {}
+            () = ended => {}
+            () = tokio::time::sleep(Duration::from_secs(10)) => panic!("nothing happened"),
+        }
+        daemon.abort();
+        let _ = daemon.await;
+        if state().is_terminal() {
+            break;
+        }
+    }
+    state()
+}
+
+#[tokio::test]
+async fn a_task_that_brings_down_every_daemon_ends_up_failing() {
+    let (store, there) = (TempStore::new(), Arc::new(tokio::sync::Notify::new()));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let flow = || {
+        let (there, calls) = (there.clone(), calls.clone());
+        let task = Task::new("killer", move |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            there.notify_one();
+            std::future::pending()
+        });
+        Flow::new("f").task(task.retries(1).retry_delay(Duration::from_millis(1)))
+    };
+    let state = die_again_and_again(&store, flow, &there, 10).await;
+    assert_eq!(state, RunState::Failed);
+    // Two are forgiven, the third uses up the retry and the fourth fails it.
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    let s = Store::open(&store.0).unwrap();
+    let run = s.runs(1, RunFilter::default()).unwrap().remove(0).id;
+    let mut last = s.history(&run).unwrap().into_iter().rev();
+    let last = last.find(|entry| entry.task.is_some()).unwrap();
+    let reason = last.reason.unwrap();
+    assert!(
+        reason.contains("the process died again and again"),
+        "{reason}"
+    );
+}
+
+#[tokio::test]
+async fn a_task_that_gets_further_each_time_survives_every_death() {
+    let (store, there) = (TempStore::new(), Arc::new(tokio::sync::Notify::new()));
+    let flow = || {
+        let there = there.clone();
+        Flow::new("f").task(Task::new("long", move |ctx| {
+            let there = there.clone();
+            async move {
+                for part in 1..=8 {
+                    ctx.step("part", part, |_| async move { Ok(part) }).await?;
+                    if ctx.attempt == part {
+                        there.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                }
+                Ok(Value::Null)
+            }
+        }))
+    };
+    let state = die_again_and_again(&store, flow, &there, 20).await;
+    assert_eq!(state, RunState::Succeeded);
+}

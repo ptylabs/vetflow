@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -175,9 +176,13 @@ impl Default for OnReject {
 
 pub(crate) type VerifyFuture = Pin<Box<dyn Future<Output = Result<Verdict, TaskError>> + Send>>;
 
+/// How long a verifier may take unless it says otherwise.
+pub(crate) const VERIFY_TIMEOUT: Duration = Duration::from_secs(600);
+
 #[derive(Clone)]
 pub(crate) struct Verifier {
     pub name: String,
+    pub timeout: Duration,
     pub check: Arc<dyn Fn(VerifyCtx) -> VerifyFuture + Send + Sync>,
 }
 

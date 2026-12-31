@@ -14,7 +14,9 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(feature = "telemetry")]
 use crate::Collector;
-use crate::budget::{Account, Accounts, AttemptUse, Declared, INTERRUPTED, Spent};
+use crate::budget::{
+    Account, Accounts, AttemptUse, Declared, INTERRUPTED, KILLED, Spent, is_interruption,
+};
 use crate::channel::RunKey;
 use crate::events::Heard;
 use crate::flow::{Inner, Planned};
@@ -127,8 +129,7 @@ impl Engine {
         flow.plan()?;
         let mut store = Store::open(&self.store_path)?;
         let run_id = store.create_run(&flow.project, &flow.name, &params, None)?;
-        self.resume_in(store, flow, &run_id, Shutdown::never())
-            .await
+        self.resume_in(store, flow, &run_id, None).await
     }
 
     /// Runs the finished run `run_id` again as a new one, whose steps are
@@ -152,7 +153,7 @@ impl Engine {
             starts_at(flow, from)?;
         }
         let id = store.replay(run_id, &replay)?;
-        self.resume_in(store, flow, &id, Shutdown::never()).await
+        self.resume_in(store, flow, &id, None).await
     }
 
     /// Continues a run interrupted by a crash or shutdown. Finished tasks keep
@@ -160,30 +161,43 @@ impl Engine {
     /// A run that waits for a person comes back as `waiting` at once, until
     /// a decision arrives.
     pub async fn resume(&self, flow: &Flow, run_id: &str) -> Result<RunReport, Error> {
-        self.resume_until(flow, run_id, Shutdown::never()).await
+        self.resume_by(flow, run_id, None).await
     }
 
-    /// Like [`Engine::resume`], but a shutdown leaves the run unfinished and
-    /// free for another process.
+    /// Like [`Engine::resume`] for a daemon, whose shutdown leaves the run unfinished
+    /// and free for another process. Nobody looks at what it resumes, so a task that
+    /// brings the process down again and again ends up failing.
     pub(crate) async fn resume_until(
         &self,
         flow: &Flow,
         run_id: &str,
         shutdown: Shutdown,
     ) -> Result<RunReport, Error> {
+        self.resume_by(flow, run_id, Some(shutdown)).await
+    }
+
+    async fn resume_by(
+        &self,
+        flow: &Flow,
+        run_id: &str,
+        daemon: Option<Shutdown>,
+    ) -> Result<RunReport, Error> {
         // A flow that cannot run is refused without touching the store.
         flow.plan()?;
         let store = Store::open(&self.store_path)?;
-        self.resume_in(store, flow, run_id, shutdown).await
+        self.resume_in(store, flow, run_id, daemon).await
     }
 
+    /// `daemon` is the shutdown of the daemon that resumes it, if one does.
     async fn resume_in(
         &self,
         store: Store,
         flow: &Flow,
         run_id: &str,
-        shutdown: Shutdown,
+        daemon: Option<Shutdown>,
     ) -> Result<RunReport, Error> {
+        let by_daemon = daemon.is_some();
+        let shutdown = daemon.unwrap_or_else(Shutdown::never);
         let plan = flow.plan()?;
         belongs_to(&store, run_id, flow)?;
         if let Some(state) = store.run_state(run_id)?.filter(|s| s.is_terminal()) {
@@ -274,6 +288,11 @@ impl Engine {
                 }
                 // The task keeps the retries it has left.
                 // Limit: a pending backoff is not kept, so the next attempt starts at once.
+                TaskState::Running
+                    if by_daemon && exec.kills_its_process(&snap.task, &history)? =>
+                {
+                    exec.fail_attempt(i, snap.attempt, tries, KILLED, Retry::WithBackoff)?;
+                }
                 TaskState::Pending | TaskState::Running => {
                     exec.slots[i] = Slot::Pending {
                         next_attempt: snap.attempt + 1,
@@ -2379,6 +2398,10 @@ impl<'f> Exec<'f> {
             )?;
             return Ok(());
         }
+        // Before the pool, since a start that a pool counts cannot be given back.
+        if self.lacks_worker(i, next_attempt)? {
+            return Ok(());
+        }
         if let Some(pool) = pool
             && !self
                 .store
@@ -2387,7 +2410,7 @@ impl<'f> Exec<'f> {
             self.full_pools.insert(pool.name.clone());
             return Ok(());
         }
-        let placed = match self.place(i, next_attempt)? {
+        let placed = match self.place(i)? {
             Some(placed) => placed,
             None => {
                 if pool.is_some() {
@@ -2555,14 +2578,51 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// Where the next attempt of task `i` runs, or `None` while no worker is free for
-    /// it, which its log then says.
-    fn place(&mut self, i: usize, next_attempt: u32) -> Result<Option<Place>, Error> {
+    /// Whether no worker is free for task `i`, which its log then says.
+    fn lacks_worker(&mut self, i: usize, next_attempt: u32) -> Result<bool, Error> {
         let task = self.nodes[i].task;
-        let Some(label) = &task.on else {
+        let (Some(label), Some(workers)) = (&task.on, &self.workers) else {
+            return Ok(false);
+        };
+        if self.replays_only().is_some() {
+            return Ok(false);
+        }
+        let missing = workers.missing(label, &self.wanted(i), &self.store.retired_workers()?);
+        let Some(needs) = missing else {
+            return Ok(false);
+        };
+        if self.waits_for_worker.get(&i) != Some(&needs) {
+            let name = &self.nodes[i].name;
+            self.store.needs_worker(&self.run_id, name, &needs)?;
+            let line = LogLine {
+                task: name.clone(),
+                attempt: next_attempt,
+                line: format!("waits for {needs}"),
+                at: now_ms(),
+            };
+            self.store.add_logs(&self.run_id, &[line])?;
+            self.waits_for_worker.insert(i, needs);
+        }
+        Ok(true)
+    }
+
+    /// Task `i` as its workers have to have it.
+    fn wanted(&self, i: usize) -> WantedTask<'_> {
+        WantedTask {
+            project: &self.flow.project,
+            flow: &self.flow.name,
+            name: &self.nodes[i].name,
+            version: &self.nodes[i].task.version,
+        }
+    }
+
+    /// Where the next attempt of task `i` runs, or `None` when the worker that was free
+    /// for it has just gone.
+    fn place(&mut self, i: usize) -> Result<Option<Place>, Error> {
+        let Some(label) = &self.nodes[i].task.on else {
             return Ok(Some(Place::Here));
         };
-        if self.replay.as_ref().is_some_and(|replay| !replay.info.live) {
+        if self.replays_only().is_some() {
             let why = "a task for another machine cannot run in a replay without new calls";
             return Ok(Some(Place::Nowhere(why.into())));
         }
@@ -2572,35 +2632,14 @@ impl<'f> Exec<'f> {
             );
             return Ok(Some(Place::Nowhere(why)));
         };
-        let wanted = WantedTask {
-            project: &self.flow.project,
-            flow: &self.flow.name,
-            name: &self.nodes[i].name,
-            version: &task.version,
+        let found = workers.find(label, &self.wanted(i), &self.store.retired_workers()?);
+        let Ok(placed) = found else {
+            return Ok(None);
         };
-        match workers.find(label, &wanted, &self.store.retired_workers()?) {
-            Ok(placed) => {
-                if self.waits_for_worker.remove(&i).is_some() {
-                    self.store.has_worker(&self.run_id, &self.nodes[i].name)?;
-                }
-                Ok(Some(Place::Worker(placed)))
-            }
-            Err(needs) => {
-                if self.waits_for_worker.get(&i) != Some(&needs) {
-                    let name = &self.nodes[i].name;
-                    self.store.needs_worker(&self.run_id, name, &needs)?;
-                    let line = LogLine {
-                        task: self.nodes[i].name.clone(),
-                        attempt: next_attempt,
-                        line: format!("waits for {needs}"),
-                        at: now_ms(),
-                    };
-                    self.store.add_logs(&self.run_id, &[line])?;
-                    self.waits_for_worker.insert(i, needs);
-                }
-                Ok(None)
-            }
+        if self.waits_for_worker.remove(&i).is_some() {
+            self.store.has_worker(&self.run_id, &self.nodes[i].name)?;
         }
+        Ok(Some(Place::Worker(placed)))
     }
 
     /// What task `i` has got of the event it waits for. It is an error of the task when
@@ -2649,7 +2688,6 @@ impl<'f> Exec<'f> {
 
     /// Runs the verifiers of task `i` on its stored output, one after another
     /// until the first rejection.
-    /// Limit: verifiers have no timeout of their own.
     fn launch_verifiers(&mut self, i: usize, attempt: u32, tries: Tries) -> Result<(), Error> {
         let Slot::Unchecked { output: hash, .. } =
             std::mem::replace(&mut self.slots[i], Slot::Finished(TaskState::Done))
@@ -2694,11 +2732,14 @@ impl<'f> Exec<'f> {
                     },
                     turns: of_verifiers.clone(),
                 });
+                let limit = verifier.timeout;
                 let result = tokio::select! {
                     biased;
                     () = token.cancelled() => return Outcome::Stopped,
-                    result = check => result,
+                    result = of_verifiers.within(limit, check) => result,
                 };
+                let result = result
+                    .unwrap_or_else(|| Err(TaskError::msg(format!("timed out after {limit:?}"))));
                 let verdict = match result {
                     Ok(verdict) => verdict,
                     Err(err) => {
@@ -2795,6 +2836,11 @@ impl<'f> Exec<'f> {
             },
             other => other,
         };
+        // It ended in the moment before it heard of the cancel, which was there first.
+        let outcome = match stop {
+            Some(Stop::Cancel(_)) => Outcome::Stopped,
+            _ => outcome,
+        };
         // Kept, such a value would break the cache and resume, and trying
         // again gives the same value.
         let outcome = match outcome {
@@ -2867,50 +2913,7 @@ impl<'f> Exec<'f> {
                 )?;
             }
             Outcome::Err { message, retry } => {
-                let task = &self.nodes[i].name;
-                let may_retry = retry != Retry::Never;
-                if may_retry && tries.failures < self.nodes[i].task.retries {
-                    let delay = match retry {
-                        Retry::After(delay) => delay,
-                        _ => backoff(self.nodes[i].task.retry_delay, tries.failures),
-                    };
-                    tracing::warn!(
-                        run = %self.run_id,
-                        task = %task,
-                        attempt,
-                        retry_in = ?delay,
-                        error = %message,
-                        "task failed, trying again"
-                    );
-                    self.outputs[i] = None;
-                    self.slots[i] = Slot::Pending {
-                        next_attempt: attempt + 1,
-                        tries: Tries {
-                            failures: tries.failures + 1,
-                            ..tries
-                        },
-                        not_before: Some(Instant::now() + delay),
-                    };
-                    let reason = format!("retry in {delay:?}: {message}");
-                    self.record_task(i, attempt, TaskState::Pending, Some(&reason), POLICY, None)?;
-                } else {
-                    tracing::error!(
-                        run = %self.run_id,
-                        task = %task,
-                        attempt,
-                        error = %message,
-                        "task failed"
-                    );
-                    self.outputs[i] = None;
-                    self.record_task(
-                        i,
-                        attempt,
-                        TaskState::Failed,
-                        Some(&message),
-                        SCHEDULER,
-                        None,
-                    )?;
-                }
+                self.fail_attempt(i, attempt, tries, &message, retry)?;
             }
             Outcome::Stopped => match (stop, checking) {
                 // A pause during verification keeps the output, so only the
@@ -2951,6 +2954,77 @@ impl<'f> Exec<'f> {
             self.abort_run(i, SCHEDULER, &why)?;
         }
         Ok(())
+    }
+
+    /// Tries task `i` again after an error, if it has retries left that apply, and
+    /// fails it otherwise.
+    fn fail_attempt(
+        &mut self,
+        i: usize,
+        attempt: u32,
+        tries: Tries,
+        message: &str,
+        retry: Retry,
+    ) -> Result<(), Error> {
+        let task = &self.nodes[i].name;
+        self.outputs[i] = None;
+        if retry == Retry::Never || tries.failures >= self.nodes[i].task.retries {
+            tracing::error!(
+                run = %self.run_id,
+                task = %task,
+                attempt,
+                error = %message,
+                "task failed"
+            );
+            self.slots[i] = Slot::Finished(TaskState::Failed);
+            return self.record_task(
+                i,
+                attempt,
+                TaskState::Failed,
+                Some(message),
+                SCHEDULER,
+                None,
+            );
+        }
+        let delay = match retry {
+            Retry::After(delay) => delay,
+            _ => backoff(self.nodes[i].task.retry_delay, tries.failures),
+        };
+        tracing::warn!(
+            run = %self.run_id,
+            task = %task,
+            attempt,
+            retry_in = ?delay,
+            error = %message,
+            "task failed, trying again"
+        );
+        self.slots[i] = Slot::Pending {
+            next_attempt: attempt + 1,
+            tries: Tries {
+                failures: tries.failures + 1,
+                ..tries
+            },
+            not_before: Some(Instant::now() + delay),
+        };
+        let reason = format!("retry in {delay:?}: {message}");
+        self.record_task(i, attempt, TaskState::Pending, Some(&reason), POLICY, None)
+    }
+
+    /// Whether the attempt of `task` that was running when its process died, together
+    /// with the ones before it, says that the task may be what brings the process down.
+    /// One that stored the answer of a step got further than those before it.
+    /// Limit: verifiers that do so are not noticed, since the history does not say how
+    /// many times they ran.
+    fn kills_its_process(&self, task: &str, history: &[HistoryEntry]) -> Result<bool, Error> {
+        let suspects = interrupted_in_a_row(task, history);
+        if suspects.len() < MAX_LOST as usize {
+            return Ok(false);
+        }
+        let steps = self.store.steps(&self.run_id, task)?;
+        let got_further =
+            |attempt: &u32| (steps.iter()).any(|step| step.attempt == *attempt && !step.failed);
+        let without_progress = suspects.iter().take_while(|attempt| !got_further(attempt));
+        Ok(without_progress.count() >= MAX_LOST as usize)
     }
 
     /// Stores what the body returned and spawned. Without verifiers the task is
@@ -3523,6 +3597,23 @@ fn tries_by_task(history: &[HistoryEntry]) -> HashMap<String, Tries> {
     tries
 }
 
+/// The last attempts of `task` that ended because their process died, with nothing else
+/// in between, the newest first. That one still says `running`.
+fn interrupted_in_a_row(task: &str, history: &[HistoryEntry]) -> Vec<u32> {
+    let entries = history.iter().rev();
+    let entries = entries.filter(|entry| entry.task.as_deref() == Some(task));
+    let mut attempts = Vec::new();
+    for entry in entries {
+        let was_interrupted = entry.reason.as_deref().is_some_and(is_interruption);
+        if entry.state == TaskState::Running.as_str() {
+            attempts.push(entry.attempt);
+        } else if entry.state != TaskState::Pending.as_str() || !was_interrupted {
+            break;
+        }
+    }
+    attempts
+}
+
 /// Why a task waits, with the time in UTC that it does until.
 fn waiting_note(event: &str, until: Option<i64>) -> String {
     let until = until.and_then(|until| jiff::Timestamp::from_second(until / 1000).ok());
@@ -3550,8 +3641,8 @@ fn kind_of(value: &Value) -> &'static str {
     }
 }
 
-/// How many workers a task may lose before that counts as a failure, since what its body
-/// does may be what brings them down.
+/// How many workers, or processes of a daemon, a task may lose before that counts as a
+/// failure, since what its body does may be what brings them down.
 const MAX_LOST: u32 = 3;
 /// Outputs above this many bytes of JSON get a note in the history and the log.
 const LARGE_OUTPUT: usize = 1024 * 1024;

@@ -231,6 +231,39 @@ struct Lent {
     back: oneshot::Sender<Channel>,
 }
 
+/// The first of `idle` that can run `task` and the task as it has it, or which worker is
+/// missing, in words.
+fn fitting(
+    idle: &[Idle],
+    label: &str,
+    task: &WantedTask<'_>,
+    retired: &[String],
+) -> Result<(usize, TaskId), String> {
+    let mut outdated = BTreeSet::new();
+    for (position, worker) in idle.iter().enumerate() {
+        let takes_it = worker.takes.iter().any(|takes| takes == label);
+        if !takes_it || retired.contains(&worker.name) || worker.ask.is_closed() {
+            continue;
+        }
+        let Some(id) = worker.tasks.iter().find(|id| task.is(id)) else {
+            continue;
+        };
+        if id.version == task.version {
+            return Ok((position, id.clone()));
+        }
+        outdated.insert(worker.name.as_str());
+    }
+    let mut needs = format!("a worker with `{label}`");
+    if !outdated.is_empty() {
+        let outdated: Vec<&str> = outdated.into_iter().collect();
+        needs += &format!(
+            " and the same version of the task, which {} should get",
+            outdated.join(" and ")
+        );
+    }
+    Err(needs)
+}
+
 impl Workers {
     /// Listens at `address`, such as `0.0.0.0:8402`, with the key of the user and the
     /// machines that they allowed.
@@ -435,22 +468,8 @@ impl Workers {
         retired: &[String],
     ) -> Result<Placed, String> {
         let mut idle = self.idle();
-        let mut outdated = BTreeSet::new();
-        let mut position = 0;
-        while let Some(worker) = idle.get(position) {
-            position += 1;
-            let takes_it = worker.takes.iter().any(|takes| takes == label);
-            if !takes_it || retired.contains(&worker.name) {
-                continue;
-            }
-            let Some(id) = worker.tasks.iter().find(|id| task.is(id)).cloned() else {
-                continue;
-            };
-            if id.version != task.version {
-                outdated.insert(worker.name.clone());
-                continue;
-            }
-            position -= 1;
+        loop {
+            let (position, id) = fitting(&idle, label, task, retired)?;
             let worker = idle.remove(position);
             let (lend, lent) = oneshot::channel();
             // It fails for one that has just gone.
@@ -463,15 +482,16 @@ impl Workers {
                 });
             }
         }
-        let mut needs = format!("a worker with `{label}`");
-        if !outdated.is_empty() {
-            let outdated: Vec<String> = outdated.into_iter().collect();
-            needs += &format!(
-                " and the same version of the task, which {} should get",
-                outdated.join(" and ")
-            );
-        }
-        Err(needs)
+    }
+
+    /// Which worker is missing for [`Workers::find`], in words, or `None` when one is free.
+    pub(crate) fn missing(
+        &self,
+        label: &str,
+        task: &WantedTask<'_>,
+        retired: &[String],
+    ) -> Option<String> {
+        fitting(&self.idle(), label, task, retired).err()
     }
 
     /// Runs one attempt on that worker.

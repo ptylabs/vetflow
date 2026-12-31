@@ -13,10 +13,23 @@ New:
   0 fails the attempt. It runs with the shell of the system, and the log begins with
   which one it was, the folder and the command.
 
+Changed:
+
+- A verifier that takes more than ten minutes is an error of the attempt. Before, one that
+  never answered held the run for ever. `timeout=` in `vf.check` and `vf.judge` gives another
+  limit, and so does `Task::verify_within` in Rust.
+- A task whose process dies three times in a row while it runs uses its retries and ends as
+  `failed`, when a daemon continues the run. Before, a task that brought the process down
+  did so for ever. An attempt that finished a step starts the count again.
+
 Fixed:
 
 - A program that wrote something other than UTF-8 lost the rest of its log, and could
   be stopped by its next line.
+- A task with a worker (`on`) and a pool that limits how often tasks start used up those
+  starts while it waited for a worker, and held back the other tasks of the pool.
+- A task that failed at the very moment someone cancelled it could be tried again, also
+  when the whole run was cancelled.
 
 ## 0.8.1, 2026-12-27
 
