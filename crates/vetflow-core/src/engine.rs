@@ -3377,7 +3377,8 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// Sleep until the next retry is due, or one poll interval.
+    /// Sleep until the next retry is due, or one poll interval. One that is due already
+    /// waits for something else, such as a free place.
     fn next_wake(&self) -> Duration {
         let now = Instant::now();
         self.slots
@@ -3389,6 +3390,7 @@ impl<'f> Exec<'f> {
                 } => Some(t.saturating_duration_since(now)),
                 _ => None,
             })
+            .filter(|left| !left.is_zero())
             .fold(self.poll, Duration::min)
     }
 

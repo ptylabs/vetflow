@@ -32,6 +32,8 @@ Changed:
 
 Fixed:
 
+- A task that was due for another try while the flow had no free place used processor
+  time until there was one.
 - A program that wrote something other than UTF-8 lost the rest of its log, and could
   be stopped by its next line.
 - A task with a worker (`on`) and a pool that limits how often tasks start used up those
