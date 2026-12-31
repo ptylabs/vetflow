@@ -94,13 +94,15 @@ python3 benchmarks/warehouse/measure.py
 | Memory at most | 85 MB | 2 GB |
 | Lines of the pipeline, without the steps and the blank ones | 34 | 36 |
 | State of a run without one of its files | failed | succeeded |
-| From killing everything during the load until the run ends | 33 s | 311 s |
+| From killing everything during the load until the run ends | 3 s | 311 s |
 
 - **Without a file**, both note in the audit that the day failed. Airflow decides the state
   of a run by its last tasks, so an audit that always runs makes it a success. People add a
   last task that fails on purpose to avoid it.
-- **After a crash**, both wait for as long as they are told to before they take a task for
-  dead, and these are the values they come with. It is 30 seconds in vetflow and 300 in Airflow.
+- **After a crash** vetflow sees that the process that had the run is dead, because the
+  system dropped its lock on a file, and goes on at once. That only works on the same
+  machine, and otherwise it waits 30 seconds. Airflow waits 300 before it takes a task for
+  dead. These are the values they come with.
 - **Memory** is of a daemon that runs the tasks in its own process. Airflow starts a process
   for each task, which keeps the libraries of one apart from the rest.
 - **What Airflow has and vetflow does not** is a page to start and change runs from a browser,
@@ -126,17 +128,17 @@ sensor with `deferrable=True`, and the second is the sensor as it comes.
 
 | | vetflow, SQLite | Airflow, deferrable | Airflow, as it comes |
 | --- | ---: | ---: | ---: |
-| Memory while 20 runs wait | 32 MB | 1.8 GB | 2.3 GB |
+| Memory while 20 runs wait | 33 MB | 1.8 GB | 2.3 GB |
 | Processor while 20 runs wait, of one core | 2% | 15% | 17% |
-| From the arrival of the files until the 20 runs end | 4.8 s | 10.1 s | 10.8 s |
-| Memory at most | 133 MB | 2.6 GB | 2.7 GB |
-| From killing everything until a run ends whose file came meanwhile | 30 s | 12 s | 310 s |
+| From the arrival of the files until the 20 runs end | 5.1 s | 10.1 s | 10.8 s |
+| Memory at most | 120 MB | 2.6 GB | 2.7 GB |
+| From killing everything until a run ends whose file came meanwhile | 4.8 s | 12 s | 310 s |
 | How long a run without a file waits, with that crash in between | 180 s | 189 s | 489 s |
 | Lines of the pipeline, without the steps and the blank ones | 28 | 46 | 46 |
 
-- **After a crash** the deferrable sensor of Airflow is the fastest, because its wait is in
-  the database and belongs to no process. vetflow keeps a run whose next look is a few
-  seconds away, and another process waits 30 seconds before it takes it for dead.
+- **After a crash** most of the time of vetflow is the wait for its next look. On another
+  machine it would first wait 30 seconds, and there the deferrable sensor of Airflow
+  should be faster, because its wait is in the database and belongs to no process.
 - **The sensor as it comes** is a process that sleeps. When it dies, Airflow takes five
   minutes to notice and then begins the wait again from zero.
 - **The results** are the same in all of them, the 360,000 rows, the two Mondays with a
