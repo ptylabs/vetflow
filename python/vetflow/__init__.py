@@ -35,6 +35,7 @@ from vetflow._flow import (
     shell,
     task,
     wait_for,
+    wait_until,
     work,
 )
 from vetflow._hooks import webhook
@@ -113,6 +114,7 @@ __all__ = [
     "task",
     "verified",
     "wait_for",
+    "wait_until",
     "wasm",
     "webhook",
     "when",

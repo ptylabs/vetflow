@@ -17,6 +17,7 @@ import sys
 import threading
 import tomllib
 import traceback
+import types
 import typing
 from collections.abc import (
     AsyncIterator,
@@ -1139,6 +1140,111 @@ def wait_for(
 
 
 @dataclass(frozen=True)
+class _AskSpec:
+    """How often a task asks and for how long, in seconds."""
+
+    every: float
+    timeout: float | None
+
+
+class _AskTask(Task):
+    """A task that asks until something is ready, made with ``wait_until``."""
+
+    def __init__(self, fn: Callable[..., Any], asks: _AskSpec, **options: Any) -> None:
+        super().__init__(fn, **options)
+        self.asks = asks
+
+
+@overload
+def wait_until(
+    fn: Callable[..., Any], *, every: float | timedelta, **options: Any
+) -> Task: ...
+
+
+@overload
+def wait_until(
+    fn: None = None,
+    *,
+    every: float | timedelta,
+    timeout: float | timedelta | None = None,
+    name: str | None = None,
+    retries: int = 0,
+    retry_delay: float | timedelta | None = None,
+    pool: Pool | None = None,
+    depends_on: Dependency | Iterable[Dependency] = (),
+    secrets: Mapping[str, SecretRef] | None = None,
+    run_if: RunIf = "all_succeeded",
+    verify: Iterable[Verifier] = (),
+    on_reject: OnReject | None = None,
+    labels: str | Iterable[str] = (),
+    removes: str | Iterable[str] = (),
+    sends_to: str | Iterable[str] | None = None,
+) -> Callable[[Callable[..., Any]], Task]: ...
+
+
+# The first form leaves its options unchecked, as in ``task``.
+def wait_until(  # type: ignore[misc]
+    fn: Callable[..., Any] | None = None,
+    *,
+    every: float | timedelta,
+    timeout: float | timedelta | None = None,
+    name: str | None = None,
+    retries: int = 0,
+    retry_delay: float | timedelta | None = None,
+    pool: Pool | None = None,
+    depends_on: Dependency | Iterable[Dependency] = (),
+    secrets: Mapping[str, SecretRef] | None = None,
+    run_if: RunIf = "all_succeeded",
+    verify: Iterable[Verifier] = (),
+    on_reject: OnReject | None = None,
+    labels: str | Iterable[str] = (),
+    removes: str | Iterable[str] = (),
+    sends_to: str | Iterable[str] | None = None,
+) -> Task | Callable[[Callable[..., Any]], Task]:
+    """Turns a function into a task that calls it from time to time until it finds
+    something, such as a file, a row or a job that ended. What it finds is the output.
+
+    A result that is false in an ``if``, such as ``None``, ``False`` or an empty list,
+    means that it is not ready yet, and the function is called again ``every`` so many
+    seconds, or a ``timedelta``. In between the task is ``waiting`` and takes none of
+    the places of the flow. While nothing else can go on, ``vf.serve`` leaves the run
+    and goes on with it when it is time to ask, and ``vf.run`` stays until the end.
+
+    ``timeout`` fails the task when it is not ready in that time since the first call,
+    also when no process was running meanwhile. An exception is an error of the task,
+    with its ``retries``, and so is a call that takes more than ten minutes.
+
+    The parameters of the function and the other options work as in ``vf.task``. The
+    function cannot make steps or spawn tasks, and a replay takes what the old run
+    found without calling it.
+    """
+    asks = _AskSpec(
+        every=seconds("every", every),
+        timeout=None if timeout is None else seconds("timeout", timeout),
+    )
+
+    def wrap(fn: Callable[..., Any]) -> Task:
+        return _AskTask(
+            fn,
+            asks,
+            name=name,
+            retries=retries,
+            retry_delay=retry_delay,
+            pool=pool,
+            depends_on=depends_on,
+            secrets=secrets,
+            run_if=run_if,
+            verify=verify,
+            on_reject=on_reject,
+            labels=labels,
+            removes=removes,
+            sends_to=sends_to,
+        )
+
+    return wrap if fn is None else wrap(fn)
+
+
+@dataclass(frozen=True)
 class _Shell:
     """A command of ``shell``, as the Rust side reads it."""
 
@@ -1568,15 +1674,15 @@ class _Spec:
         ]
         # The parameters, if any, that receive the failed dependencies, the
         # feedback of earlier rejections and the run.
-        types = typing.get_type_hints(task.fn)
+        kinds = typing.get_type_hints(task.fn)
         self.failures_param = next(
-            (p for p in task.parameters if types.get(p) is Failures), None
+            (p for p in task.parameters if kinds.get(p) is Failures), None
         )
         self.feedback_param = next(
-            (p for p in task.parameters if types.get(p) is Feedback), None
+            (p for p in task.parameters if kinds.get(p) is Feedback), None
         )
         self.context_param = next(
-            (p for p in task.parameters if types.get(p) is Context), None
+            (p for p in task.parameters if kinds.get(p) is Context), None
         )
         self.runner = task.runner
         if self.runner is not None and (self.feedback_param or self.context_param):
@@ -1599,6 +1705,7 @@ class _Spec:
         ]
         self.inner = self._inner(task, flow_tasks)
         self.wait = task.wait if isinstance(task, _WaitTask) else None
+        self.asks = task.asks if isinstance(task, _AskTask) else None
         self.shell = task.shell if isinstance(task, _ShellTask) else None
         self.map = self._mapping(task.mapping) if task.mapping else None
         self.spawned = self._spawning(task) if task.spawned_by else None
@@ -1641,7 +1748,9 @@ class _Spec:
             self._check_takes_none(task.name, d, self.inputs)
             for test, adapters in zip(self.tests, self.test_inputs, strict=True):
                 self._check_takes_none(f"condition `{test.name}`", d, adapters)
-        self.output = _adapter(hints.get("return"))
+        returned = hints.get("return")
+        # What says that it is not ready yet is never the output.
+        self.output = _adapter(_without_none(returned) if self.asks else returned)
         own_type = any(v.own_type for v in task.verifiers)
         self.returns = None if own_type else _shape.returned(self.output)
         self.reads = self._reads()
@@ -1956,6 +2065,9 @@ class _Spec:
         """The body's result as JSON text, in the shape of its return hint.
         A result that breaks the hint is an error, or with ``vf.schema`` is
         stored as it is for the verifier to reject."""
+        if self.asks is not None and not result:
+            # Not ready yet.
+            return "null"
         if self.output is not None:
             try:
                 result = self.output.dump_python(self.output.validate_python(result))
@@ -2020,6 +2132,14 @@ def _adapter(hint: Any) -> pydantic.TypeAdapter[Any] | None:
     if hint is None or hint is Any:
         return None
     return pydantic.TypeAdapter(hint)
+
+
+def _without_none(hint: Any) -> Any:
+    """``str`` for ``str | None``, and any other hint as it is."""
+    if typing.get_origin(hint) not in (types.UnionType, typing.Union):
+        return hint
+    options = [option for option in typing.get_args(hint) if option is not type(None)]
+    return typing.Union[tuple(options)]  # noqa: UP007
 
 
 def _checked(

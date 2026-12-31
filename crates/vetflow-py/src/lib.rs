@@ -21,7 +21,7 @@ use vetflow_core::{
     After, Allow, Backfill, Budget, CancellationToken, Daemon, EarlierRuns, Engine, Error, Event,
     Flow, Journal, Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Process,
     Replay, RunIf, RunReport, Schedule, SecretRef, Shell, Spawned, Spawner, Step, Task, TaskCtx,
-    TaskError, Turn, Turns, Usage, Verdict, VerifyCtx, WaitFor, Wasm, Worker, Workers,
+    TaskError, Turn, Turns, Usage, Verdict, VerifyCtx, WaitFor, WaitUntil, Wasm, Worker, Workers,
 };
 
 create_exception!(
@@ -113,6 +113,7 @@ struct TaskSpec {
     spawned: Option<SpawnedSpec>,
     inner: Option<InnerSpec>,
     wait: Option<WaitSpec>,
+    asks: Option<AskSpec>,
     shell: Option<ShellSpec>,
     runner: Option<RunnerSpec>,
     read_output: Py<PyAny>,
@@ -147,6 +148,13 @@ struct AllowSpec {
 struct WaitSpec {
     event: String,
     key: Option<String>,
+    timeout: Option<f64>,
+}
+
+/// How often a task made with `vf.wait_until` asks and for how long, in seconds.
+#[derive(FromPyObject)]
+struct AskSpec {
+    every: f64,
     timeout: Option<f64>,
 }
 
@@ -1004,6 +1012,11 @@ fn task(spec: TaskSpec) -> PyResult<Task> {
         flow_task(spec.name, inner)?
     } else if let Some(wait) = spec.wait {
         Task::wait_for(spec.name, event_to_wait_for(wait)?)
+    } else if let Some(asks) = spec.asks {
+        Task::wait_until(spec.name, how_to_ask(&asks)?, move |ctx| {
+            let answer = call_python(Arc::clone(&call), Arc::clone(&secret_names), ctx);
+            async move { Ok(Some(answer.await?).filter(|found| !found.is_null())) }
+        })
     } else if let Some(shell) = spec.shell {
         Task::shell(spec.name, command_to_run(shell))
     } else if let Some(runner) = spec.runner {
@@ -1127,6 +1140,14 @@ fn event_to_wait_for(spec: WaitSpec) -> PyResult<WaitFor> {
         wait = wait.within(duration("timeout", seconds)?);
     }
     Ok(wait)
+}
+
+fn how_to_ask(spec: &AskSpec) -> PyResult<WaitUntil> {
+    let wait = WaitUntil::every(duration("every", spec.every)?);
+    Ok(match spec.timeout {
+        Some(seconds) => wait.within(duration("timeout", seconds)?),
+        None => wait,
+    })
 }
 
 fn command_to_run(spec: ShellSpec) -> Shell {
