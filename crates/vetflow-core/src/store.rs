@@ -1060,6 +1060,106 @@ impl Store {
         Ok(())
     }
 
+    /// Records that nobody can go on with a run, and why, unless that is the last thing
+    /// said of it. False while a process holds the run, which may be the one that failed
+    /// and could not give it back.
+    pub(crate) fn mark_stuck(&self, run_id: &str, why: &str) -> Result<bool, Error> {
+        // Without the key of the run there is nothing to seal the reason with, and that it
+        // is stuck still has to be known.
+        let (key, reason) = match self.run_key(run_id) {
+            Ok(key) => (key, Some(why)),
+            Err(Error::Store(err)) => return Err(Error::Store(err)),
+            Err(_) => (Key::random()?, None),
+        };
+        let tx = self.conn.transaction()?;
+        let is_free = tx.execute(
+            "UPDATE active_runs SET owner = NULL WHERE run_id = ?1 AND lease_until <= ?2",
+            params![run_id, now_ms()],
+        )? == 1;
+        if !is_free {
+            let has_ended = self.run_state(run_id)?.is_some_and(RunState::is_terminal);
+            return Ok(has_ended);
+        }
+        if self.stuck_because(run_id)? == Some(reason.map(Into::into)) {
+            return Ok(true);
+        }
+        let stuck = Transition {
+            run_id,
+            task: None,
+            attempt: 0,
+            state: RunState::Stuck.as_str(),
+            reason,
+            actor: Actor::named("scheduler"),
+            output: None,
+            labels: &[],
+        };
+        append(&tx, &key, &stuck, &[])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Why a run is stuck, `None` when it is not.
+    fn stuck_because(&self, run_id: &str) -> Result<Option<Option<String>>, Error> {
+        let history = self.history(run_id)?;
+        let last = history.into_iter().rfind(|entry| entry.task.is_none());
+        Ok(last
+            .filter(|entry| entry.state == RunState::Stuck.as_str())
+            .map(|entry| entry.reason))
+    }
+
+    /// The id of the newest request for a run that nobody has applied, 0 without one.
+    pub(crate) fn newest_request(&self, run_id: &str) -> Result<i64, Error> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM controls WHERE run_id = ?1 AND applied_at IS NULL",
+            [run_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Cancels a run that cannot go on, when someone has asked for it. Says whether it did.
+    /// The process that has a run does it otherwise, which needs the flow it began with.
+    pub(crate) fn cancel_stuck(&mut self, run_id: &str) -> Result<bool, Error> {
+        let whole_run = |request: &StoredRequest| {
+            request.request.task.is_none() && request.request.action.starts_with("cancel")
+        };
+        let asked = requests(&self.conn, run_id, "AND applied_at IS NULL")?;
+        let Some((id, request)) = asked.iter().find(|(_, request)| whole_run(request)) else {
+            return Ok(false);
+        };
+        let owner = ulid::Ulid::generate().to_string();
+        if !self.claim_run(run_id, &owner, Duration::from_secs(30))? {
+            return Ok(false);
+        }
+        self.take_controls(run_id, &owner)?;
+        let name = format!("user:{}", request.request.actor);
+        let cancelled = Transition {
+            run_id,
+            task: None,
+            attempt: 0,
+            state: RunState::Cancelled.as_str(),
+            reason: Some("run cancelled"),
+            actor: Actor {
+                name: &name,
+                request: Some(*id),
+            },
+            output: None,
+            labels: &[],
+        };
+        let tasks = self.task_states(run_id)?;
+        let unfinished: Vec<Transition<'_>> = tasks
+            .iter()
+            .filter(|task| task.state.is_unfinished())
+            .map(|task| Transition {
+                task: Some(&task.task),
+                attempt: task.attempt,
+                state: TaskState::Cancelled.as_str(),
+                ..cancelled
+            })
+            .collect();
+        self.record_all(run_id, &unfinished, &owner)?;
+        self.finish_run(&cancelled, &owner)
+    }
+
     /// The name of the trigger of a schedule, which tells apart two of a flow
     /// that only differ in their params without showing them.
     pub(crate) fn trigger_name(&self, schedule: &Schedule) -> Result<String, Error> {
@@ -4038,6 +4138,21 @@ mod tests {
             .request(&run, crate::Control::Resume, None, "ops", None)
             .unwrap();
         assert_eq!(free(&store), 1);
+    }
+
+    #[test]
+    fn a_run_is_not_stuck_while_a_process_holds_it() {
+        let (mut store, run) = store_with_run();
+        let state = |store: &Store| store.run_state(&run).unwrap();
+        assert!(store.claim_run(&run, "a", TTL).unwrap());
+        let before = state(&store);
+        assert!(!store.mark_stuck(&run, "the disk is full").unwrap());
+        assert_eq!(state(&store), before);
+
+        store.release_run(&run, "a").unwrap();
+        assert!(store.mark_stuck(&run, "the disk is full").unwrap());
+        assert_eq!(state(&store), Some(RunState::Stuck));
+        assert!(!store.cancel_stuck(&run).unwrap(), "nobody asked for it");
     }
 
     /// A store in a folder of its own, so its key file lands next to it.

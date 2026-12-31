@@ -33,6 +33,9 @@ pub enum RunState {
     /// Nothing can go on until a person decides on a waiting task, and no
     /// process holds the run until then.
     Waiting,
+    /// A daemon could not go on with it, for the reason its transition has, and nobody
+    /// tries again until someone asks or a daemon starts.
+    Stuck,
     Succeeded,
     Failed,
     Cancelled,
@@ -42,6 +45,11 @@ impl TaskState {
     /// Whether the tasks after it can use its output.
     pub fn succeeded(self) -> bool {
         matches!(self, Self::Done | Self::Verified)
+    }
+
+    /// Whether it still has something to do or to wait for.
+    pub(crate) fn is_unfinished(self) -> bool {
+        matches!(self, Self::Pending | Self::Running | Self::Waiting)
     }
 }
 
@@ -96,6 +104,7 @@ named!(RunState {
     Running => "running",
     Paused => "paused",
     Waiting => "waiting",
+    Stuck => "stuck",
     Succeeded => "succeeded",
     Failed => "failed",
     Cancelled => "cancelled",
