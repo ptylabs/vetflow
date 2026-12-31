@@ -92,7 +92,8 @@ class System:
             self.command(*systems.apart([*trigger, "--run-id", run, "--conf", params]))
             return run
         vetflow = [self.bin / "vetflow", "--store", self.env["STORE"], "--json"]
-        told = self.command(*vetflow, "run", self.flow, "--params", params)
+        asked = ["run", self.flow, "--alongside", "--params", params]
+        told = self.command(*vetflow, *asked)
         return str(json.loads(told)["id"])
 
     def state(self, run: str) -> tuple[str, float]:

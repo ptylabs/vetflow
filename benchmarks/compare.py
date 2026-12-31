@@ -98,6 +98,8 @@ def environment(name: str, store: str) -> dict[str, str]:
         "PREFECT_SERVER_ANALYTICS_ENABLED": "false",
         "AIRFLOW_HOME": str(STATE / "airflow"),
         "AIRFLOW__CORE__LOAD_EXAMPLES": "False",
+        # The place that its file sensor looks in, the whole disk.
+        "AIRFLOW_CONN_FS_DEFAULT": "fs://",
         "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN": POSTGRES.replace("://", "+psycopg2://")
         + "/airflow",
         "AIRFLOW__API__HOST": "127.0.0.1",
