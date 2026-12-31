@@ -20,8 +20,8 @@ mod common;
 use common::TempStore;
 use vetflow_core::remote::{self, Guest, Identity, Known, PublicKey, Role};
 use vetflow_core::{
-    CancellationToken, Control, Daemon, Engine, Error, Flow, Map, RunState, SecretRef, Spawned,
-    Store, Task, TaskError, TaskState, Verdict, Worker, Workers,
+    CancellationToken, Control, Daemon, Engine, Error, Flow, Map, Pool, RunState, SecretRef,
+    Spawned, Store, Task, TaskError, TaskState, Verdict, Worker, Workers,
 };
 
 /// A daemon and the keys of the machines that may work for it.
@@ -747,5 +747,27 @@ async fn a_worker_with_nothing_to_say_is_not_lost() {
     assert_eq!(shop.end(&run).await, RunState::Succeeded);
     assert_eq!(ran_on(&shop.see(), &run, "train"), ["ann"]);
     ann.abort();
+    shop.close().await;
+}
+
+#[tokio::test]
+async fn waiting_for_a_worker_does_not_use_up_the_starts_of_a_pool() {
+    let hour = Duration::from_secs(3600);
+    let api = Pool::rate("api", 2, hour);
+    let nothing = |_| async { Ok(Value::Null) };
+    let flow = Flow::new("models")
+        .task(Task::new("train", nothing).on("gpu").pool(api.clone()))
+        .task(Task::new("first", |_| async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            Ok(Value::Null)
+        }))
+        .task(Task::new("ask", nothing).after(["first"]).pool(api));
+    let shop = Shop::open(project(flow));
+    let run = shop.start(json!({})).await;
+    let done = |s: &Store| {
+        let tasks = s.task_states(&run).unwrap();
+        (tasks.iter()).any(|t| t.task == "ask" && t.state == TaskState::Done)
+    };
+    shop.until("the task that needs no worker", done).await;
     shop.close().await;
 }

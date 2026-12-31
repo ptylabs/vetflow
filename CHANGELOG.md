@@ -17,6 +17,8 @@ Fixed:
 
 - A program that wrote something other than UTF-8 lost the rest of its log, and could
   be stopped by its next line.
+- A task with a worker (`on`) and a pool that limits how often tasks start used up those
+  starts while it waited for a worker, and held back the other tasks of the pool.
 
 ## 0.8.1, 2026-12-27
 

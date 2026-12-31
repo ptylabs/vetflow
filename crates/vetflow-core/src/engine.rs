@@ -2379,6 +2379,10 @@ impl<'f> Exec<'f> {
             )?;
             return Ok(());
         }
+        // Before the pool, since a start that a pool counts cannot be given back.
+        if self.lacks_worker(i, next_attempt)? {
+            return Ok(());
+        }
         if let Some(pool) = pool
             && !self
                 .store
@@ -2387,7 +2391,7 @@ impl<'f> Exec<'f> {
             self.full_pools.insert(pool.name.clone());
             return Ok(());
         }
-        let placed = match self.place(i, next_attempt)? {
+        let placed = match self.place(i)? {
             Some(placed) => placed,
             None => {
                 if pool.is_some() {
@@ -2555,14 +2559,51 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// Where the next attempt of task `i` runs, or `None` while no worker is free for
-    /// it, which its log then says.
-    fn place(&mut self, i: usize, next_attempt: u32) -> Result<Option<Place>, Error> {
+    /// Whether no worker is free for task `i`, which its log then says.
+    fn lacks_worker(&mut self, i: usize, next_attempt: u32) -> Result<bool, Error> {
         let task = self.nodes[i].task;
-        let Some(label) = &task.on else {
+        let (Some(label), Some(workers)) = (&task.on, &self.workers) else {
+            return Ok(false);
+        };
+        if self.replays_only().is_some() {
+            return Ok(false);
+        }
+        let missing = workers.missing(label, &self.wanted(i), &self.store.retired_workers()?);
+        let Some(needs) = missing else {
+            return Ok(false);
+        };
+        if self.waits_for_worker.get(&i) != Some(&needs) {
+            let name = &self.nodes[i].name;
+            self.store.needs_worker(&self.run_id, name, &needs)?;
+            let line = LogLine {
+                task: name.clone(),
+                attempt: next_attempt,
+                line: format!("waits for {needs}"),
+                at: now_ms(),
+            };
+            self.store.add_logs(&self.run_id, &[line])?;
+            self.waits_for_worker.insert(i, needs);
+        }
+        Ok(true)
+    }
+
+    /// Task `i` as its workers have to have it.
+    fn wanted(&self, i: usize) -> WantedTask<'_> {
+        WantedTask {
+            project: &self.flow.project,
+            flow: &self.flow.name,
+            name: &self.nodes[i].name,
+            version: &self.nodes[i].task.version,
+        }
+    }
+
+    /// Where the next attempt of task `i` runs, or `None` when the worker that was free
+    /// for it has just gone.
+    fn place(&mut self, i: usize) -> Result<Option<Place>, Error> {
+        let Some(label) = &self.nodes[i].task.on else {
             return Ok(Some(Place::Here));
         };
-        if self.replay.as_ref().is_some_and(|replay| !replay.info.live) {
+        if self.replays_only().is_some() {
             let why = "a task for another machine cannot run in a replay without new calls";
             return Ok(Some(Place::Nowhere(why.into())));
         }
@@ -2572,35 +2613,14 @@ impl<'f> Exec<'f> {
             );
             return Ok(Some(Place::Nowhere(why)));
         };
-        let wanted = WantedTask {
-            project: &self.flow.project,
-            flow: &self.flow.name,
-            name: &self.nodes[i].name,
-            version: &task.version,
+        let found = workers.find(label, &self.wanted(i), &self.store.retired_workers()?);
+        let Ok(placed) = found else {
+            return Ok(None);
         };
-        match workers.find(label, &wanted, &self.store.retired_workers()?) {
-            Ok(placed) => {
-                if self.waits_for_worker.remove(&i).is_some() {
-                    self.store.has_worker(&self.run_id, &self.nodes[i].name)?;
-                }
-                Ok(Some(Place::Worker(placed)))
-            }
-            Err(needs) => {
-                if self.waits_for_worker.get(&i) != Some(&needs) {
-                    let name = &self.nodes[i].name;
-                    self.store.needs_worker(&self.run_id, name, &needs)?;
-                    let line = LogLine {
-                        task: self.nodes[i].name.clone(),
-                        attempt: next_attempt,
-                        line: format!("waits for {needs}"),
-                        at: now_ms(),
-                    };
-                    self.store.add_logs(&self.run_id, &[line])?;
-                    self.waits_for_worker.insert(i, needs);
-                }
-                Ok(None)
-            }
+        if self.waits_for_worker.remove(&i).is_some() {
+            self.store.has_worker(&self.run_id, &self.nodes[i].name)?;
         }
+        Ok(Some(Place::Worker(placed)))
     }
 
     /// What task `i` has got of the event it waits for. It is an error of the task when
