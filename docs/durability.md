@@ -74,6 +74,16 @@ A crash is not a failure of the task. The attempt that was running when the
 process died does not use up one of its retries, and a task that had already
 failed twice out of three keeps its last retry when the run is continued.
 
+The exception is a task that seems to be what brings the process down, because it uses
+all the memory for instance. When a daemon finds that its process died three times in a row
+while the same task ran, the third time counts as a failure, and so do those that follow.
+The task then uses its retries and ends as `failed`, instead of taking the daemon and every
+other run down with it for ever. An attempt that finished a [step](steps.md) got further than
+the ones before, so the count starts again after it. A daemon that was asked to stop does not
+count, and neither does a run that you continue by hand.
+
+It does not notice a [verifier](verification.md) that brings the process down.
+
 ## Stopping a daemon
 
 When a daemon is asked to stop, with Ctrl-C, SIGTERM or the supervisor, it

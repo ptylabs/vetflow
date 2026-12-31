@@ -18,6 +18,9 @@ Changed:
 - A verifier that takes more than ten minutes is an error of the attempt. Before, one that
   never answered held the run for ever. `timeout=` in `vf.check` and `vf.judge` gives another
   limit, and so does `Task::verify_within` in Rust.
+- A task whose process dies three times in a row while it runs uses its retries and ends as
+  `failed`, when a daemon continues the run. Before, a task that brought the process down
+  did so for ever. An attempt that finished a step starts the count again.
 
 Fixed:
 
