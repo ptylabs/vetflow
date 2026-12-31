@@ -241,6 +241,7 @@ impl Daemon {
         }
         self.fire_due(&mut work.store, &mut work.watches)?;
         work.tell_stuck();
+        work.store.free_the_dead()?;
         for (project, run_id, flow) in free_runs(&work.store, &work.projects)? {
             if self.max_runs.is_some_and(|max| work.mine.len() >= max) {
                 break;

@@ -495,13 +495,17 @@ async fn open_channel(
     use command_fds::{CommandFdExt, FdMapping};
 
     let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
+    let channel = FdMapping {
+        parent_fd: theirs.into(),
+        child_fd: 3,
+    };
+    let mappings = std::iter::once(channel)
+        .chain(crate::alive::inherited())
+        .collect();
     command
         .stdin(std::process::Stdio::null())
-        .fd_mappings(vec![FdMapping {
-            parent_fd: theirs.into(),
-            child_fd: 3,
-        }])
-        .expect("only descriptor 3 is mapped, so mappings cannot collide");
+        .fd_mappings(mappings)
+        .expect("each descriptor is mapped once");
     ours.set_nonblocking(true)?;
     tokio::net::UnixStream::from_std(ours)
 }

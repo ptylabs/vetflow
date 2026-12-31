@@ -179,9 +179,13 @@ fn log_what_runs(shell: &Shell, ctx: &TaskCtx) -> std::io::Result<()> {
 
 #[cfg(unix)]
 fn interpreter(command: &str) -> tokio::process::Command {
+    use command_fds::CommandFdExt;
+
     let mut sh = tokio::process::Command::new(SHELL);
     // A group of its own, to stop with the shell the programs it started.
     sh.args(["-e", "-c", command]).process_group(0);
+    sh.fd_mappings(crate::alive::inherited().into_iter().collect())
+        .expect("only one descriptor is mapped");
     sh
 }
 

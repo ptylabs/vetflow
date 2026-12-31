@@ -45,14 +45,18 @@ the store, and keeps renewing the reservation while it works, every ten
 seconds by default.
 
 - When the process ends normally, it frees the run at once.
-- When it dies, the reservation stays until it expires, 30 seconds after the
-  last renewal by default. Until then, `vf.resume` fails with
+- When it dies, another process of the same user on the same machine notices and
+  can take the run at once. A daemon does so within a second. If a command that the
+  process started with `vf.shell` or `vf.process` is still going, it waits instead, so
+  that the same command does not run twice at the same time.
+- From another machine, another user or another container nobody can tell that it
+  died, and neither can they on Windows, so the reservation stays until it expires, 30 seconds after the last renewal
+  by default. Until then, `vf.resume` fails with
   `run ... is being executed by another process`, and a daemon waits.
-- After that, any process can take the run.
 
-Ctrl-C while `vf.run` or `vf.resume` waits stops waiting straight away, and
-the run becomes free when its reservation expires. In Rust, `Engine::lease`
-changes the length of the reservation.
+Ctrl-C while `vf.run` or `vf.resume` waits stops waiting straight away, and the run
+is free once the program ends, or when its reservation expires if the program goes on.
+In Rust, `Engine::lease` changes the length of the reservation.
 
 ```rust
 let engine = Engine::new(default_store()?).lease(Duration::from_secs(60))
