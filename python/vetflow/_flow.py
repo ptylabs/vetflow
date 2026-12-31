@@ -327,6 +327,10 @@ class _Map:
     tolerate: int
 
 
+def _seconds(task: str, option: str, time: float | timedelta | None) -> float | None:
+    return None if time is None else seconds(f"{task}: {option}", time)
+
+
 class Task:
     """A function registered as a task. Calling it still runs the function."""
 
@@ -337,8 +341,8 @@ class Task:
         name: str | None = None,
         cache: bool = False,
         retries: int = 0,
-        retry_delay: float | None = None,
-        timeout: float | None = None,
+        retry_delay: float | timedelta | None = None,
+        timeout: float | timedelta | None = None,
         pool: Pool | None = None,
         on: str | None = None,
         budget: Budget | None = None,
@@ -362,8 +366,8 @@ class Task:
         self.name = name or fn.__name__
         self.cache = cache
         self.retries = retries
-        self.retry_delay = retry_delay
-        self.timeout = timeout
+        self.retry_delay = _seconds(self.name, "retry_delay", retry_delay)
+        self.timeout = _seconds(self.name, "timeout", timeout)
         if pool is not None and not isinstance(pool, Pool):
             raise TypeError(f"{self.name}: pool takes vf.pool(...), not {pool!r}")
         self.pool = pool
@@ -494,8 +498,8 @@ def task(
     name: str | None = None,
     cache: bool = False,
     retries: int = 0,
-    retry_delay: float | None = None,
-    timeout: float | None = None,
+    retry_delay: float | timedelta | None = None,
+    timeout: float | timedelta | None = None,
     pool: Pool | None = None,
     on: str | None = None,
     budget: Budget | None = None,
@@ -522,8 +526,8 @@ def task(  # type: ignore[misc]
     name: str | None = None,
     cache: bool = False,
     retries: int = 0,
-    retry_delay: float | None = None,
-    timeout: float | None = None,
+    retry_delay: float | timedelta | None = None,
+    timeout: float | timedelta | None = None,
     pool: Pool | None = None,
     on: str | None = None,
     budget: Budget | None = None,
@@ -545,11 +549,12 @@ def task(  # type: ignore[misc]
 
     ``cache`` reuses a stored output when the code, the inputs and the run
     parameters are the same. ``retries`` gives extra attempts after an
-    error or a timeout, with ``timeout`` in seconds. ``retry_delay`` is the
-    wait in seconds before the first retry, 0.2 unless set, and it doubles
-    after each failure. ``pool``, made with ``vf.pool``, makes each attempt wait
-    for a slot that it shares with other runs. ``on``, such as ``"gpu"``, runs the
-    function on another machine, one where ``vf.work`` takes tasks with that name.
+    error or a timeout. ``timeout`` and ``retry_delay`` are in seconds or a
+    ``timedelta``. ``retry_delay`` is the wait before the first retry, 0.2
+    seconds unless set, and it doubles after each failure. ``pool``, made with
+    ``vf.pool``, makes each attempt wait for a slot that it shares with other runs.
+    ``on``, such as ``"gpu"``, runs the function on another machine, one where
+    ``vf.work`` takes tasks with that name.
     ``budget``, made with
     ``vf.budget``, limits what all the attempts of the task may use together, and
     using it up is not retried. ``version`` replaces the hash of the function's
@@ -1178,8 +1183,8 @@ def shell(
     folder: str | os.PathLike[str] | None = None,
     cache: bool = False,
     retries: int = 0,
-    retry_delay: float | None = None,
-    timeout: float | None = None,
+    retry_delay: float | timedelta | None = None,
+    timeout: float | timedelta | None = None,
     pool: Pool | None = None,
     on: str | None = None,
     budget: Budget | None = None,
