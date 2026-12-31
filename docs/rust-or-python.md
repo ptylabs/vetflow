@@ -30,6 +30,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | [Traces](traces.md) for OpenTelemetry | With the `telemetry` feature | Yes |
 | [Schedules without a cron](scheduler.md#schedules-without-a-cron) | `Schedule::at`, `every`, `every_after_end` and `after`, with `ctx.output_of` | `at`, `every` and `after` of `flow.schedule`, with `vf.after` and `ctx.output_of` |
 | Tasks that [wait for an event](tasks.md#waiting-for-an-event) | `Task::wait_for` with `WaitFor` | `vf.wait_for` |
+| Tasks that [wait until something is ready](tasks.md#waiting-until-something-is-ready) | `Task::wait_until` with `WaitUntil` | `vf.wait_until` |
 | Runs that [an event](scheduler.md#runs-that-an-event-starts) starts | `Schedule::on_event` and `Store::send_event` | `event` of `flow.schedule` and `vf.send_event` |
 | Runs that [a file](scheduler.md#runs-that-a-file-starts) starts | `Schedule::on_change` | `files` of `flow.schedule` |
 | [Schedules that end](scheduler.md#schedules-that-end) | `until`, `max_runs`, `until_succeeded` and `ctx.end_schedule` | The same |

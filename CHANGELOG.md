@@ -18,6 +18,10 @@ New:
 - A run that a daemon cannot continue, because its flow has changed for instance, is now
   `stuck`, and `vetflow show` says why. Before, it looked as if it were running for ever.
   `vetflow resume` tries again without a restart of the daemon, and `vetflow cancel` ends it.
+- `vf.wait_until(find_file, every=30, timeout=timedelta(hours=6))` makes a task that calls
+  a function until it finds something, and so does `Task::wait_until` in Rust. Meanwhile
+  it is `waiting`, takes no place of the flow and no process has to hold the run, and
+  the time that is left goes on after a restart.
 - `timeout` and `retry_delay` of a task also take a `timedelta`, as the other lengths of
   time already did.
 
@@ -34,6 +38,7 @@ Fixed:
 
 - A task that was due for another try while the flow had no free place used processor
   time until there was one.
+- A daemon took a paused run again and again when an event that it waited for had come.
 - A program that wrote something other than UTF-8 lost the rest of its log, and could
   be stopped by its next line.
 - A task with a worker (`on`) and a pool that limits how often tasks start used up those
