@@ -1,12 +1,14 @@
 """The Python examples run end to end, as a reader would run them."""
 
 import collections
+import importlib
 import os
 import sqlite3
 import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import history
 import pytest
@@ -52,12 +54,19 @@ def test_sales_example_loads_the_same_rows_when_run_twice(tmp_path: Path) -> Non
     assert rows == 3
 
 
+def pipeline(name: str, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+    """The flow and the steps of one of the pipelines that are measured next to
+    Airflow. All of them give their files the same names."""
+    monkeypatch.syspath_prepend(EXAMPLES.parent / "benchmarks" / name)
+    for module in ["in_vetflow", "steps"]:
+        monkeypatch.delitem(sys.modules, module, raising=False)
+    return importlib.import_module("in_vetflow"), importlib.import_module("steps")
+
+
 def test_the_warehouse_of_the_benchmarks_audits_good_and_bad_days(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.syspath_prepend(EXAMPLES.parent / "benchmarks" / "warehouse")
-    import in_vetflow
-    import steps
+    in_vetflow, steps = pipeline("warehouse", monkeypatch)
 
     steps.make_sources(tmp_path, orders=1_000)
     store = tmp_path / "runs.db"
@@ -77,6 +86,30 @@ def test_the_warehouse_of_the_benchmarks_audits_good_and_bad_days(
         (refused,) = db.execute("SELECT count(*) FROM refused").fetchone()
     assert audit == [("2026-12-01", "succeeded"), ("2026-12-02", "failed")]
     assert (kept, refused) == (990, 10)
+
+
+def test_the_invoices_of_the_benchmarks_wait_for_the_file_of_the_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_vetflow, steps = pipeline("invoices", monkeypatch)
+
+    def run(day: str) -> vf.Report:
+        store = tmp_path / "runs.db"
+        return vf.run(in_vetflow.flow, folder=str(tmp_path), day=day, store=store)
+
+    for day in ["2026-12-27", "2026-12-28"]:
+        steps.make_invoices(tmp_path / f"{day}.csv", invoices=100)
+    sunday, monday = run("2026-12-27"), run("2026-12-28")
+    assert (sunday.state, sunday.tasks["weekly_report"]) == ("succeeded", "skipped")
+    assert (monday.state, monday.tasks["weekly_report"]) == ("succeeded", "done")
+    assert not (tmp_path / "operations.txt").exists()
+
+    # Without waiting the three minutes.
+    monkeypatch.setattr(steps, "invoices_of", lambda folder, day: 1 / 0)
+    assert run("2026-12-29").state == "failed"
+    told = (tmp_path / "operations.txt").read_text()
+    assert told == "no invoices on 2026-12-29\n"
+    assert (tmp_path / "analysts.txt").read_text().count("\n") == 2
 
 
 def test_weather_example_takes_its_second_run_from_the_cache(tmp_path: Path) -> None:

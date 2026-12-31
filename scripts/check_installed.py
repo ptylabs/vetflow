@@ -50,9 +50,10 @@ def main() -> None:
         work = tmp / "work"
         shutil.copytree(ROOT / "python" / "tests", work / "python" / "tests")
         shutil.copytree(ROOT / "examples", work / "examples")
-        # A test runs its pipeline too.
-        warehouse = Path("benchmarks") / "warehouse"
-        shutil.copytree(ROOT / warehouse, work / warehouse)
+        # The tests run these pipelines too.
+        for pipeline in ["warehouse", "invoices"]:
+            folder = Path("benchmarks") / pipeline
+            shutil.copytree(ROOT / folder, work / folder)
         env = {
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",

@@ -109,6 +109,42 @@ python3 benchmarks/warehouse/measure.py
 Measured on 2026-12-31 on the same machine, with the vetflow that follows 0.8.1 and Airflow
 3.4.1 as `airflow standalone`.
 
+## A pipeline that waits for files
+
+[invoices](invoices) follows another public DAG. Each run waits for the file of its day, up
+to three minutes, and looks every five seconds. When the file comes it is transformed and
+loaded, the analysts get a message, and on Mondays there is also a weekly report. When it
+does not come, operations gets a message. Here twenty days wait at once and their files
+arrive together, with 20,000 invoices each.
+
+```sh
+python3 benchmarks/invoices/measure.py
+```
+
+Airflow has several ways to wait. The first column of Airflow is its lightest one, a
+sensor with `deferrable=True`, and the second is the sensor as it comes.
+
+| | vetflow, SQLite | Airflow, deferrable | Airflow, as it comes |
+| --- | ---: | ---: | ---: |
+| Memory while 20 runs wait | 32 MB | 1.8 GB | 2.3 GB |
+| Processor while 20 runs wait, of one core | 2% | 15% | 17% |
+| From the arrival of the files until the 20 runs end | 4.8 s | 10.1 s | 10.8 s |
+| Memory at most | 133 MB | 2.6 GB | 2.7 GB |
+| From killing everything until a run ends whose file came meanwhile | 30 s | 12 s | 310 s |
+| How long a run without a file waits, with that crash in between | 180 s | 189 s | 489 s |
+| Lines of the pipeline, without the steps and the blank ones | 28 | 46 | 46 |
+
+- **After a crash** the deferrable sensor of Airflow is the fastest, because its wait is in
+  the database and belongs to no process. vetflow keeps a run whose next look is a few
+  seconds away, and another process waits 30 seconds before it takes it for dead.
+- **The sensor as it comes** is a process that sleeps. When it dies, Airflow takes five
+  minutes to notice and then begins the wait again from zero.
+- **The results** are the same in all of them, the 360,000 rows, the two Mondays with a
+  report and the one message to operations.
+
+Measured on 2027-01-01, on the same machine and with the same versions as the pipeline
+above, except that vetflow has the changes made since.
+
 ## What they do not say
 
 A task that takes a minute takes a minute in all of them. These numbers matter when a flow
