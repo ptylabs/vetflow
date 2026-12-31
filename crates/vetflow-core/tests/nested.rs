@@ -361,7 +361,7 @@ async fn a_condition_decides_on_the_flow_as_a_whole() {
     let flow = weekly(&ran);
     let mut calm = Flow::new("weekly");
     calm = calm.task(gives(&ran, "sales", json!([1]))).task(
-        with_sales(Task::flow("report", report_flow(&ran), "write")).when("busy", |inputs| {
+        with_sales(Task::flow("report", report_flow(&ran), "write")).when("busy", |inputs, _| {
             Ok(inputs["sales"].as_array().is_some_and(|s| s.len() > 1))
         }),
     );
@@ -395,7 +395,7 @@ async fn conditions_inside_look_at_the_tasks_of_their_flow() {
     // Outside there is a `new` too, which changes every time.
     let inner = Flow::new("inner")
         .task(gives(&ran, "new", json!(1)))
-        .task(gives(&ran, "slow", json!(null)).when("never", |_| Ok(false)))
+        .task(gives(&ran, "slow", json!(null)).when("never", |_, _| Ok(false)))
         .task(gives(&ran, "changed", json!(2)).after_changed(["new"]))
         .task(
             Task::new("first", |ctx| async move { Ok(json!(ctx.inputs)) })
@@ -429,7 +429,7 @@ async fn a_flow_whose_result_is_skipped_is_skipped() {
     let inner = Flow::new("inner").task(gives(&ran, "one", json!(1))).task(
         gives(&ran, "two", json!(2))
             .after(["one"])
-            .when("never", |_| Ok(false)),
+            .when("never", |_, _| Ok(false)),
     );
     let flow = Flow::new("f")
         .task(Task::flow("part", inner, "two"))
@@ -836,7 +836,7 @@ async fn a_flow_after_any_of_several_reads_the_one_that_succeeded() {
     let middle = Flow::new("m").task(Task::flow("deep", Flow::new("d").task(params()), "read"));
     let flow = Flow::new("f")
         .task(gives(&ran, "good", json!(1)))
-        .task(gives(&ran, "never", json!(2)).when("no", |_| Ok(false)))
+        .task(gives(&ran, "never", json!(2)).when("no", |_, _| Ok(false)))
         .task(
             Task::flow("part", middle, "deep")
                 .after_any(["good", "never"])
@@ -852,7 +852,7 @@ async fn a_task_inside_can_need_one_of_the_tasks_it_runs_after_any_of() {
     let ran = Ran::default();
     let inner = Flow::new("inner")
         .task(gives(&ran, "good", json!(1)))
-        .task(gives(&ran, "never", json!(2)).when("no", |_| Ok(false)))
+        .task(gives(&ran, "never", json!(2)).when("no", |_, _| Ok(false)))
         .task(
             gives(&ran, "both", json!(3))
                 .after_any(["good", "never"])

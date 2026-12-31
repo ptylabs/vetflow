@@ -3,6 +3,7 @@ soon as one of several others succeeded."""
 
 import threading
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,10 @@ def orders_from(shop: Shop) -> vf.Task:
 
 def big_sale(orders: list[Order]) -> bool:
     return any(order.total > 100 for order in orders)
+
+
+def small(order: Order) -> bool:
+    return order.total < 10
 
 
 def loader(shop: Shop, depends_on: Any) -> vf.Task:
@@ -237,8 +242,14 @@ def test_mistakes_are_refused_when_the_flow_is_made(shop: Shop) -> None:
         vf.when(later)
     with pytest.raises(TypeError, match=r"vf\.any_of needs at least one task"):
         vf.any_of()
-    with pytest.raises(TypeError, match="reads `order`, which is not another task"):
-        vf.Flow("shop", [orders, loader(shop, vf.when(lambda order: True))])
+    with pytest.raises(TypeError, match="needs the run parameters order"):
+        flow = vf.Flow("shop", [orders, loader(shop, vf.when(lambda order: True))])
+        vf.run(flow)
+    with pytest.raises(TypeError, match="reads `load`, which is neither another"):
+        vf.Flow("shop", [orders, loader(shop, vf.when(lambda load: True))])
+    with pytest.raises(TypeError, match="reads `order`, which is neither another"):
+        each = vf.task(lambda order: order, name="each", depends_on=vf.when(small))
+        vf.Flow("shop", [orders, each.map(orders)])
     with pytest.raises(TypeError, match="load: `orders` is None when another"):
         vf.Flow("shop", [orders, loader(shop, vf.any_of(orders))])
 
@@ -262,3 +273,39 @@ def test_a_verifier_can_see_one_of_several_tasks(shop: Shop) -> None:
         return 1
 
     vf.Flow("shop", [orders_from(shop), total])
+
+
+def test_a_condition_reads_the_parameters_of_the_run(shop: Shop, store: Path) -> None:
+    shop.orders = [Order(1, 500.0)]
+
+    def is_monday(day: date) -> bool:
+        return day.weekday() == 0
+
+    def is_wanted(orders: list[Order], country: str = "es") -> bool:
+        return country == "es" and bool(orders)
+
+    conditions = [vf.when(is_monday), vf.when(is_wanted)]
+    flow = vf.Flow("shop", [orders_from(shop), loader(shop, conditions)])
+
+    assert vf.run(flow, store=store, day="2026-12-28").outputs["load"] is None
+    assert shop.loaded == [[1]]
+    vf.run(flow, store=store, day="2026-12-29")
+    vf.run(flow, store=store, day="2026-12-28", country="fr")
+    assert shop.loaded == [[1]]
+
+    with pytest.raises(TypeError, match="needs the run parameters day"):
+        vf.run(flow, store=store)
+
+
+def test_a_condition_inside_a_nested_flow_reads_its_parameters(
+    shop: Shop, store: Path
+) -> None:
+    shop.orders = [Order(1, 500.0)]
+    load = loader(shop, vf.when(lambda city: city == "Lugo"))
+    inner = vf.Flow("shop", [orders_from(shop), load])
+
+    one = vf.Flow("one", [inner.as_task(load, params={"city": "Lugo"})])
+    vf.run(one, store=store)
+    assert shop.loaded == [[1]]
+    vf.run(vf.Flow("any", [inner.as_task(load)]), store=store, city="Vigo")
+    assert shop.loaded == [[1]]

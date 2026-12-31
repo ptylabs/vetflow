@@ -285,9 +285,10 @@ pub enum RunIf {
 
 pub(crate) type KeyFn = Arc<dyn Fn(&Value) -> Result<String, TaskError> + Send + Sync>;
 
-type HoldsFn = Arc<dyn Fn(&BTreeMap<String, Value>) -> Result<bool, TaskError> + Send + Sync>;
+type HoldsFn =
+    Arc<dyn Fn(&BTreeMap<String, Value>, &Value) -> Result<bool, TaskError> + Send + Sync>;
 
-/// A test on the inputs of a task that decides whether it runs.
+/// A test on the inputs of a task and the params of its run that decides whether it runs.
 #[derive(Clone)]
 pub(crate) struct Condition {
     pub name: String,
@@ -295,8 +296,12 @@ pub(crate) struct Condition {
 }
 
 impl Condition {
-    pub fn holds(&self, inputs: &BTreeMap<String, Value>) -> Result<bool, TaskError> {
-        std::panic::catch_unwind(AssertUnwindSafe(|| (self.holds)(inputs)))
+    pub fn holds(
+        &self,
+        inputs: &BTreeMap<String, Value>,
+        params: &Value,
+    ) -> Result<bool, TaskError> {
+        std::panic::catch_unwind(AssertUnwindSafe(|| (self.holds)(inputs, params)))
             .unwrap_or_else(|panic| {
                 let message = panic_message(panic);
                 Err(TaskError::msg(format!("panicked: {message}")))
@@ -673,14 +678,14 @@ impl Task {
         self
     }
 
-    /// Skips the task unless `holds` is true of its inputs, once its
-    /// dependencies ended. With several conditions they all have to hold. The
+    /// Skips the task unless `holds` is true of its inputs and the params of the
+    /// run, in that order, once its dependencies ended. With several conditions they all have to hold. The
     /// history shows `name` when it does not, and an error in it fails the
     /// task.
     /// Limit: it runs on the scheduler, so it must not do slow work.
     pub fn when<F>(mut self, name: impl Into<String>, holds: F) -> Self
     where
-        F: Fn(&BTreeMap<String, Value>) -> Result<bool, TaskError> + Send + Sync + 'static,
+        F: Fn(&BTreeMap<String, Value>, &Value) -> Result<bool, TaskError> + Send + Sync + 'static,
     {
         self.conditions.push(Condition {
             name: name.into(),
