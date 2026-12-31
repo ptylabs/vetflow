@@ -22,7 +22,8 @@ use crate::sign::{self, Doubt, ReasonKey, Request, SignedRequest, Signers, Unpro
 use crate::verify::{NewVerdict, Usage, Verdict, VerdictEntry};
 use crate::workers::Present;
 use crate::{
-    Error, Overlap, Replay, ReplayInfo, RunState, Schedule, TaskState, events, files, pool, schema,
+    Error, Overlap, Replay, ReplayInfo, RunState, Schedule, TaskState, asks, events, files, pool,
+    schema,
 };
 
 /// What a run's params are sealed for.
@@ -1474,20 +1475,28 @@ impl Store {
 
     /// Unfinished runs of a project nobody executes, oldest first, with their
     /// flow. A paused run, or one that waits for a person, shows up again once
-    /// a request for it arrives, such as a resume or a decision, and one that waits for
-    /// an event once that comes, or once it can no longer.
+    /// a request for it arrives, such as a resume or a decision, one that waits for
+    /// an event once that comes, or once it can no longer, and one that asks from time
+    /// to time once it is time to ask.
     pub(crate) fn free_runs(&self, project: &str) -> Result<Vec<(String, String)>, Error> {
         let wait_is_over = events::wait_is_over();
+        let is_time = asks::IS_TIME;
         let mut stmt = self.conn.prepare(&format!(
             "SELECT a.run_id, r.flow FROM active_runs a JOIN runs r ON r.id = a.run_id
              WHERE a.lease_until <= ?1 AND r.project = ?2
-               AND NOT (
-                 (SELECT t.state FROM transitions t WHERE t.run_id = a.run_id AND t.task IS NULL
-                  ORDER BY t.seq DESC LIMIT 1) IN ('paused', 'waiting')
-                 AND NOT EXISTS (SELECT 1 FROM controls c
-                                 WHERE c.run_id = a.run_id AND c.applied_at IS NULL)
-                 AND NOT EXISTS (SELECT 1 FROM event_waits w
-                                 WHERE w.run_id = a.run_id AND {wait_is_over}))
+               AND (
+                 EXISTS (SELECT 1 FROM controls c
+                         WHERE c.run_id = a.run_id AND c.applied_at IS NULL)
+                 OR CASE (SELECT t.state FROM transitions t
+                          WHERE t.run_id = a.run_id AND t.task IS NULL
+                          ORDER BY t.seq DESC LIMIT 1)
+                    WHEN 'paused' THEN FALSE
+                    WHEN 'waiting' THEN
+                      EXISTS (SELECT 1 FROM event_waits w
+                              WHERE w.run_id = a.run_id AND {wait_is_over})
+                      OR EXISTS (SELECT 1 FROM asks k
+                                 WHERE k.run_id = a.run_id AND {is_time})
+                    ELSE TRUE END)
              ORDER BY a.run_id"
         ))?;
         let rows = stmt.query_map(params![now_ms(), project], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -4054,6 +4063,39 @@ mod tests {
             .request(&run, crate::Control::Approve, Some("t"), "ops", None)
             .unwrap();
         assert_eq!(free(&store), 1);
+    }
+
+    #[test]
+    fn a_run_is_free_when_it_is_time_to_ask_unless_it_is_paused() {
+        let (mut store, run) = store_with_run();
+        let wait = crate::WaitUntil::every(Duration::from_secs(60));
+        let ask = |store: &mut Store, every| {
+            assert!(store.claim_run(&run, "a", TTL).unwrap());
+            store.begin_ask([&run, "t", "a"], &wait).unwrap();
+            assert!(store.ask_again(&run, "t", every).unwrap().is_some());
+            store.release_run(&run, "a").unwrap();
+        };
+        let free_as = |store: &mut Store, state| {
+            assert!(store.claim_run(&run, "a", TTL).unwrap());
+            let transition = Transition {
+                run_id: &run,
+                task: None,
+                attempt: 0,
+                state,
+                reason: None,
+                actor: Actor::named("scheduler"),
+                output: None,
+                labels: &[],
+            };
+            store.record(&transition, "a").unwrap();
+            store.release_run(&run, "a").unwrap();
+            !store.free_runs("p").unwrap().is_empty()
+        };
+        ask(&mut store, wait.every);
+        assert!(!free_as(&mut store, "waiting"), "not before its time");
+        ask(&mut store, Duration::ZERO);
+        assert!(free_as(&mut store, "waiting"));
+        assert!(!free_as(&mut store, "paused"));
     }
 
     /// Someone who changes a transition and gives it a matching hash still

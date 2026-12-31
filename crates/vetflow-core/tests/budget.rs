@@ -465,6 +465,7 @@ async fn time_runs_out_over_all_the_attempts() {
     .retries(20)
     .retry_delay(Duration::ZERO)
     .budget(Budget::new().time(Duration::from_millis(500)));
+    let began = std::time::Instant::now();
     let report = engine(&store)
         .run(&Flow::new("f").task(task), json!({}))
         .await
@@ -476,7 +477,9 @@ async fn time_runs_out_over_all_the_attempts() {
         "the task used up its budget of 500ms"
     );
     let used = budgets(&store, &report.run_id)[0].used.time_ms;
-    assert!((490..900).contains(&used), "{used}");
+    // No time counts twice, however slow the machine is.
+    let took = i64::try_from(began.elapsed().as_millis()).unwrap();
+    assert!((490..=took).contains(&used), "{used} of {took}");
 }
 
 #[tokio::test]

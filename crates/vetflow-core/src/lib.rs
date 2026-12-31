@@ -1,5 +1,6 @@
 //! The engine behind the `vetflow` crate, which re-exports all of it.
 
+mod asks;
 mod backfill;
 mod budget;
 mod chain;
@@ -54,6 +55,7 @@ mod wake;
 mod wasm;
 mod workers;
 
+pub use asks::{Asks, WaitUntil};
 pub use backfill::{Backfill, Covered, Interval};
 pub use budget::{Budget, BudgetEntry, Spent};
 pub use chain::Break;

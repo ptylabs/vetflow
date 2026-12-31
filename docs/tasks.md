@@ -418,6 +418,55 @@ in any task, and with `on_reject=vf.retry(3)` an event that they reject is left 
 and the task waits for the next one, up to three times. A task that waits cannot have
 retries of its own, a pool or a cache entry, and it cannot be mapped.
 
+## Waiting until something is ready
+
+Often nobody sends an event, and the only way to know is to look from time to time. A
+file that another team leaves, a row in a table and a job in the API of somebody else
+are like that. `vf.wait_until` makes a task out of a function that looks, and calls it
+until it finds something.
+
+```python
+@vf.wait_until(every=30, timeout=timedelta(hours=6))
+def export(day: str) -> str | None:
+    file = Path("inbox") / f"{day}.csv"
+    return str(file) if file.exists() else None
+
+
+@vf.task
+def load(export: str) -> int: ...
+```
+
+```rust,ignore
+let wait = WaitUntil::every(Duration::from_secs(30)).within(Duration::from_secs(6 * 3600));
+flow.task(Task::wait_until("export", wait, |ctx| async move {
+    let day = ctx.params["day"].as_str().unwrap_or("today");
+    let file = format!("inbox/{day}.csv");
+    Ok(std::fs::exists(&file)?.then(|| json!(file)))
+}))
+```
+
+What the function finds is the output of the task. In Python a result that is false in an
+`if`, such as `None`, `False` or an empty list, means that it is not ready yet, so a zero
+that has to count goes inside something else. In Rust that is `None` and nothing else.
+
+Between one call and the next the task is `waiting` and takes none of the places of
+`max_parallel`. While nothing else can go on, a daemon leaves the run, which any other
+can take, and goes on with it when it is time to look again. If that is within a few
+seconds it keeps it. `vf.run` stays until the end, because without a daemon nobody else
+would look. `vetflow show` says until when the task waits and when it looks next.
+
+The time of `timeout` begins with the first call and goes on while no process runs. When
+it is up the function gets one last chance, and then the task fails. `vetflow retry`
+begins again. An exception is an error of the task, which its `retries` are for, and so
+is a call that takes more than ten minutes. None of them gives the task more time.
+
+The history has when the task began to wait and what it found, and not each time it
+looked. That is why the function cannot make [steps](steps.md) or spawn tasks. A
+[replay](replay.md) takes what the old run found, since the file may be gone by then.
+
+To start a whole run when a file arrives,
+[a schedule can watch for it](scheduler.md#runs-that-a-file-starts).
+
 ## Flows
 
 ```python
@@ -721,7 +770,7 @@ inside its step.
 | `running` | An attempt is executing |
 | `done` | Finished, and its output is stored. A task with verifiers is `done` while they check it |
 | `verified` | Done, and every verifier passed |
-| `waiting` | Done, and waiting for a person to approve or reject the output, or not done and [waiting for an event](#waiting-for-an-event) |
+| `waiting` | Done, and waiting for a person to approve or reject the output, or not done and waiting [for an event](#waiting-for-an-event) or [until something is ready](#waiting-until-something-is-ready) |
 | `failed` | Its last attempt failed or was rejected, and it has no attempts left |
 | `skipped` | A task it needs did not finish, or it runs [only sometimes](conditions.md) and this was not one of them |
 | `cancelled` | Stopped by a user |

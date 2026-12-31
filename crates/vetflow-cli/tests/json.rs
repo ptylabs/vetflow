@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use vetflow_core::remote::{Guest, Identity, Known, Role};
 use vetflow_core::{
     Budget, CancellationToken, Daemon, Engine, Flow, Map, OnReject, Pool, Schedule, Spawned,
-    StepCtx, Task, TaskError, Usage, Verdict, Worker, Workers,
+    StepCtx, Task, TaskError, Usage, Verdict, WaitUntil, Worker, Workers,
 };
 
 /// Needs a collector to send to, so `test_traces.py` runs it.
@@ -277,6 +277,11 @@ async fn every_field_is_on_the_page_and_the_page_has_no_other() {
         .in_project("shop")
         .task(Task::new("train", hold.clone()).on("gpu"))
         .task(Task::new("draw", hold.clone()).on("tpu"))
+        .task(Task::wait_until(
+            "stock",
+            WaitUntil::every(Duration::from_secs(3600)).within(Duration::from_secs(7200)),
+            |_| async { Ok(None) },
+        ))
         .task(Task::new("one", hold.clone()).pool(Pool::new("api", 1)))
         .task(Task::new("two", hold).pool(Pool::new("api", 1)));
     let daily = Flow::new("daily")
@@ -351,6 +356,7 @@ async fn every_field_is_on_the_page_and_the_page_has_no_other() {
         let trains = |t: &Value| t["worker"].is_string();
         waits("pool_waits")
             && waits("worker_waits")
+            && waits("asks")
             && shown["tasks"].as_array().unwrap().iter().any(trains)
     };
     checker.check("vetflow show", &it.until(&["show", models], both).await);

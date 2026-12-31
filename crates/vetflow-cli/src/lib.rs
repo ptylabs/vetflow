@@ -870,6 +870,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let mut budgets = store.budgets(&run_id)?;
     let pool_waits = store.pool_waits(&run_id)?;
     let worker_waits = store.worker_waits(&run_id)?;
+    let asks = store.asks(&run_id)?;
     if json {
         let dependencies = store.dependencies(&run_id)?;
         let out = serde_json::json!({
@@ -877,7 +878,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
             "content": content, "replay": info.replay, "run": run_row, "tasks": tasks, "verdicts": verdicts,
             "dependencies": dependencies,
             "step_usage": step_usage, "budgets": budgets, "pool_waits": pool_waits,
-            "worker_waits": worker_waits,
+            "worker_waits": worker_waits, "asks": asks,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
@@ -968,6 +969,10 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     for wait in &worker_waits {
         let waited = output::duration(now.saturating_sub(wait.since));
         println!("\n{} has waited {waited} for {}", wait.task, wait.needs);
+    }
+    for ask in asks.iter().filter(|ask| ask.next_at > now) {
+        let left = output::duration(ask.next_at - now);
+        println!("\n{} asks again in {left}", ask.task);
     }
     if !step_usage.is_empty() {
         let tokens: u64 = step_usage.values().map(view::tokens).sum();

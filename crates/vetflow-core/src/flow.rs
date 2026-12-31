@@ -18,7 +18,7 @@ use crate::labels::{self, Labels};
 use crate::verify::{VERIFY_TIMEOUT, Verifier};
 use crate::{
     Budget, EarlierRuns, Error, Journal, Logger, OnReject, Policy, Pool, RunReport, RunState,
-    Secret, SecretRef, Spawner, Turn, Turns, Verdict, VerifyCtx, WaitFor, shape,
+    Secret, SecretRef, Spawner, Turn, Turns, Verdict, VerifyCtx, WaitFor, WaitUntil, shape,
 };
 
 /// Error returned by a task body. Any `std::error::Error` converts into it.
@@ -27,6 +27,8 @@ pub struct TaskError {
     message: String,
     pub(crate) retry: Retry,
     over_budget: bool,
+    /// It is no error, a task that asks found nothing yet.
+    pub(crate) not_ready: bool,
 }
 
 /// Whether an error leaves room for the retries of its task.
@@ -46,6 +48,7 @@ impl TaskError {
             message: message.into(),
             retry: Retry::WithBackoff,
             over_budget: false,
+            not_ready: false,
         }
     }
 
@@ -56,6 +59,7 @@ impl TaskError {
             message: message.into(),
             retry: Retry::Never,
             over_budget: false,
+            not_ready: false,
         }
     }
 
@@ -81,6 +85,13 @@ impl TaskError {
         Self {
             over_budget: true,
             ..Self::fatal(message)
+        }
+    }
+
+    fn not_ready() -> Self {
+        Self {
+            not_ready: true,
+            ..Self::fatal("it is not ready yet")
         }
     }
 
@@ -457,6 +468,8 @@ pub struct Task {
     inner_params: Option<ParamsFn>,
     /// The event it waits for in place of a body.
     pub(crate) wait: Option<WaitFor>,
+    /// How often its body asks, for one that waits until it finds something.
+    pub(crate) asks: Option<WaitUntil>,
     pub(crate) labels: Vec<String>,
     /// Labels of what it reads that its output no longer has.
     pub(crate) removes: Vec<String>,
@@ -499,6 +512,7 @@ impl Task {
             inner: None,
             inner_params: None,
             wait: None,
+            asks: None,
             labels: Vec::new(),
             removes: Vec::new(),
             sends_to: None,
@@ -555,6 +569,41 @@ impl Task {
             Err(TaskError::fatal("an event has no body of its own"))
         });
         task.wait = Some(event);
+        task
+    }
+
+    /// Asks from time to time until `ask` finds something, which is the output of the
+    /// task. `None` means that it is not ready yet. The task is `waiting` between one
+    /// question and the next, and takes none of the places of the flow. While nothing
+    /// else can go on, a daemon leaves the run and takes it again when it is time to
+    /// ask. [`Engine::run`](crate::Engine::run) stays until the end, since nobody else
+    /// would.
+    ///
+    /// ```
+    /// # use std::time::Duration;
+    /// # use serde_json::json;
+    /// # use vetflow_core::{Task, WaitUntil};
+    /// let hourly = WaitUntil::every(Duration::from_secs(30)).within(Duration::from_secs(3600));
+    /// let export = Task::wait_until("export", hourly, |_| async {
+    ///     let file = "inbox/export.csv";
+    ///     Ok(std::fs::exists(file)?.then(|| json!(file)))
+    /// });
+    /// ```
+    ///
+    /// The history does not tell each question, only the first and the last. An error
+    /// in `ask` is one of the task, with its retries, and so is a question that takes
+    /// more than ten minutes. The body cannot make steps, whose answers would be the
+    /// same each time, or spawn tasks. A replay takes what the old run found.
+    pub fn wait_until<F, Fut>(name: impl Into<String>, wait: WaitUntil, ask: F) -> Self
+    where
+        F: Fn(TaskCtx) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Option<Value>, TaskError>> + Send + 'static,
+    {
+        let mut task = Self::new(name, move |ctx| {
+            let answer = ask(ctx);
+            async move { answer.await?.ok_or_else(TaskError::not_ready) }
+        });
+        task.asks = Some(wait);
         task
     }
 
@@ -973,6 +1022,27 @@ impl Task {
         ))
     }
 
+    /// Why it cannot ask from time to time, if it does.
+    fn unfit_to_ask(&self) -> Option<String> {
+        let name = &self.name;
+        let asks = self.asks.as_ref()?;
+        if asks.every.is_zero() {
+            return Some(format!(
+                "task `{name}` has to wait some time before it asks again"
+            ));
+        }
+        let options = [
+            (self.timeout.is_some(), "a timeout, use `WaitUntil::within`"),
+            (self.on.is_some(), "a machine to run on"),
+            (self.budget.is_some(), "a budget"),
+            (self.cache, "a cache entry"),
+        ];
+        let (_, what) = options.into_iter().find(|(is_set, _)| *is_set)?;
+        Some(format!(
+            "task `{name}` waits until something is ready, so it cannot have {what}"
+        ))
+    }
+
     /// Why what it declares about labels makes no sense, if it does not.
     fn unfit_labels(&self) -> Option<String> {
         let name = &self.name;
@@ -1019,10 +1089,12 @@ impl Task {
 
     /// Whether its running instances or attempts may spawn `other`.
     pub(crate) fn may_spawn(&self, other: &Task) -> bool {
-        other
-            .spawned
-            .as_ref()
-            .is_some_and(|spawned| other.name == self.name || spawned.by.contains(&self.name))
+        // A replay does not ask again, so it would not have what the body spawned.
+        self.asks.is_none()
+            && other
+                .spawned
+                .as_ref()
+                .is_some_and(|spawned| other.name == self.name || spawned.by.contains(&self.name))
     }
 
     /// Part of the cache key.
@@ -1321,6 +1393,7 @@ impl Flow {
             let why = task
                 .unfit_for_flow()
                 .or_else(|| task.unfit_for_wait())
+                .or_else(|| task.unfit_to_ask())
                 .or_else(|| task.unfit_labels());
             if let Some(why) = why {
                 return invalid(why);
@@ -1388,6 +1461,15 @@ impl Flow {
             if let Some(by) = spawned.by.iter().find(is_flow) {
                 return invalid(format!(
                     "task `{name}` cannot be spawned by `{by}`, which is a flow"
+                ));
+            }
+            let asks = |by: &&String| {
+                let creator = index.get(by.as_str());
+                creator.is_some_and(|&i| self.tasks[i].asks.is_some())
+            };
+            if let Some(by) = spawned.by.iter().find(asks) {
+                return invalid(format!(
+                    "task `{name}` cannot be spawned by `{by}`, which waits until something is ready"
                 ));
             }
             if spawned.by.contains(name) {

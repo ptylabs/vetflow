@@ -56,6 +56,7 @@ A list with these.
 | `budgets` | list of [budget](#budget) | The budgets of its tasks and its own |
 | `pool_waits` | list of [pool wait](#pool-wait) | The pools that its tasks wait for |
 | `worker_waits` | list of [worker wait](#worker-wait) | The tasks that no connected worker can take |
+| `asks` | list of [question](#question) | The tasks that ask from time to time whether something is ready |
 
 ### vetflow task
 
@@ -434,6 +435,15 @@ A list with one of these per interval, once they have all ended.
 | `task` | text | The task |
 | `needs` | text | The worker it needs, for people |
 | `since` | number | Since when |
+
+### Question
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `task` | text | The task |
+| `since` | number | When it asked for the first time |
+| `next_at` | number | When it asks next, or since when it asks now |
+| `until` | number or null | Until when it waits, `null` for ever |
 
 ### Content
 

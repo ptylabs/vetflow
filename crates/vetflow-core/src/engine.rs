@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(feature = "telemetry")]
 use crate::Collector;
+use crate::asks::ASK_TIMEOUT;
 use crate::budget::{
     Account, Accounts, AttemptUse, Declared, INTERRUPTED, KILLED, Spent, is_interruption,
 };
@@ -35,7 +36,8 @@ use crate::wake::{Doorbell, rung};
 use crate::workers::{Placed, WantedTask, freed};
 use crate::{
     Budget, EarlierRuns, Error, Flow, HistoryEntry, Map, OnReject, Replay, RunState, Secret,
-    SecretRef, Spawner, Store, Task, TaskState, Turns, Verdict, VerifyCtx, WaitFor, Workers,
+    SecretRef, Spawner, Store, Task, TaskState, Turns, Verdict, VerifyCtx, WaitFor, WaitUntil,
+    Workers,
 };
 
 const SCHEDULER: Actor<'static> = Actor::named("scheduler");
@@ -205,6 +207,7 @@ impl Engine {
         }
         let params = store.params(run_id)?;
         let mut exec = self.claim(store, flow, plan, run_id, params)?;
+        exec.by_daemon = by_daemon;
         // Read only once the run is ours, so nobody can still be changing it.
         let run_state = exec.store.run_state(run_id)?;
         let mut snapshot = exec.store.task_states(run_id)?;
@@ -213,6 +216,7 @@ impl Engine {
         }
         let history = exec.store.history(run_id)?;
         let tries = tries_by_task(&history);
+        let asks = exec.store.asks(run_id)?;
         let is_new = snapshot.is_empty();
         exec.stored_together(|exec| {
             exec.open_budgets(&history)?;
@@ -226,6 +230,8 @@ impl Engine {
         exec.restore_instances(&history)?;
         exec.restore_spawned(&history)?;
         exec.restore_admitted(&history);
+        // Recorded as running again only once something moves.
+        exec.waiting = run_state == Some(RunState::Waiting);
         for snap in snapshot {
             let i = *exec.plan.index.get(&snap.task).ok_or_else(|| {
                 Error::InvalidFlow(format!(
@@ -259,6 +265,23 @@ impl Engine {
                         attempt: snap.attempt,
                         tries,
                     };
+                }
+                TaskState::Waiting
+                    if exec.nodes[i].task.asks.is_some() && snap.output.is_none() =>
+                {
+                    let ask = asks.iter().find(|ask| ask.task == snap.task);
+                    exec.slots[i] = Slot::Asleep {
+                        attempt: snap.attempt,
+                        tries,
+                        next_at: ask.map_or(0, |ask| ask.next_at),
+                    };
+                    // Each question that no process lived to end is one of those.
+                    if by_daemon && ask.is_some_and(|ask| ask.unanswered >= MAX_LOST) {
+                        exec.store.drop_ask(run_id, &snap.task)?;
+                        exec.end_silence(i, snap.attempt)?;
+                        exec.fail_attempt(i, snap.attempt, tries, KILLED, Retry::WithBackoff)?;
+                        exec.forget_wait_if_over(i)?;
+                    }
                 }
                 TaskState::Waiting => {
                     let output = snap.output.ok_or_else(|| {
@@ -319,10 +342,7 @@ impl Engine {
         }
         if run_state == Some(RunState::Paused) {
             exec.paused = true;
-        } else if run_state == Some(RunState::Waiting) {
-            // Recorded as running again only once something moves.
-            exec.waiting = true;
-        } else {
+        } else if run_state != Some(RunState::Waiting) {
             exec.record_run(RunState::Running, Some("resumed"), SCHEDULER)?;
         }
         exec.drive_and_tell(shutdown).await
@@ -381,9 +401,18 @@ enum Slot {
         attempt: u32,
         tries: Tries,
     },
+    /// Asked and found nothing yet. It asks again at `next_at`, in unix ms.
+    Asleep {
+        attempt: u32,
+        tries: Tries,
+        next_at: i64,
+    },
     Running {
         attempt: u32,
         tries: Tries,
+        /// Whether it only asks if something is ready, which the history does not say
+        /// until it is.
+        asks: bool,
         /// The stored output its verifiers are checking, or `None` while the
         /// body runs.
         checking: Option<String>,
@@ -534,6 +563,8 @@ enum Place {
 
 enum Outcome {
     Ok(Value),
+    /// It asked, and found nothing yet.
+    NotReady,
     /// The verdicts on an output, stopped at the first rejection.
     Checked(Vec<NewVerdict>),
     /// The attempt failed, and `retry` says whether retries left apply.
@@ -555,6 +586,9 @@ impl Outcome {
 
 impl From<TaskError> for Outcome {
     fn from(err: TaskError) -> Self {
+        if err.not_ready {
+            return Self::NotReady;
+        }
         Self::Err {
             message: err.to_string(),
             retry: err.retry,
@@ -589,6 +623,10 @@ struct Exec<'f> {
     slots: Vec<Slot>,
     outputs: Vec<Option<Value>>,
     paused: bool,
+    /// Whether a daemon has it, which takes it again when it is time to ask.
+    by_daemon: bool,
+    /// When it last began to look at what can run, also in unix ms.
+    looked_at: (Instant, i64),
     /// Pools that had no slot for this run the last time it asked.
     full_pools: HashSet<String>,
     /// Whether the run's last recorded state is `waiting`.
@@ -686,6 +724,8 @@ impl<'f> Exec<'f> {
             slots: (0..n).map(|_| Slot::fresh()).collect(),
             outputs: vec![None; n],
             paused: false,
+            by_daemon: false,
+            looked_at: (Instant::now(), now_ms()),
             full_pools: HashSet::new(),
             waiting: false,
             stopped_to_wait: false,
@@ -856,6 +896,7 @@ impl<'f> Exec<'f> {
             replay,
             made: Arc::default(),
             accounts: self.accounts_for(i),
+            asks: self.nodes[i].task.asks.is_some(),
         })
     }
 
@@ -988,6 +1029,7 @@ impl<'f> Exec<'f> {
                             | Slot::Unchecked { .. }
                             | Slot::Waiting { .. }
                             | Slot::Listening { .. }
+                            | Slot::Asleep { .. }
                             | Slot::Mapped { .. }
                     )
                 });
@@ -999,7 +1041,7 @@ impl<'f> Exec<'f> {
                 if self.paused {
                     return Ok(self.report(RunState::Paused));
                 }
-                if self.only_waiting() {
+                if self.only_waiting() && !self.stays_to_ask(stopping) {
                     return self.leave_waiting();
                 }
                 if stopping {
@@ -1071,15 +1113,22 @@ impl<'f> Exec<'f> {
         if has_to_stop {
             self.stop_running(SCHEDULER, "stopped by shutdown");
         }
+        self.looked_at = (Instant::now(), now_ms());
         if stopping || self.paused {
             return Ok(());
         }
         self.launch_ready()?;
-        if self.waiting && !self.running.is_empty() && !self.ended_early {
-            self.waiting = false;
-            self.record_run(RunState::Running, Some("resumed"), SCHEDULER)?;
+        let works = |slot: &Slot| matches!(slot, Slot::Running { asks: false, .. });
+        if self.waiting && self.slots.iter().any(works) && !self.ended_early {
+            self.go_on()?;
         }
         Ok(())
+    }
+
+    /// Records that a run that waited is running again.
+    fn go_on(&mut self) -> Result<(), Error> {
+        self.waiting = false;
+        self.record_run(RunState::Running, Some("resumed"), SCHEDULER)
     }
 
     fn apply_controls(&mut self) -> Result<(), Error> {
@@ -1104,6 +1153,7 @@ impl<'f> Exec<'f> {
                 (Control::Pause | Control::PauseHard, _) => {
                     if !self.paused && !self.run_cancelled {
                         self.paused = true;
+                        self.waiting = false;
                         self.record_run(RunState::Paused, None, actor)?;
                     }
                     if action == Control::PauseHard {
@@ -1172,16 +1222,16 @@ impl<'f> Exec<'f> {
         match &mut self.slots[i] {
             Slot::Pending { next_attempt, .. } => {
                 let attempt = next_attempt.saturating_sub(1);
+                self.forget_wait(i)?;
                 self.slots[i] = Slot::Finished(TaskState::Cancelled);
                 self.record_task(i, attempt, TaskState::Cancelled, Some(reason), actor, None)?;
             }
             Slot::Unchecked { attempt, .. }
             | Slot::Waiting { attempt, .. }
-            | Slot::Listening { attempt, .. } => {
+            | Slot::Listening { attempt, .. }
+            | Slot::Asleep { attempt, .. } => {
                 let attempt = *attempt;
-                if self.nodes[i].task.wait.is_some() {
-                    self.store.forget_wait(&self.run_id, &self.nodes[i].name)?;
-                }
+                self.forget_wait(i)?;
                 self.outputs[i] = None;
                 self.slots[i] = Slot::Finished(TaskState::Cancelled);
                 self.record_task(i, attempt, TaskState::Cancelled, Some(reason), actor, None)?;
@@ -1265,10 +1315,7 @@ impl<'f> Exec<'f> {
                 self.record_task(task, attempt, TaskState::Running, Some(reason), actor, None)?;
                 continue;
             }
-            if self.nodes[task].task.wait.is_some() {
-                self.store
-                    .forget_wait(&self.run_id, &self.nodes[task].name)?;
-            }
+            self.forget_wait(task)?;
             self.slots[task] = Slot::Pending {
                 next_attempt: attempt + 1,
                 tries: Tries::default(),
@@ -1565,6 +1612,13 @@ impl<'f> Exec<'f> {
                     };
                     self.launch_body(i, attempt, tries, None)?;
                 }
+                Slot::Asleep {
+                    attempt,
+                    tries,
+                    next_at,
+                } if next_at <= now_ms() && self.within_inner_limits(i) => {
+                    self.launch_body(i, attempt, tries, None)?;
+                }
                 Slot::Unchecked { attempt, tries, .. } if self.within_inner_limits(i) => {
                     self.launch_verifiers(i, attempt, tries)?;
                 }
@@ -1707,6 +1761,7 @@ impl<'f> Exec<'f> {
             };
             succeeded[i] = state.succeeded();
             match state {
+                TaskState::Waiting => self.nodes[i].admitted = true,
                 TaskState::Running => {
                     self.nodes[i].admitted = true;
                     // A mapped task that is retried keeps its list, and a flow
@@ -1974,7 +2029,10 @@ impl<'f> Exec<'f> {
     fn withdraw_spawned(&mut self) -> Result<(), Error> {
         for i in 0..self.nodes.len() {
             let may_succeed = match self.slots[i] {
-                Slot::Unchecked { .. } | Slot::Waiting { .. } | Slot::Listening { .. } => true,
+                Slot::Unchecked { .. }
+                | Slot::Waiting { .. }
+                | Slot::Listening { .. }
+                | Slot::Asleep { .. } => true,
                 Slot::Running { ref checking, .. } => checking.is_some(),
                 Slot::Finished(state) => state.succeeded(),
                 Slot::Pending { .. } | Slot::Mapped { .. } => false,
@@ -2428,7 +2486,7 @@ impl<'f> Exec<'f> {
                         attempt: next_attempt,
                         tries,
                     };
-                    let reason = waiting_note(&wait.event, until);
+                    let reason = waiting_note(&format!("the event `{}`", wait.event), until);
                     return self.record_task(
                         i,
                         next_attempt,
@@ -2444,8 +2502,9 @@ impl<'f> Exec<'f> {
                     wait.event
                 )))),
             },
-            None => None,
+            None => self.found_before(i)?,
         };
+        let asks = task.asks.is_some() && heard.is_none();
         let feedback = match task.on_reject {
             OnReject::Repair(_) if tries.rejections > 0 => self.feedback_of(i)?,
             _ => Vec::new(),
@@ -2516,18 +2575,21 @@ impl<'f> Exec<'f> {
                 (None, ..) => body(ctx).await,
             }
         };
-        let timeout = task.timeout;
+        let timeout = task.timeout.or(asks.then_some(ASK_TIMEOUT));
         let token = cancel.clone();
         // Before the body starts, so that whatever it does has an attempt in
         // the history, and a process that lost the run never starts it.
-        self.record_task(
-            i,
-            next_attempt,
-            TaskState::Running,
-            None,
-            Actor::named(&actor),
-            None,
-        )?;
+        match task.asks.as_ref().filter(|_| asks) {
+            Some(wait) => self.begin_ask(i, next_attempt, wait)?,
+            None => self.record_task(
+                i,
+                next_attempt,
+                TaskState::Running,
+                None,
+                Actor::named(&actor),
+                None,
+            )?,
+        }
         let of_attempt = turns.clone();
         let stored = self.turn_stored.clone();
         let handle = self.running.spawn(async move {
@@ -2568,6 +2630,7 @@ impl<'f> Exec<'f> {
         self.slots[i] = Slot::Running {
             attempt: next_attempt,
             tries,
+            asks,
             checking: None,
             cancel,
             stop: None,
@@ -2766,6 +2829,7 @@ impl<'f> Exec<'f> {
         self.slots[i] = Slot::Running {
             attempt,
             tries,
+            asks: false,
             checking: Some(hash),
             cancel,
             stop: None,
@@ -2796,6 +2860,7 @@ impl<'f> Exec<'f> {
         let Slot::Running {
             attempt,
             tries,
+            asks,
             checking,
             stop,
             secrets,
@@ -2878,7 +2943,41 @@ impl<'f> Exec<'f> {
             },
             None => outcome,
         };
+        let outcome = match (outcome, &self.nodes[i].task.asks) {
+            (Outcome::NotReady, Some(wait)) => {
+                let (name, every) = (&self.nodes[i].name, wait.every);
+                match self.store.ask_again(&self.run_id, name, every)? {
+                    Some(next_at) => {
+                        self.slots[i] = Slot::Asleep {
+                            attempt,
+                            tries,
+                            next_at,
+                        };
+                        return Ok(());
+                    }
+                    None => Outcome::Err {
+                        message: format!("it was not ready in time, asked every {every:?}"),
+                        retry: Retry::Never,
+                    },
+                }
+            }
+            (outcome, _) => outcome,
+        };
+        // Someone stopped the question, which is asked again later.
+        if asks && matches!((&outcome, &stop), (Outcome::Stopped, Some(Stop::Pause(_)))) {
+            self.store.drop_ask(&self.run_id, &self.nodes[i].name)?;
+            self.slots[i] = Slot::Asleep {
+                attempt,
+                tries,
+                next_at: now_ms(),
+            };
+            return Ok(());
+        }
+        if asks {
+            self.end_silence(i, attempt)?;
+        }
         match outcome {
+            Outcome::NotReady => return Err(Error::Corrupt("a task that does not ask".into())),
             Outcome::Ok(value) => {
                 self.store_output(i, attempt, tries, value, spawned)?;
                 if ends_schedule {
@@ -2949,9 +3048,72 @@ impl<'f> Exec<'f> {
                 (None, _) => return Err(Error::Corrupt("task stopped without a request".into())),
             },
         }
+        self.forget_wait_if_over(i)?;
         if stops_run {
             let why = format!("replay stopped at `{}`", self.nodes[i].name);
             self.abort_run(i, SCHEDULER, &why)?;
+        }
+        Ok(())
+    }
+
+    /// Tells in the history that task `i` asks, which it does when its question gets an
+    /// answer or fails.
+    fn end_silence(&mut self, i: usize, attempt: u32) -> Result<(), Error> {
+        if self.waiting && !self.paused {
+            self.go_on()?;
+        }
+        self.record_task(i, attempt, TaskState::Running, None, SCHEDULER, None)
+    }
+
+    /// Notes that task `i` asks now. The history only says it once for each attempt.
+    fn begin_ask(&mut self, i: usize, attempt: u32, wait: &WaitUntil) -> Result<(), Error> {
+        let of_task = [&self.run_id, &self.nodes[i].name, &self.lease.owner];
+        let until = self.store.begin_ask(of_task.map(String::as_str), wait)?;
+        if matches!(self.slots[i], Slot::Asleep { .. }) {
+            return Ok(());
+        }
+        let what = format!("an answer, asked every {:?}", wait.every);
+        let reason = waiting_note(&what, until);
+        let state = TaskState::Waiting;
+        self.record_task(i, attempt, state, Some(&reason), SCHEDULER, None)
+    }
+
+    /// In a replay, what a task that asks found in the old run, since the world may be
+    /// another by now. It is an error when it found nothing, unless new calls are fine.
+    fn found_before(&self, i: usize) -> Result<Option<Result<Value, TaskError>>, Error> {
+        let node = &self.nodes[i];
+        let Some(replay) = self.replay.as_ref().filter(|_| node.task.asks.is_some()) else {
+            return Ok(None);
+        };
+        let old_run = &replay.info.run;
+        let found = self.store.output(old_run, &node.name)?;
+        Ok(match found {
+            Some(value) => Some(Ok(value)),
+            None if replay.info.live => None,
+            None => {
+                let why = format!("it was never ready in run {old_run}");
+                Some(Err(TaskError::fatal(why)))
+            }
+        })
+    }
+
+    /// Forgets since when task `i` waits, for one that waits for an event or asks.
+    fn forget_wait(&self, i: usize) -> Result<(), Error> {
+        let Node { name, task, .. } = &self.nodes[i];
+        if task.wait.is_some() {
+            self.store.forget_wait(&self.run_id, name)?;
+        }
+        if task.asks.is_some() {
+            self.store.forget_asks(&self.run_id, name)?;
+        }
+        Ok(())
+    }
+
+    /// Forgets since when task `i` asks once it has its answer or failed.
+    fn forget_wait_if_over(&self, i: usize) -> Result<(), Error> {
+        let is_over = matches!(self.slots[i], Slot::Finished(_) | Slot::Unchecked { .. });
+        if is_over && self.nodes[i].task.asks.is_some() {
+            self.store.forget_asks(&self.run_id, &self.nodes[i].name)?;
         }
         Ok(())
     }
@@ -3229,9 +3391,7 @@ impl<'f> Exec<'f> {
             OnReject::Abort | OnReject::Escalate => 0,
         };
         if tries.rejections < allowed {
-            if task.wait.is_some() {
-                self.store.forget_wait(&self.run_id, &self.nodes[i].name)?;
-            }
+            self.forget_wait(i)?;
             self.slots[i] = Slot::Pending {
                 next_attempt: attempt + 1,
                 tries: Tries {
@@ -3303,10 +3463,12 @@ impl<'f> Exec<'f> {
                 break;
             }
         }
-        let any_waiting = self
-            .slots
-            .iter()
-            .any(|s| matches!(s, Slot::Waiting { .. } | Slot::Listening { .. }));
+        let any_waiting = self.slots.iter().any(|s| {
+            matches!(
+                s,
+                Slot::Waiting { .. } | Slot::Listening { .. } | Slot::Asleep { .. }
+            )
+        });
         let rest_idle = self
             .slots
             .iter()
@@ -3318,7 +3480,7 @@ impl<'f> Exec<'f> {
     /// Whether task `i` waits for a person or an event, or for one of the `stuck` tasks.
     fn is_stuck(&self, i: usize, stuck: &[bool]) -> bool {
         match self.slots[i] {
-            Slot::Waiting { .. } | Slot::Listening { .. } => true,
+            Slot::Waiting { .. } | Slot::Listening { .. } | Slot::Asleep { .. } => true,
             Slot::Mapped { .. } if self.nodes[i].task.inner.is_some() => {
                 self.children_of(i).iter().any(|&task| stuck[task])
             }
@@ -3337,6 +3499,21 @@ impl<'f> Exec<'f> {
             }
             _ => false,
         }
+    }
+
+    /// Whether the process keeps a run that only waits, to ask again itself. A daemon
+    /// does it when that is soon, unless a person has to be told that the run waits.
+    fn stays_to_ask(&self, stopping: bool) -> bool {
+        let next = self.slots.iter().filter_map(|slot| match slot {
+            Slot::Asleep { next_at, .. } => Some(*next_at),
+            _ => None,
+        });
+        let Some(next_at) = next.min() else {
+            return false;
+        };
+        let asks_person = |slot: &Slot| matches!(slot, Slot::Waiting { .. });
+        let is_soon = next_at.saturating_sub(now_ms()) < millis(SOON);
+        !self.by_daemon || (is_soon && !stopping && !self.slots.iter().any(asks_person))
     }
 
     /// Leaves the run to whoever has to decide or to send an event, free for the
@@ -3377,16 +3554,22 @@ impl<'f> Exec<'f> {
         Ok(())
     }
 
-    /// Sleep until the next retry is due, or one poll interval.
+    /// Sleep until the next retry or question is due, or one poll interval. One that was
+    /// due the last time it looked waits for something else, such as a free place.
     fn next_wake(&self) -> Duration {
-        let now = Instant::now();
+        let (now, now_ms) = (Instant::now(), now_ms());
+        let (looked, looked_ms) = self.looked_at;
         self.slots
             .iter()
             .filter_map(|s| match s {
                 Slot::Pending {
                     not_before: Some(t),
                     ..
-                } => Some(t.saturating_duration_since(now)),
+                } if *t > looked => Some(t.saturating_duration_since(now)),
+                Slot::Asleep { next_at, .. } if *next_at > looked_ms => {
+                    let left = next_at.saturating_sub(now_ms);
+                    Some(Duration::from_millis(u64::try_from(left).unwrap_or(0)))
+                }
                 _ => None,
             })
             .fold(self.poll, Duration::min)
@@ -3397,7 +3580,9 @@ impl<'f> Exec<'f> {
             .iter()
             .map(|s| match s {
                 Slot::Finished(state) => *state,
-                Slot::Waiting { .. } | Slot::Listening { .. } => TaskState::Waiting,
+                Slot::Waiting { .. } | Slot::Listening { .. } | Slot::Asleep { .. } => {
+                    TaskState::Waiting
+                }
                 Slot::Unchecked { .. }
                 | Slot::Running {
                     checking: Some(_), ..
@@ -3614,12 +3799,12 @@ fn interrupted_in_a_row(task: &str, history: &[HistoryEntry]) -> Vec<u32> {
     attempts
 }
 
-/// Why a task waits, with the time in UTC that it does until.
-fn waiting_note(event: &str, until: Option<i64>) -> String {
+/// What a task waits for, with the time in UTC that it does until.
+fn waiting_note(what: &str, until: Option<i64>) -> String {
     let until = until.and_then(|until| jiff::Timestamp::from_second(until / 1000).ok());
     match until {
-        Some(until) => format!("waiting for the event `{event}` until {until}"),
-        None => format!("waiting for the event `{event}`"),
+        Some(until) => format!("waiting for {what} until {until}"),
+        None => format!("waiting for {what}"),
     }
 }
 
@@ -3644,6 +3829,9 @@ fn kind_of(value: &Value) -> &'static str {
 /// How many workers, or processes of a daemon, a task may lose before that counts as a
 /// failure, since what its body does may be what brings them down.
 const MAX_LOST: u32 = 3;
+/// How soon a task has to ask again for a daemon to keep its run meanwhile, which costs
+/// less than to leave it and take it again.
+const SOON: Duration = Duration::from_secs(5);
 /// Outputs above this many bytes of JSON get a note in the history and the log.
 const LARGE_OUTPUT: usize = 1024 * 1024;
 
