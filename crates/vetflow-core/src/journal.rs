@@ -96,6 +96,9 @@ pub struct Journal {
     /// How many times this attempt has made each call, by step and request.
     pub(crate) made: Arc<Mutex<HashMap<(String, String), u32>>>,
     pub(crate) accounts: Accounts,
+    /// Whether the body asks from time to time, so that a stored answer would be the
+    /// same each time.
+    pub(crate) asks: bool,
 }
 
 /// What [`Journal::begin`] finds.
@@ -115,6 +118,11 @@ impl Journal {
     pub fn begin(&self, name: &str, request: impl Serialize) -> Result<Step, TaskError> {
         if name.is_empty() {
             return Err(TaskError::fatal("a step needs a name"));
+        }
+        if self.asks && self.verifier.is_none() {
+            return Err(TaskError::fatal(format!(
+                "a task that waits until something is ready cannot make the step `{name}`, whose answer would be the same each time"
+            )));
         }
         let name = &match &self.verifier {
             Some(verifier) => format!("{verifier}/{name}"),

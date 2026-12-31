@@ -8,7 +8,7 @@ mod common;
 use common::TempStore;
 use vetflow_core::{
     After, CancellationToken, Control, Daemon, Engine, Error, Flow, Outcome, Overlap, Replay,
-    RunFilter, RunState, Schedule, Store, Task, TaskError, TaskState,
+    RunFilter, RunState, Schedule, Store, Task, TaskError, TaskState, WaitUntil,
 };
 
 fn engine(store: &TempStore) -> Engine {
@@ -668,6 +668,32 @@ async fn a_task_that_brings_down_every_daemon_ends_up_failing() {
         reason.contains("the process died again and again"),
         "{reason}"
     );
+}
+
+#[tokio::test]
+async fn a_question_that_brings_down_every_daemon_fails_its_task() {
+    let (store, there) = (TempStore::new(), Arc::new(tokio::sync::Notify::new()));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let flow = || {
+        let (there, calls) = (there.clone(), calls.clone());
+        let wait = WaitUntil::every(Duration::from_millis(1));
+        Flow::new("f").task(Task::wait_until("killer", wait, move |_| {
+            // The first ones end, so what counts is how many died in a row.
+            let ends = calls.fetch_add(1, Ordering::SeqCst) < 5;
+            if !ends {
+                there.notify_one();
+            }
+            async move {
+                match ends {
+                    true => Ok(None),
+                    false => std::future::pending().await,
+                }
+            }
+        }))
+    };
+    let state = die_again_and_again(&store, flow, &there, 10).await;
+    assert_eq!(state, RunState::Failed);
+    assert_eq!(calls.load(Ordering::SeqCst), 5 + 3);
 }
 
 #[tokio::test]

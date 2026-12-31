@@ -276,6 +276,18 @@ CREATE TABLE event_waits (
     PRIMARY KEY (run_id, task)
 );
 
+-- The tasks that ask from time to time whether something is ready. A row stays until
+-- the task has its answer or fails, also between its attempts.
+CREATE TABLE asks (
+    run_id      TEXT NOT NULL REFERENCES active_runs(run_id) ON DELETE CASCADE,
+    task        TEXT NOT NULL,
+    since       INTEGER NOT NULL,           -- unix ms, when it first asked
+    next_at     INTEGER NOT NULL,           -- unix ms
+    until       INTEGER,                    -- unix ms, NULL to wait for ever
+    unanswered  INTEGER NOT NULL,           -- questions since the last one that ended
+    PRIMARY KEY (run_id, task)
+);
+
 -- The files that a trigger is done with, for one that starts runs when files
 -- change. Another mark for the same file means that it changed.
 CREATE TABLE seen_files (
