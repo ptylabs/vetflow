@@ -312,6 +312,7 @@ A list with one of these per interval, once they have all ended.
 | `started_at` | number or null | When it started |
 | `finished_at` | number or null | When it ended |
 | `duration_ms` | number or null | From one to the other, or until now |
+| `stuck_because` | text or null | Why nobody can go on with it, when it is `stuck` |
 | `tolerated_failures` | number | As in `runs` |
 
 ### Task

@@ -45,7 +45,7 @@ pre {
 }
 
 .succeeded, .done, .verified { color: var(--good); }
-.failed { color: var(--bad); }
+.failed, .stuck { color: var(--bad); }
 .running { color: var(--busy); }
 .waiting, .paused { color: var(--held); }
 .pending, .skipped, .cancelled { color: var(--quiet); }

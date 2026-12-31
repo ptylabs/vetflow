@@ -42,12 +42,12 @@ pub fn watch(store: &Store, run: Option<&str>, json: bool) -> Result {
     }
 }
 
-/// The run state once it is final or waits for a person, `None` while the
+/// The run state once it is final, waits for a person or is stuck, `None` while the
 /// run goes on.
 fn finished(store: &Store, run_id: &str) -> Result<Option<RunState>> {
     Ok(store
         .run_state(run_id)?
-        .filter(|s| s.is_terminal() || *s == RunState::Waiting))
+        .filter(|s| s.is_terminal() || matches!(s, RunState::Waiting | RunState::Stuck)))
 }
 
 fn live(store: &Store, run_id: &str, info: &RunInfo) -> Result<RunState> {
@@ -160,7 +160,7 @@ fn still(indent: &str, mark: String) -> ProgressStyle {
 fn symbol(state: RunState) -> String {
     match state {
         RunState::Succeeded => style("✔").green().to_string(),
-        RunState::Failed => style("✖").red().to_string(),
+        RunState::Failed | RunState::Stuck => style("✖").red().to_string(),
         RunState::Waiting => style("?").cyan().to_string(),
         _ => style("-").yellow().to_string(),
     }

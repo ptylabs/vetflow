@@ -22,10 +22,11 @@ const PATIENCE: Duration = Duration::from_secs(5);
 
 const LISTED_RUNS: u32 = 200;
 
-const STATES: [RunState; 6] = [
+const STATES: [RunState; 7] = [
     RunState::Running,
     RunState::Paused,
     RunState::Waiting,
+    RunState::Stuck,
     RunState::Succeeded,
     RunState::Failed,
     RunState::Cancelled,
@@ -324,6 +325,9 @@ fn run_page(store: &Store, run_id: &str, all: bool) -> Result<String> {
     if let Some(replay) = &info.replay {
         body += &paragraph(&crate::replay_note(replay));
     }
+    if let Some(why) = &run.stuck_because {
+        body += &paragraph(&crate::stuck_note(why));
+    }
     if let Some(why) = unreadable(&content) {
         body += &paragraph(&why);
     }
@@ -538,7 +542,7 @@ fn parse_query(query: &str) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use vetflow_core::{Control, Engine, Flow, Task, TaskError};
+    use vetflow_core::{CancellationToken, Control, Daemon, Engine, Flow, Task, TaskError};
 
     use super::*;
 
@@ -611,6 +615,34 @@ mod tests {
         assert!(site.respond(&written).starts_with("HTTP/1.1 405 "));
     }
 
+    /// A run whose flow lost its task before a daemon took it.
+    async fn stuck_run(store: &std::path::Path) -> String {
+        let flow = |task| Flow::new("moved").task(Task::new(task, |_| std::future::pending()));
+        let before = flow("work");
+        let engine = Engine::new(store).lease(Duration::from_millis(100));
+        let left = engine.run(&before, json!({}));
+        let left = tokio::time::timeout(Duration::from_millis(200), left).await;
+        assert!(left.is_err());
+        let serving = Daemon::new(engine)
+            .tick(Duration::from_millis(20))
+            .flow(flow("other"), [])
+            .run(CancellationToken::new());
+        let found = async {
+            loop {
+                let filter = RunFilter::default().state(RunState::Stuck);
+                let mut runs = Store::open(store).unwrap().runs(1, filter).unwrap();
+                if let Some(run) = runs.pop() {
+                    return run.id;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            _ = serving => panic!("the daemon stopped"),
+            run = found => run,
+        }
+    }
+
     #[tokio::test]
     async fn runs_in_every_state_have_their_pages() {
         let folder = tempfile::tempdir().unwrap();
@@ -632,6 +664,7 @@ mod tests {
             Flow::new("asks").task(Task::new("work", |_| async { Ok(json!(1)) }).approve("ana"));
         let waiting = Engine::new(&path).run(&asking, json!({})).await.unwrap();
         runs.push(("waiting", waiting.run_id.clone()));
+        runs.push(("stuck", stuck_run(&path).await));
         let slow = Flow::new("slow").task(Task::new("work", |_| std::future::pending()));
         let engine = Engine::new(&path);
         let stopped =
@@ -666,6 +699,9 @@ mod tests {
         // Whoever has to approve it reads the output first.
         let asked = get(&site, &format!("/runs/{}/work", waiting.run_id));
         assert!(asked.contains("<h2>Output</h2><pre>1</pre>"), "{asked}");
+        let (_, stuck) = runs.last().unwrap();
+        let page = get(&site, &format!("/runs/{stuck}"));
+        assert!(page.contains("has task `work`, not in the flow"), "{page}");
         assert!(get(&site, "/?flow=none").contains("There are no runs like that"));
     }
 

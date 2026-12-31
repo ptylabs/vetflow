@@ -377,11 +377,33 @@ async fn every_field_is_on_the_page_and_the_page_has_no_other() {
     daemon.await.unwrap().unwrap();
     checker.check_list("vetflow runs", &it.json(&["runs"]));
 
+    stuck(&it, &mut checker).await;
     projects(&it, &mut checker).await;
     keys(&it, &mut checker, run);
 
     let missing = checker.never_seen();
     assert!(missing.is_empty(), "never printed: {missing:#?}");
+}
+
+/// A run whose flow lost its task before a daemon took it.
+async fn stuck(it: &Setup, checker: &mut Checker) {
+    let flow = |task| Flow::new("moved").task(Task::new(task, |_| std::future::pending()));
+    let before = flow("before");
+    let engine = Engine::new(&it.store).lease(Duration::from_millis(100));
+    let left = engine.run(&before, json!({}));
+    let left = tokio::time::timeout(Duration::from_millis(200), left).await;
+    assert!(left.is_err());
+    let run = it.json(&["runs", "--flow", "moved"])[0]["id"].clone();
+    let stop = CancellationToken::new();
+    let daemon = Daemon::new(engine)
+        .tick(Duration::from_millis(20))
+        .flow(flow("after"), []);
+    let daemon = tokio::spawn(daemon.run(stop.clone()));
+    let is_stuck = |shown: &Value| shown["run"]["state"] == "stuck";
+    let show = ["show", run.as_str().unwrap()];
+    checker.check("vetflow show", &it.until(&show, is_stuck).await);
+    stop.cancel();
+    daemon.await.unwrap().unwrap();
 }
 
 /// A project whose process runs, and one whose process always fails.
