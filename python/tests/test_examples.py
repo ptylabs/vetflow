@@ -112,6 +112,7 @@ def test_the_invoices_of_the_benchmarks_wait_for_the_file_of_the_day(
     assert (tmp_path / "analysts.txt").read_text().count("\n") == 2
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="its commands are for sh")
 def test_the_trips_of_the_benchmarks_catch_up_and_are_ranked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

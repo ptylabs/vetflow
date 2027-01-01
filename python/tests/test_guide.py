@@ -2,6 +2,7 @@
 
 import importlib
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ def read_guide(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any
     return vars(importlib.import_module("moved_from_airflow"))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="its commands are for sh")
 def test_the_chapter_does_what_it_says(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:

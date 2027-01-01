@@ -97,7 +97,9 @@ trips.schedule("0 6 1 * *", tz="Europe/Madrid", interval=True)
 
 With `interval=True` each run gets `interval_start` and `interval_end`, the time that it
 covers. A date in another shape is a task of one line, and every command and function can
-read it.
+read it. These commands are for Linux and macOS. On Windows they run with `cmd`, which
+writes the variable as `%month%` and has other programs, as [A shell
+command](tasks.md#a-shell-command) explains.
 
 ## The past
 
