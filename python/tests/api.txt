@@ -28,10 +28,15 @@ class Interval(start, end, run_id, state)
 class JudgeModel(provider, name, api_key, base_url, price, max_tokens)
   sends_to
 class Late(project, flow, run_id, since, limit, is_over, ended, message)
+class MadeCall(task, step, answer, error, usage, took_ms)
 class OnReject(policy, times=0)
   times
 class Policy(label, to)
 class Pool(name, slots, starts, per)
+class Preview(report, calls, made, _flow, _store, _shown)
+  finish()
+  go_on(*calls)
+class PreviewedCall(task, step, request, returns, budgets)
 class Process(program, env, folder, limits, channel)
   allow
   command
@@ -69,6 +74,7 @@ judge(question, model, *, sees=(), name='judge', pool=None, timeout=datetime.tim
 log(message)
 openai(model, *, base_url=None, api_key=None, price=None, max_tokens=1024)
 pool(name, *, slots=None, starts=None, per=60)
+preview(flow, /, *, store=None, **params)
 process(program, *args, env=None, folder=None, allow=None, channel=False)
 repair(times)
 replay(flow, run_id, *, start=None, live=False, store=None)

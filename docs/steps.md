@@ -101,6 +101,9 @@ fn plan(city: &str) -> String {
 Requests and answers are JSON, as text. The last argument tells the tokens and the cost
 of the call, for the [budgets](budgets.md) of the task.
 
+To see what each step would send before any call is made, run
+[a preview](preview.md).
+
 ## What is worth a step
 
 A step suits a call that is slow, costs money or changes something outside.

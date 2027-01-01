@@ -23,6 +23,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | A store [in Postgres](store.md#a-store-in-postgres) | With the `postgres` feature | Yes |
 | [Calls that a retry does not repeat](steps.md) | `ctx.step` | `ctx.step` and `ctx.step_async` |
 | [Budgets](budgets.md) for tokens, cost, time and steps | `Task::budget` and `Flow::budget` | `budget` on the task and the flow, with `vf.budget` |
+| [Seeing the calls before they are made](preview.md) | `Engine::preview` | `vf.preview` |
 | [Running a run again](replay.md) with its recorded answers | `Engine::replay` | `vf.replay` |
 | [Taking a run](pull.md) to another machine | `Store::pack` and `Store::unpack` | `vetflow pull`, `pack` and `unpack`, which come with the package |
 | Daemon with cron schedules | Yes | Yes, `vf.serve` |

@@ -19,10 +19,10 @@ use serde_json::Value;
 use vetflow_core::remote::Known;
 use vetflow_core::{
     After, Allow, Backfill, Budget, CancellationToken, Daemon, EarlierRuns, Engine, Error, Event,
-    Flow, Journal, Late, Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Process,
-    Replay, RunIf, RunReport, RunState, Schedule, SecretRef, Shell, Spawned, Spawner, Step, Task,
-    TaskCtx, TaskError, Turn, Turns, Usage, Usual, Verdict, VerifyCtx, WaitFor, WaitUntil, Wasm,
-    Worker, Workers,
+    Flow, Journal, Late, Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Preview,
+    PreviewedCall, Process, Replay, RunIf, RunReport, RunState, Schedule, SecretRef, Shell,
+    Spawned, Spawner, Step, Task, TaskCtx, TaskError, Turn, Turns, Usage, Usual, Verdict,
+    VerifyCtx, WaitFor, WaitUntil, Wasm, Worker, Workers,
 };
 
 create_exception!(
@@ -428,8 +428,21 @@ impl Attempt {
         Ok(())
     }
 
-    fn begin(&self, py: Python<'_>, name: &str, request: &str) -> PyResult<Py<PyAny>> {
-        self.calls.begin(py, name, request)
+    #[pyo3(signature = (name, request, returns=None))]
+    fn begin(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        request: &str,
+        returns: Option<&str>,
+    ) -> PyResult<Py<PyAny>> {
+        self.calls.begin(py, name, request, returns)
+    }
+
+    /// Waits for the calls that are being made, once `begin` has failed.
+    fn let_calls_end(&self, py: Python<'_>) {
+        let calls = &self.calls;
+        py.detach(|| calls.runtime.block_on(calls.journal.let_calls_end()));
     }
 }
 
@@ -458,12 +471,19 @@ impl Calls {
 
     /// The answer an earlier attempt stored for this call, or the step to
     /// store it with once the call is made.
-    fn begin(&self, py: Python<'_>, name: &str, request: &str) -> PyResult<Py<PyAny>> {
+    #[pyo3(signature = (name, request, returns=None))]
+    fn begin(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        request: &str,
+        returns: Option<&str>,
+    ) -> PyResult<Py<PyAny>> {
         let request: Value = serde_json::from_str(request)
             .map_err(|err| PyValueError::new_err(format!("the request is not JSON: {err}")))?;
         let step = self
             .journal
-            .begin(name, request)
+            .begin_typed(name, request, returns)
             .map_err(|err| match err.is_over_budget() {
                 true => BudgetExceeded::new_err(err.to_string()),
                 false => PyValueError::new_err(err.to_string()),
@@ -583,6 +603,76 @@ fn replay(
         how = how.live();
     }
     execute(py, engine.replay(&flow, &run_id, how))
+}
+
+/// The calls that a preview stopped before.
+#[pyclass(frozen, module = "vetflow")]
+struct ShownCalls(Vec<PreviewedCall>);
+
+#[pymethods]
+impl ShownCalls {
+    fn to_json(&self) -> PyResult<String> {
+        serde_json::to_string(&self.0).map_err(not_json)
+    }
+}
+
+/// How the run is, the calls that come next and those that were made, in JSON text.
+type PreviewParts = (Report, ShownCalls, String);
+
+/// Starts a run that stops before every call.
+#[pyfunction]
+fn preview(
+    py: Python<'_>,
+    flow: FlowSpec,
+    params: &str,
+    store: Option<PathBuf>,
+) -> PyResult<PreviewParts> {
+    let engine = Engine::new(store_or_default(store)?);
+    let flow = build_flow(flow)?;
+    let params: Value = serde_json::from_str(params)
+        .map_err(|err| PyValueError::new_err(format!("params are not JSON: {err}")))?;
+    preview_parts(interruptible(py, engine.preview(&flow, params))?)
+}
+
+/// Makes the calls of `shown` at `chosen` and stops before the next ones.
+#[pyfunction]
+fn preview_on(
+    py: Python<'_>,
+    flow: FlowSpec,
+    run_id: &str,
+    shown: &Bound<'_, ShownCalls>,
+    chosen: Vec<usize>,
+    store: Option<PathBuf>,
+) -> PyResult<PreviewParts> {
+    let engine = Engine::new(store_or_default(store)?);
+    let flow = build_flow(flow)?;
+    let shown = &shown.get().0;
+    let calls: Vec<PreviewedCall> = (chosen.into_iter())
+        .filter_map(|i| shown.get(i).cloned())
+        .collect();
+    preview_parts(interruptible(py, engine.preview_on(&flow, run_id, &calls))?)
+}
+
+/// Runs what is left of a preview, with every call.
+#[pyfunction]
+fn preview_rest(
+    py: Python<'_>,
+    flow: FlowSpec,
+    run_id: &str,
+    store: Option<PathBuf>,
+) -> PyResult<Report> {
+    let engine = Engine::new(store_or_default(store)?);
+    let flow = build_flow(flow)?;
+    execute(py, engine.preview_rest(&flow, run_id))
+}
+
+fn preview_parts(preview: Preview) -> PyResult<PreviewParts> {
+    let made = serde_json::to_string(&preview.made).map_err(not_json)?;
+    Ok((ended(preview.report)?, ShownCalls(preview.calls), made))
+}
+
+fn not_json(err: serde_json::Error) -> PyErr {
+    PyValueError::new_err(err.to_string())
 }
 
 /// Sends an event with its data in JSON text.
@@ -1492,6 +1582,9 @@ fn to_py_err(err: Error) -> PyErr {
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(replay, m)?)?;
+    m.add_function(wrap_pyfunction!(preview, m)?)?;
+    m.add_function(wrap_pyfunction!(preview_on, m)?)?;
+    m.add_function(wrap_pyfunction!(preview_rest, m)?)?;
     m.add_function(wrap_pyfunction!(backfill, m)?)?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
     m.add_function(wrap_pyfunction!(work, m)?)?;
@@ -1508,6 +1601,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Attempt>()?;
     m.add_class::<PyStep>()?;
     m.add_class::<PyUsual>()?;
+    m.add_class::<ShownCalls>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

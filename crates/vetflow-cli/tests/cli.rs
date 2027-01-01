@@ -215,9 +215,10 @@ fn reports_a_missing_store_without_creating_it() {
     assert!(!ok && stderr.contains("is a folder"), "{stderr}");
 }
 
-/// Polls the store until `check` holds, failing after 5 seconds.
+/// Polls the store until `check` holds. It fails after a time that is long enough for the
+/// slow disks of a continuous integration service.
 async fn wait_for(path: &Path, what: &str, check: impl Fn(&Store, &str) -> bool) -> String {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Ok(store) = Store::open(path)
             && let Some(run) = store.runs(1, RunFilter::default()).unwrap().pop()

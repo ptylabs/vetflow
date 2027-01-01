@@ -43,6 +43,7 @@ from vetflow._hooks import webhook
 from vetflow._judge import JudgeModel, anthropic, judge, openai
 from vetflow._labels import Policy, deny
 from vetflow._pool import Pool, RetryAfter, pool
+from vetflow._preview import MadeCall, Preview, PreviewedCall, preview
 from vetflow._runner import Allow, Process, Wasm, allow, process, wasm
 from vetflow._schedule import After, after
 from vetflow._verify import (
@@ -72,9 +73,12 @@ __all__ = [
     "Flow",
     "Interval",
     "JudgeModel",
+    "MadeCall",
     "OnReject",
     "Policy",
     "Pool",
+    "Preview",
+    "PreviewedCall",
     "Process",
     "Late",
     "Report",
@@ -103,6 +107,7 @@ __all__ = [
     "log",
     "openai",
     "pool",
+    "preview",
     "process",
     "repair",
     "replay",

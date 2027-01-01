@@ -968,6 +968,7 @@ async fn run_body(
             secrets: values.clone(),
             recorded: Arc::new(recorded.map(|(call, answer)| (call, Ok(answer))).collect()),
             replay: None,
+            gate: None,
             made: Arc::default(),
             accounts: Accounts::default(),
             asks: false,

@@ -21,6 +21,7 @@
 - [The cache](cache.md)
 - [Crashes and resume](durability.md)
 - [Calls that are not repeated](steps.md)
+- [Seeing the calls before they are made](preview.md)
 - [Limiting what a run spends](budgets.md)
 - [Running a run again without its calls](replay.md)
 - [Projects and the store](store.md)
