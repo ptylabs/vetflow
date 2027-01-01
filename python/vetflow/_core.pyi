@@ -1,7 +1,7 @@
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from os import PathLike
-from typing import Protocol, final, type_check_only
+from typing import Protocol, Self, final, type_check_only
 
 __all__ = [
     "Attempt",
@@ -12,6 +12,7 @@ __all__ = [
     "Secret",
     "StoreError",
     "TaskLog",
+    "Usual",
     "__version__",
     "backfill",
     "cli",
@@ -43,6 +44,7 @@ class TaskLog:
 @final
 class Calls:
     def take_turn(self, pool: _PoolSpec) -> Turn: ...
+    def earlier_outputs(self, last: int, across: list[str]) -> str: ...
     def begin(self, name: str, request: str) -> str | OpenStep: ...
 
 @final
@@ -60,6 +62,11 @@ class Attempt:
     def take_turn(self, pool: _PoolSpec) -> Turn: ...
     def take_turn_later(self, pool: _PoolSpec, done: Future[Turn]) -> None: ...
     def begin(self, name: str, request: str) -> str | OpenStep: ...
+
+@final
+class Usual:
+    def __new__(cls, within: float, last: int, at_least: int) -> Self: ...
+    def judge(self, number: float, earlier: list[float]) -> tuple[bool, str | None]: ...
 
 @type_check_only
 @final
@@ -258,7 +265,7 @@ class _TaskSpec(Protocol):
     def read_output(self, output: str) -> Future[str]: ...
     def verify(
         self, index: int, output: str, inputs: str, calls: Calls
-    ) -> Future[str | None]: ...
+    ) -> Future[tuple[bool, str | None]]: ...
 
 class _PolicySpec(Protocol):
     @property

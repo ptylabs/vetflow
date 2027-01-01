@@ -42,8 +42,11 @@ from vetflow._labels import Policy, names
 from vetflow._pool import Pool
 from vetflow._runner import Process, Runner, Wasm, environment
 from vetflow._schedule import After, ScheduleSpec, moment, seconds
-from vetflow._verify import Feedback, OnReject, Verifier, _Check, _code_hash
+from vetflow._verify import Feedback, Note, OnReject, Verifier, _Check, _code_hash
 from vetflow.secret import SecretRef
+
+# Whether a verifier passes an output, and what it says about it.
+_Said = tuple[bool, str | None]
 
 RunIf = Literal["all_succeeded", "all_done", "any_failed"]
 
@@ -2063,12 +2066,13 @@ class _Spec:
     # Called from an engine thread, like ``call``.
     def verify(  # pragma: no cover
         self, index: int, output: str, inputs: str, calls: _core.Calls
-    ) -> concurrent.futures.Future[str | None]:
+    ) -> concurrent.futures.Future[_Said]:
         """Starts verifier ``index`` on the output and inputs, as JSON text, on
-        a daemon thread and returns its future: the feedback of a rejection or
-        None. ``calls`` stores its calls to a model. Called by the engine.
+        a daemon thread and returns its future, whether the output passes and what
+        the verifier says about it. ``calls`` stores its calls to a model. Called by
+        the engine.
         """
-        future: concurrent.futures.Future[str | None] = concurrent.futures.Future()
+        future: concurrent.futures.Future[_Said] = concurrent.futures.Future()
         threading.Thread(
             target=self._run_verifier,
             args=(future, index, output, inputs, calls),
@@ -2079,7 +2083,7 @@ class _Spec:
 
     def _run_verifier(
         self,
-        future: concurrent.futures.Future[str | None],
+        future: concurrent.futures.Future[_Said],
         index: int,
         output: str,
         inputs: str,
@@ -2089,7 +2093,8 @@ class _Spec:
             return
         try:
             check = _Check(json.loads(output), self.output, json.loads(inputs), calls)
-            future.set_result(self.task.verifiers[index].fn(check))
+            said = self.task.verifiers[index].fn(check)
+            future.set_result((said is None or isinstance(said, Note), said))
         except BaseException as err:
             future.set_exception(err)
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import inspect
+import json
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import timedelta
@@ -52,6 +53,23 @@ class _Check:
         # in pools.
         self.calls = calls
 
+    def earlier(self, last: int, across: Iterable[str]) -> list[Any]:
+        """What the task returned in up to ``last`` earlier runs, newest first and
+        in the shape of its return hint. One that older code returned in another
+        shape is left out."""
+        outputs: list[Any] = json.loads(self.calls.earlier_outputs(last, list(across)))
+        if self.hint is None:
+            return outputs
+        typed = []
+        for output in outputs:
+            with contextlib.suppress(pydantic.ValidationError):
+                typed.append(self.hint.validate_python(output))
+        return typed
+
+    def typed_output(self) -> Any:
+        """The output as the task's return hint describes it."""
+        return self.hint.validate_python(self.output) if self.hint else self.output
+
     @contextlib.contextmanager
     def turn(self, pool: Pool | None) -> Iterator[None]:
         """Holds a slot of ``pool`` for the ``with`` block, if there is one."""
@@ -63,6 +81,10 @@ class _Check:
             yield
         finally:
             turn.leave()
+
+
+class Note(str):
+    """What a verifier that passes an output says about it."""
 
 
 class Verifier:
@@ -86,7 +108,8 @@ class Verifier:
         timeout: float | timedelta = _TIMEOUT,
     ) -> None:
         self.name = name
-        # Returns the feedback of a rejection, or None when the output passes.
+        # Returns the feedback of a rejection, or None or a Note when the output
+        # passes.
         self.fn = fn
         # Goes into the task's cache key, so changing the verifier gives the
         # output a fresh run.
@@ -124,9 +147,11 @@ def _code_hash(fn: Callable[..., Any]) -> str:
 
 
 def check(
-    fn: Callable[[Any], bool],
+    fn: Callable[..., bool],
     message: str | None = None,
     *,
+    earlier: int = 0,
+    across: str | Iterable[str] = (),
     name: str | None = None,
     timeout: float | timedelta = _TIMEOUT,
 ) -> Verifier:
@@ -138,23 +163,84 @@ def check(
     function's name unless given, or ``check`` for a lambda. When ``fn`` takes
     longer than ``timeout``, in seconds or a ``timedelta``, the attempt fails with
     an error.
+
+    With ``earlier`` it is called as ``fn(output, before)``, where ``before`` is a
+    list of what the task returned in up to that many earlier runs, the newest first.
+    They are the runs of the flow that succeeded before the task began in this one,
+    with the same parameters except those that ``across`` names, such as the day.
     """
+    if not isinstance(earlier, int) or isinstance(earlier, bool) or earlier < 0:
+        raise ValueError(f"earlier is how many runs to look at, not {earlier!r}")
+    others = _names(across)
+    if others and not earlier:
+        raise ValueError("across needs earlier, the number of runs to look at")
     if name is None:
         name = "check" if fn.__name__ == "<lambda>" else fn.__name__
     feedback = message or f"check `{name}` failed"
 
     def verdict(check: _Check) -> str | None:
-        output = check.output
-        if check.hint:
-            output = check.hint.validate_python(output)
-        passed = fn(output)
+        before = [check.earlier(earlier, others)] if earlier else []
+        passed = fn(check.typed_output(), *before)
         if not isinstance(passed, bool):
             raise TypeError(
                 f"check `{name}` returned {type(passed).__name__}, not True or False"
             )
         return None if passed else feedback
 
-    return Verifier(name, verdict, _code_hash(fn), timeout=timeout)
+    key = _code_hash(fn)
+    if earlier:
+        key += f" {earlier} {others}"
+    return Verifier(name, verdict, key, timeout=timeout)
+
+
+def usual(
+    number: Callable[[Any], float] | None = None,
+    *,
+    within: float,
+    last: int = 10,
+    at_least: int = 3,
+    across: str | Iterable[str] = (),
+    name: str = "usual",
+) -> Verifier:
+    """A verifier that rejects an output when a number in it is far from its usual
+    value, such as a count of rows that drops by half.
+
+    ``number`` takes the number from the output, as ``len`` does for a list, and
+    without it the output is the number. The usual value is the median of the ``last``
+    runs that succeeded, and ``within`` is how far from it the number may be, as a
+    fraction, so 0.4 for 40%. With fewer than ``at_least`` earlier runs it passes and
+    the verdict says so.
+
+    Only runs with the same parameters are compared, except those that ``across``
+    names, so a flow that gets the day needs ``across="day"``.
+    """
+    others = _names(across)
+    compare = _core.Usual(within, last, at_least)
+
+    def verdict(check: _Check) -> str | None:
+        now = _number(name, number, check.typed_output())
+        before = []
+        for output in check.earlier(last, others):
+            # One that older code returned may not have the number.
+            with contextlib.suppress(Exception):
+                before.append(_number(name, number, output))
+        passed, said = compare.judge(now, before)
+        return Note(said) if passed and said else said
+
+    key = f"{_code_hash(number) if number else ''} {within} {last} {at_least} {others}"
+    return Verifier(name, verdict, key)
+
+
+def _number(name: str, number: Callable[[Any], float] | None, output: Any) -> float:
+    value = output if number is None else number(output)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise TypeError(f"`{name}` needs a number, not {value!r}") from None
+
+
+def _names(across: str | Iterable[str]) -> list[str]:
+    return [across] if isinstance(across, str) else sorted(across)
 
 
 def schema(hint: Any = None) -> Verifier:

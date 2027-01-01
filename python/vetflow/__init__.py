@@ -55,6 +55,7 @@ from vetflow._verify import (
     repair,
     retry,
     schema,
+    usual,
 )
 
 __all__ = [
@@ -112,6 +113,7 @@ __all__ = [
     "serve",
     "shell",
     "task",
+    "usual",
     "verified",
     "wait_for",
     "wait_until",
