@@ -65,7 +65,7 @@ ulid = "3.0.0"
 ureq = { version = "3.5.2", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
 zeroize = "1.9.2"
 # The version with two years of support, which also builds with our oldest Rust.
-wasmtime = { version = "36.0.25", default-features = false, features = ["async", "component-model", "cranelift", "runtime", "std"] }
+wasmtime = { version = "40.0.4", default-features = false, features = ["async", "component-model", "cranelift", "runtime", "std"] }
 wasmtime-wasi = { version = "36.0.25", default-features = false }
 wasmtime-wasi-http = { version = "36.0.25", default-features = false }
 # Same version as [workspace.package]. crates.io needs it to publish the crates.
