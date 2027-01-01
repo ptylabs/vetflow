@@ -110,8 +110,9 @@ def test_the_chapter_shows_what_is_printed(
 
     names = vars(importlib.import_module("news"))
     printed = capfd.readouterr().out
-    any_id = re.compile(r"01[0-9A-Z]{24}")
-    assert any_id.sub("<run>", printed) == any_id.sub("<run>", expected)
+    # The ids and the times are others in each run.
+    varies = re.compile(r"01[0-9A-Z]{24}|\d+\.\d s")
+    assert varies.sub("…", printed) == varies.sub("…", expected)
     *changed, unchanged = others
     for code in changed:
         exec(code, names)
