@@ -47,6 +47,7 @@ mod spawn;
 mod sql;
 mod state;
 mod stats;
+mod status;
 mod store;
 #[cfg(feature = "telemetry")]
 mod telemetry;
@@ -85,6 +86,7 @@ pub use sign::{Doubt, ReasonKey, Request, SignedRequest, Signers, Unproven};
 pub use sql::StoreError;
 pub use state::{RunState, TaskState};
 pub use stats::{FlowStats, Percentiles, TaskStats, UsageStats};
+pub use status::{Attention, FlowStatus, LastRun, Status, Trouble};
 pub use store::{
     Content, Control, HistoryEntry, ProjectProcess, Pruned, RegisteredProject, RunFilter, RunInfo,
     RunSummary, ScheduleEntry, ServedFlow, Store, TaskSnapshot, WorkerEntry, WorkerWait,
