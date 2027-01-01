@@ -110,7 +110,7 @@ impl Engine {
         params: Value,
     ) -> Result<Exec<'f>, Error> {
         let lease = Lease {
-            owner: ulid::Ulid::generate().to_string(),
+            owner: crate::alive::owner(),
             ttl: self.lease,
             renewed_at: now_ms(),
         };

@@ -11,9 +11,7 @@
 //! Limit: Unix only, and for whoever is on the same machine and names the store in
 //! the same way, when it is in a server. Otherwise a request waits for the next poll.
 
-use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,8 +39,9 @@ fn address(store: &Path, run_id: &str) -> Option<PathBuf> {
     Some(folder()?.join(format!("{name}.sock")))
 }
 
+/// A folder that only this user can reach, for what lasts as long as a process.
 #[cfg(unix)]
-fn folder() -> Option<PathBuf> {
+pub(crate) fn folder() -> Option<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
 
     let folder = match std::env::var_os("XDG_RUNTIME_DIR") {
@@ -52,6 +51,12 @@ fn folder() -> Option<PathBuf> {
     let _ = std::fs::DirBuilder::new().mode(0o700).create(&folder);
     let meta = std::fs::symlink_metadata(&folder).ok()?;
     private(&meta).then_some(folder)
+}
+
+/// None is kept where there are no Unix sockets.
+#[cfg(not(unix))]
+pub(crate) fn folder() -> Option<PathBuf> {
+    None
 }
 
 /// Whether only this user can reach what is in the folder. One that someone

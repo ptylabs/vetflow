@@ -12,11 +12,16 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use vetflow_core::{Engine, Error, Flow, RunFilter, RunState, Store, Task, TaskError, is_server};
+use tokio_util::sync::CancellationToken;
+use vetflow_core::{
+    Daemon, Engine, Error, Flow, RunFilter, RunState, Store, Task, TaskError, is_server,
+};
 
 const CHILD_FOLDER: &str = "VETFLOW_CHAOS_FOLDER";
+const COMMAND_FOLDER: &str = "VETFLOW_CHAOS_COMMAND";
 const CHILD_RUN: &str = "VETFLOW_CHAOS_RUN";
-const LEASE: Duration = Duration::from_secs(2);
+/// Longer than the tests, so a run goes on only because its process is known to be dead.
+const LEASE: Duration = Duration::from_secs(600);
 const KILLS: usize = 10;
 const BUSY_EXIT: i32 = 3;
 
@@ -212,8 +217,6 @@ fn kill_until_done(folder: &Path, finished: &[String], rng: &mut Rng, kills: &mu
         if store.exists() {
             assert_eq!(integrity(&store), "ok");
         }
-        // The killed process cannot give its lease back, so it has to lapse.
-        std::thread::sleep(LEASE + Duration::from_millis(300));
     }
 }
 
@@ -339,10 +342,9 @@ fn processes_running_flows_on_one_store_at_once_all_finish() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-#[test]
-fn two_processes_resuming_one_crashed_run_never_both_drive_it() {
-    let folder = new_folder();
-    let mut crashed = start_child(&folder, None);
+/// Starts a run and kills its process halfway through the first tasks. Gives the run.
+fn crash(folder: &Path) -> (Store, String) {
+    let mut crashed = start_child(folder, None);
     while !folder.join("journal").exists() {
         assert!(crashed.try_wait().unwrap().is_none(), "it ended too soon");
         std::thread::sleep(Duration::from_millis(10));
@@ -351,10 +353,43 @@ fn two_processes_resuming_one_crashed_run_never_both_drive_it() {
     std::thread::sleep(Duration::from_millis(500));
     crashed.kill().unwrap();
     crashed.wait().unwrap();
-    std::thread::sleep(LEASE + Duration::from_millis(300));
 
-    let store = Store::open(store_of(&folder)).unwrap();
+    let store = Store::open(store_of(folder)).unwrap();
     let run_id = store.runs(1, RunFilter::default()).unwrap().remove(0).id;
+    (store, run_id)
+}
+
+#[test]
+fn a_daemon_goes_on_at_once_with_the_run_of_a_dead_process() {
+    let folder = new_folder();
+    let (store, run_id) = crash(&folder);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let daemon = Daemon::new(Engine::new(store_of(&folder)).lease(LEASE))
+        .tick(Duration::from_millis(20))
+        .flow(flow(&folder.join("journal")), []);
+    let is_done = async {
+        while store.run_state(&run_id).unwrap() != Some(RunState::Succeeded) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    runtime.block_on(async {
+        tokio::select! {
+            ended = daemon.run(CancellationToken::new()) => panic!("the daemon ended: {ended:?}"),
+            done = tokio::time::timeout(Duration::from_secs(30), is_done) => done.unwrap(),
+        }
+    });
+    check_run(
+        &store,
+        &run_id,
+        &std::fs::read_to_string(folder.join("journal")).unwrap(),
+    );
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn two_processes_resuming_one_crashed_run_never_both_drive_it() {
+    let folder = new_folder();
+    let (store, run_id) = crash(&folder);
     let mut first = start_child(&folder, Some(&run_id));
     let mut second = start_child(&folder, Some(&run_id));
     let codes = [wait(&mut first).code(), wait(&mut second).code()];
@@ -365,5 +400,60 @@ fn two_processes_resuming_one_crashed_run_never_both_drive_it() {
 
     let journal = std::fs::read_to_string(folder.join("journal")).unwrap();
     check_run(&store, &run_id, &journal);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Not a test of its own either. It runs a command until it is killed.
+#[test]
+fn command_child() {
+    let Some(folder) = std::env::var_os(COMMAND_FOLDER).map(PathBuf::from) else {
+        return;
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let engine = Engine::new(store_of(&folder)).lease(LEASE);
+    let _ = runtime.block_on(engine.run(&command_flow(&folder), json!({})));
+}
+
+fn command_flow(folder: &Path) -> Flow {
+    let started = folder.join("started");
+    let command = format!("echo x >> '{}'; sleep 2", started.display());
+    Flow::new("commands").task(Task::shell("dump", command))
+}
+
+/// The process is dead and its command is not, so another one next to it would do the
+/// same work at the same time.
+#[test]
+fn a_run_waits_for_the_command_that_outlived_its_process() {
+    let folder = new_folder();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "command_child", "--test-threads=1"])
+        .env(COMMAND_FOLDER, &folder)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    while !folder.join("started").exists() {
+        assert!(child.try_wait().unwrap().is_none(), "it ended too soon");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let store = Store::open(store_of(&folder)).unwrap();
+    let run_id = store.runs(1, RunFilter::default()).unwrap().remove(0).id;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (engine, flow) = (Engine::new(store_of(&folder)), command_flow(&folder));
+    let resume = || runtime.block_on(engine.resume(&flow, &run_id));
+    assert!(matches!(resume(), Err(Error::RunBusy(_))));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let report = loop {
+        match resume() {
+            Err(Error::RunBusy(_)) => assert!(Instant::now() < deadline, "it is never free"),
+            other => break other.unwrap(),
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(report.state, RunState::Succeeded);
+    let started = std::fs::read_to_string(folder.join("started")).unwrap();
+    assert_eq!(started.lines().count(), 2);
     std::fs::remove_dir_all(&folder).unwrap();
 }

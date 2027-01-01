@@ -1,5 +1,6 @@
 //! The engine behind the `vetflow` crate, which re-exports all of it.
 
+mod alive;
 mod asks;
 mod backfill;
 mod budget;

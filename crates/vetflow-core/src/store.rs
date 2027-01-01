@@ -10,6 +10,7 @@ use crate::sql::{self, Connection, Optional, Row, params};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
+use crate::alive;
 use crate::budget::{self, AttemptUse, Budget, BudgetEntry, CallsOf, Declared, Spent};
 use crate::chain::{self, Break};
 use crate::flow::is_instance;
@@ -1023,6 +1024,30 @@ impl Store {
         owner: &str,
         ttl: Duration,
     ) -> Result<bool, Error> {
+        Ok(self.take_run(run_id, owner, ttl)?
+            || (self.free_the_dead()? && self.take_run(run_id, owner, ttl)?))
+    }
+
+    /// Frees the runs of the processes of this machine that have died, without
+    /// waiting for their leases. Whether there were any.
+    pub(crate) fn free_the_dead(&self) -> Result<bool, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT owner FROM active_runs WHERE owner IS NOT NULL AND lease_until > ?1",
+        )?;
+        let owners = stmt.query_map([now_ms()], |r| r.get::<String>(0))?;
+        let owners = owners.collect::<Result<Vec<_>, _>>()?;
+        let mut were_any = false;
+        for owner in owners.iter().filter(|owner| alive::has_died(owner)) {
+            self.conn.execute(
+                "UPDATE active_runs SET owner = NULL, lease_until = 0 WHERE owner = ?1",
+                [owner],
+            )?;
+            were_any = true;
+        }
+        Ok(were_any)
+    }
+
+    fn take_run(&self, run_id: &str, owner: &str, ttl: Duration) -> Result<bool, Error> {
         let now = now_ms();
         let taken = self.conn.execute(
             "UPDATE active_runs SET owner = ?2, lease_until = ?3

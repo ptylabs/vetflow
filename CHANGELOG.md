@@ -26,6 +26,9 @@ New:
   time already did.
 - The function of `vf.when` can read the parameters of the run, so a task can run only on
   Mondays or only in production.
+- When a process dies, another one on the same machine goes on with its runs at once.
+  Before, it waited up to 30 seconds for their reservation to expire. Between machines,
+  users and containers, and on Windows, it still does.
 
 Changed:
 
