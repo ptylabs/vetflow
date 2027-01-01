@@ -112,6 +112,35 @@ def test_the_invoices_of_the_benchmarks_wait_for_the_file_of_the_day(
     assert (tmp_path / "analysts.txt").read_text().count("\n") == 2
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="its commands are for sh")
+def test_the_trips_of_the_benchmarks_catch_up_and_are_ranked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    monkeypatch.setenv("SOURCE", source.as_uri())
+    monkeypatch.setenv("FOLDER", str(tmp_path))
+    in_vetflow, steps = pipeline("trips", monkeypatch)
+    store = tmp_path / "runs.db"
+
+    def catch_up() -> list[str]:
+        days = ("2026-01-01", "2026-03-31")
+        done = vf.backfill(in_vetflow.trips, *days, every="1mo", store=store)
+        return [month.state for month in done]
+
+    for month in ["2026-01", "2026-03"]:
+        steps.make_trips(source / f"{month}.csv.gz", trips=1_000)
+    assert catch_up() == ["succeeded", "failed", "succeeded"]
+    steps.make_trips(source / "2026-02.csv.gz", trips=1_000)
+    assert catch_up() == ["succeeded"] * 3
+    assert vf.run(in_vetflow.ranking, store=store).ok
+    with closing(sqlite3.connect(tmp_path / "trips.db")) as db:
+        (months,) = db.execute("SELECT count(DISTINCT month) FROM months").fetchone()
+        (zones,) = db.execute("SELECT count(*) FROM ranking").fetchone()
+    assert (months, zones) == (3, 10)
+    assert not list(tmp_path.glob("*.gz")), "the last task removes them"
+
+
 def test_weather_example_takes_its_second_run_from_the_cache(tmp_path: Path) -> None:
     saved = {"WEATHER_SAVED": str(EXAMPLES / "weather")}
 

@@ -10,6 +10,7 @@
 - [Python](quickstart-python.md)
 - [Rust](quickstart-rust.md)
 - [Rust or Python](rust-or-python.md)
+- [Coming from Airflow](from-airflow.md)
 
 # Building blocks
 

@@ -220,10 +220,13 @@ async fn equal_calls_keep_their_order() {
         for _ in 0..3 {
             answers.push(ctx.step("next", (), |_, _| world.ask("next")).await?);
         }
-        let slow = |i: u64| {
+        let slow = |i: usize| {
             let world = world.clone();
             ctx.step("page", (), move |_, _| async move {
-                tokio::time::sleep(Duration::from_millis(60 - 30 * i)).await;
+                // The last one answers first.
+                while world.asked().len() < 5 - i {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
                 world.ask(&format!("page {i}")).await
             })
         };

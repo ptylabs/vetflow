@@ -193,8 +193,8 @@ def summarize(extract: list[Doc], feedback: vf.Feedback) -> Summary:
 
 ## Status
 
-vetflow is young, and its API and store format can still change between versions
-until 1.0. [What a version promises](https://ptylabs.github.io/vetflow/stability.html)
+vetflow is in beta. It is ready to be used and to be told what it lacks, and its API and
+store format can still change between versions until 1.0. [What a version promises](https://ptylabs.github.io/vetflow/stability.html)
 says what stays and for how long, and the
 [changelog](https://github.com/ptylabs/vetflow/blob/main/CHANGELOG.md) what is new. Everything described here works today, and the
 [roadmap](https://github.com/ptylabs/vetflow/milestones) says what is missing for
@@ -213,6 +213,7 @@ the [docs](https://github.com/ptylabs/vetflow/tree/main/docs) folder. Start with
 [Python quick start](https://ptylabs.github.io/vetflow/quickstart-python.html) or the
 [Rust quick start](https://ptylabs.github.io/vetflow/quickstart-rust.html).
 
+- [Coming from Airflow](https://ptylabs.github.io/vetflow/from-airflow.html): what each thing is called here, and how three pipelines do in both.
 - [Tasks](https://ptylabs.github.io/vetflow/tasks.html): what a task is and what it can run.
 - [Scheduler](https://ptylabs.github.io/vetflow/scheduler.html): how flows are ordered, triggered and resumed.
 - [CLI](https://ptylabs.github.io/vetflow/cli.html): inspecting, evaluating, pausing and cancelling runs.

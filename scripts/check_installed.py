@@ -51,9 +51,13 @@ def main() -> None:
         shutil.copytree(ROOT / "python" / "tests", work / "python" / "tests")
         shutil.copytree(ROOT / "examples", work / "examples")
         # The tests run these pipelines too.
-        for pipeline in ["warehouse", "invoices"]:
+        for pipeline in ["warehouse", "invoices", "trips"]:
             folder = Path("benchmarks") / pipeline
             shutil.copytree(ROOT / folder, work / folder)
+        # And the code of this chapter.
+        guide = Path("docs") / "from-airflow.md"
+        (work / "docs").mkdir()
+        shutil.copy(ROOT / guide, work / guide)
         env = {
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",

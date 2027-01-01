@@ -47,6 +47,8 @@ New:
   can read. [Taking a run to your machine](docs/pull.md) says what travels and how.
 - `vetflow remote trust <name> <key>` makes the signatures of someone count without letting
   them in.
+- [Coming from Airflow](docs/from-airflow.md) is a new chapter for people who have DAGs. It
+  says how to do here what each of them achieves, and what has no equal.
 - When a process dies, another one on the same machine goes on with its runs at once.
   Before, it waited up to 30 seconds for their reservation to expire. Between machines,
   users and containers, and on Windows, it still does.

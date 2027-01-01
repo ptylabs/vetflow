@@ -14,7 +14,7 @@ dynamic = ["version"]
 dependencies = ["pydantic>=2.7,<3"]
 keywords = ["orchestration", "workflow", "pipeline", "durable-execution", "etl", "llm", "agents"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Rust",
