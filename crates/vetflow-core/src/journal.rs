@@ -18,6 +18,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
 use crate::budget::Accounts;
+use crate::preview::Gate;
 use crate::replay::Replaying;
 use crate::secret::{redact_text, redact_value};
 use crate::store::{MAX_NESTING, millis, now_ms, too_deep};
@@ -86,13 +87,15 @@ pub struct Journal {
     pub(crate) node: usize,
     pub(crate) attempt: u32,
     /// The verifier that makes the calls, `None` for the body.
-    pub(crate) verifier: Option<String>,
+    pub(crate) verifier: Option<Arc<str>>,
     pub(crate) secrets: Vec<Arc<Secret>>,
     /// The answers that earlier attempts left, or the run being replayed. A
     /// call that only failed there has its error.
     pub(crate) recorded: Arc<HashMap<Call, Result<Value, String>>>,
     /// Set in a replay that makes no calls.
     pub(crate) replay: Option<Arc<Replaying>>,
+    /// Set in a preview, which makes no call that was not shown before.
+    pub(crate) gate: Option<Arc<Gate>>,
     /// How many times this attempt has made each call, by step and request.
     pub(crate) made: Arc<Mutex<HashMap<(String, String), u32>>>,
     pub(crate) accounts: Accounts,
@@ -116,6 +119,17 @@ impl Journal {
     /// Limit: names are metadata, readable without the master key, so a name
     /// must not hold private data.
     pub fn begin(&self, name: &str, request: impl Serialize) -> Result<Step, TaskError> {
+        self.begin_typed(name, request, None)
+    }
+
+    /// Like [`Journal::begin`] for a call whose answer has to be a `returns`, the name
+    /// of a type that a preview shows.
+    pub fn begin_typed(
+        &self,
+        name: &str,
+        request: impl Serialize,
+        returns: Option<&str>,
+    ) -> Result<Step, TaskError> {
         if name.is_empty() {
             return Err(TaskError::fatal("a step needs a name"));
         }
@@ -155,6 +169,9 @@ impl Journal {
             let message = replay.diverge(self.node, &call, &self.recorded);
             return Err(TaskError::fatal(message));
         }
+        if let Some(gate) = &self.gate {
+            gate.pass(&call, returns)?;
+        }
         self.accounts.take_step()?;
         Ok(Step::New(OpenStep {
             journal: self.clone(),
@@ -178,7 +195,7 @@ impl Journal {
         F: FnOnce(R, StepCtx) -> Fut,
         Fut: Future<Output = Result<T, TaskError>>,
     {
-        let step = match self.begin(name, &request)? {
+        let step = match self.begin_typed(name, &request, Some(std::any::type_name::<T>()))? {
             Step::Recorded(answer) => {
                 return T::deserialize(answer).map_err(|err| {
                     TaskError::fatal(format!(

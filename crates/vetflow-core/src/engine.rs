@@ -25,6 +25,7 @@ use crate::flow::{Plan, Retry, RunIf, TaskCtx, TaskError, is_instance, panic_mes
 use crate::hooks;
 use crate::journal::{Journal, SaveStep};
 use crate::logs::{LogLine, Logger};
+use crate::preview::{Gate, MadeCall, Preview, PreviewedCall, Previewing};
 use crate::replay::{CACHE_HIT, Replaying, declared};
 use crate::secret::{redact_text, redact_value};
 use crate::spawn::{Request, too_many};
@@ -35,9 +36,9 @@ use crate::verify::NewVerdict;
 use crate::wake::{Doorbell, rung};
 use crate::workers::{Placed, WantedTask, freed};
 use crate::{
-    Budget, EarlierRuns, Error, Flow, HistoryEntry, Map, OnReject, Replay, RunState, Secret,
-    SecretRef, Spawner, Store, Task, TaskState, Turns, Verdict, VerifyCtx, WaitFor, WaitUntil,
-    Workers,
+    Budget, BudgetEntry, EarlierRuns, Error, Flow, HistoryEntry, Map, OnReject, Replay, RunState,
+    Secret, SecretRef, Spawner, Store, Task, TaskState, Turns, Verdict, VerifyCtx, WaitFor,
+    WaitUntil, Workers,
 };
 
 const SCHEDULER: Actor<'static> = Actor::named("scheduler");
@@ -131,7 +132,7 @@ impl Engine {
         flow.plan()?;
         let mut store = Store::open(&self.store_path)?;
         let run_id = store.create_run(&flow.project, &flow.name, &params, None)?;
-        self.resume_in(store, flow, &run_id, None).await
+        self.resume_in(store, flow, &run_id, Drive::ToTheEnd).await
     }
 
     /// Runs the finished run `run_id` again as a new one, whose steps are
@@ -155,7 +156,98 @@ impl Engine {
             starts_at(flow, from)?;
         }
         let id = store.replay(run_id, &replay)?;
-        self.resume_in(store, flow, &id, None).await
+        self.resume_in(store, flow, &id, Drive::ToTheEnd).await
+    }
+
+    /// Starts a run that stops before every call it would make with
+    /// [`TaskCtx::step`](crate::TaskCtx::step), and tells what each one would send.
+    /// It goes as far as it can without an answer, and its run stays `paused`, where
+    /// no daemon goes on with it.
+    ///
+    /// ```no_run
+    /// # use vetflow_core::{Engine, Error, Flow};
+    /// # async fn look(engine: Engine, flow: Flow) -> Result<(), Error> {
+    /// let preview = engine.preview(&flow, serde_json::json!({})).await?;
+    /// for call in &preview.calls {
+    ///     println!("{} sends {}", call.task, call.request);
+    /// }
+    /// let run_id = &preview.report.run_id;
+    /// engine.preview_on(&flow, run_id, &preview.calls).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Limit: what a body does outside its steps does happen, and happens again each
+    /// time that the preview goes on.
+    pub async fn preview(&self, flow: &Flow, params: Value) -> Result<Preview, Error> {
+        flow.plan()?;
+        let mut store = Store::open(&self.store_path)?;
+        let run_id = self.create_paused(&mut store, flow, &params)?;
+        self.preview_in(store, flow, &run_id, &[]).await
+    }
+
+    /// Goes on with the preview `run_id` and makes `calls`, which are some of those
+    /// that it showed. It stops before the next ones, and before any that is no longer
+    /// the same as the one shown.
+    pub async fn preview_on(
+        &self,
+        flow: &Flow,
+        run_id: &str,
+        calls: &[PreviewedCall],
+    ) -> Result<Preview, Error> {
+        flow.plan()?;
+        let store = Store::open(&self.store_path)?;
+        self.preview_in(store, flow, run_id, calls).await
+    }
+
+    /// Ends the preview `run_id` by running what is left of it, with every call.
+    pub async fn preview_rest(&self, flow: &Flow, run_id: &str) -> Result<RunReport, Error> {
+        flow.plan()?;
+        let store = Store::open(&self.store_path)?;
+        self.resume_in(store, flow, run_id, Drive::RestOfPreview)
+            .await
+    }
+
+    async fn preview_in(
+        &self,
+        store: Store,
+        flow: &Flow,
+        run_id: &str,
+        calls: &[PreviewedCall],
+    ) -> Result<Preview, Error> {
+        let previewing = Arc::new(Previewing::new(calls));
+        let drive = Drive::Preview(Arc::clone(&previewing));
+        let report = self.resume_in(store, flow, run_id, drive).await?;
+        let (calls, made) = previewing.take_shown();
+        Ok(Preview {
+            report,
+            calls,
+            made,
+        })
+    }
+
+    /// A new run that is `paused` from the first moment, so that no daemon takes it.
+    fn create_paused(
+        &self,
+        store: &mut Store,
+        flow: &Flow,
+        params: &Value,
+    ) -> Result<String, Error> {
+        let owner = crate::alive::owner();
+        store.begin()?;
+        let created = store
+            .create_run(&flow.project, &flow.name, params, None)
+            .and_then(|run_id| {
+                store.claim_run(&run_id, &owner, self.lease)?;
+                store.record(&paused_to_preview(&run_id), &owner)?;
+                store.release_run(&run_id, &owner)?;
+                store.commit()?;
+                Ok(run_id)
+            });
+        if created.is_err() {
+            store.roll_back();
+        }
+        created
     }
 
     /// Continues a run interrupted by a crash or shutdown. Finished tasks keep
@@ -163,7 +255,7 @@ impl Engine {
     /// A run that waits for a person comes back as `waiting` at once, until
     /// a decision arrives.
     pub async fn resume(&self, flow: &Flow, run_id: &str) -> Result<RunReport, Error> {
-        self.resume_by(flow, run_id, None).await
+        self.resume_by(flow, run_id, Drive::ToTheEnd).await
     }
 
     /// Like [`Engine::resume`] for a daemon, whose shutdown leaves the run unfinished
@@ -175,31 +267,25 @@ impl Engine {
         run_id: &str,
         shutdown: Shutdown,
     ) -> Result<RunReport, Error> {
-        self.resume_by(flow, run_id, Some(shutdown)).await
+        self.resume_by(flow, run_id, Drive::ByDaemon(shutdown))
+            .await
     }
 
-    async fn resume_by(
-        &self,
-        flow: &Flow,
-        run_id: &str,
-        daemon: Option<Shutdown>,
-    ) -> Result<RunReport, Error> {
+    async fn resume_by(&self, flow: &Flow, run_id: &str, drive: Drive) -> Result<RunReport, Error> {
         // A flow that cannot run is refused without touching the store.
         flow.plan()?;
         let store = Store::open(&self.store_path)?;
-        self.resume_in(store, flow, run_id, daemon).await
+        self.resume_in(store, flow, run_id, drive).await
     }
 
-    /// `daemon` is the shutdown of the daemon that resumes it, if one does.
     async fn resume_in(
         &self,
         store: Store,
         flow: &Flow,
         run_id: &str,
-        daemon: Option<Shutdown>,
+        drive: Drive,
     ) -> Result<RunReport, Error> {
-        let by_daemon = daemon.is_some();
-        let shutdown = daemon.unwrap_or_else(Shutdown::never);
+        let by_daemon = matches!(drive, Drive::ByDaemon(_));
         let plan = flow.plan()?;
         belongs_to(&store, run_id, flow)?;
         if let Some(state) = store.run_state(run_id)?.filter(|s| s.is_terminal()) {
@@ -210,6 +296,25 @@ impl Engine {
         exec.by_daemon = by_daemon;
         // Read only once the run is ours, so nobody can still be changing it.
         let run_state = exec.store.run_state(run_id)?;
+        let was_paused = run_state == Some(RunState::Paused);
+        let goes_on = match drive {
+            Drive::RestOfPreview => true,
+            Drive::Preview(_) => false,
+            Drive::ToTheEnd | Drive::ByDaemon(_) => !was_paused,
+        };
+        let shutdown = match drive {
+            Drive::ByDaemon(shutdown) => shutdown,
+            Drive::ToTheEnd | Drive::RestOfPreview => Shutdown::never(),
+            Drive::Preview(previewing) => {
+                // It is paused all the time, or a daemon would go on if this process died.
+                if !was_paused {
+                    let paused = paused_to_preview(run_id);
+                    exec.store.record(&paused, &exec.lease.owner)?;
+                }
+                exec.preview = Some(previewing);
+                Shutdown::never()
+            }
+        };
         let mut snapshot = exec.store.task_states(run_id)?;
         if snapshot.is_empty() && exec.copy_replayed()? {
             snapshot = exec.store.task_states(run_id)?;
@@ -231,7 +336,7 @@ impl Engine {
         exec.restore_spawned(&history)?;
         exec.restore_admitted(&history);
         // Recorded as running again only once something moves.
-        exec.waiting = run_state == Some(RunState::Waiting);
+        exec.waiting = run_state == Some(RunState::Waiting) && exec.preview.is_none();
         for snap in snapshot {
             let i = *exec.plan.index.get(&snap.task).ok_or_else(|| {
                 Error::InvalidFlow(format!(
@@ -340,12 +445,35 @@ impl Engine {
                 exec.nodes[i].tolerated = exec.explain(&exec.unsuccessful(i), &history);
             }
         }
-        if run_state == Some(RunState::Paused) {
-            exec.paused = true;
+        if !goes_on {
+            exec.paused = exec.preview.is_none();
         } else if run_state != Some(RunState::Waiting) {
             exec.record_run(RunState::Running, Some("resumed"), SCHEDULER)?;
         }
         exec.drive_and_tell(shutdown).await
+    }
+}
+
+/// Who drives a run, and how far.
+enum Drive {
+    ToTheEnd,
+    ByDaemon(Shutdown),
+    /// Up to the calls that nobody has seen yet.
+    Preview(Arc<Previewing>),
+    /// To the end, for a run that a preview left paused.
+    RestOfPreview,
+}
+
+fn paused_to_preview(run_id: &str) -> Transition<'_> {
+    Transition {
+        run_id,
+        task: None,
+        attempt: 0,
+        state: RunState::Paused.as_str(),
+        reason: Some("preview"),
+        actor: SCHEDULER,
+        output: None,
+        labels: &[],
     }
 }
 
@@ -656,6 +784,10 @@ struct Exec<'f> {
     earlier: Vec<AttemptUse>,
     /// For a replay, the run it takes its answers from.
     replay: Option<Arc<Replaying>>,
+    /// For a preview, what it may do and what it shows.
+    preview: Option<Arc<Previewing>>,
+    /// The tasks that a preview stopped before a call.
+    held: HashSet<usize>,
     /// The other machines that run tasks of this process.
     workers: Option<Workers>,
     /// Cancelled once what the current turn wrote is stored, which is when the bodies
@@ -744,6 +876,8 @@ impl<'f> Exec<'f> {
             accounts: HashMap::new(),
             earlier: Vec::new(),
             replay: None,
+            preview: None,
+            held: HashSet::new(),
             workers: None,
             waits_for_worker: HashMap::new(),
             turn_stored: CancellationToken::new(),
@@ -898,6 +1032,14 @@ impl<'f> Exec<'f> {
             secrets: Vec::new(),
             recorded: Arc::new(recorded),
             replay,
+            gate: self.preview.clone().map(|previewing| {
+                let task = self.nodes[i].name.clone();
+                Arc::new(Gate {
+                    node: i,
+                    task,
+                    previewing,
+                })
+            }),
             made: Arc::default(),
             accounts: self.accounts_for(i),
             asks: self.nodes[i].task.asks.is_some(),
@@ -1049,6 +1191,10 @@ impl<'f> Exec<'f> {
                 // Nothing runs, so the run is left to whoever moves it on
                 // next and the process is free.
                 if self.paused {
+                    return Ok(self.report(RunState::Paused));
+                }
+                // Going on takes someone who has looked at what it shows.
+                if self.preview.is_some() && (!self.held.is_empty() || self.only_waiting()) {
                     return Ok(self.report(RunState::Paused));
                 }
                 if self.only_waiting() && !self.stays_to_ask(stopping) {
@@ -1596,6 +1742,9 @@ impl<'f> Exec<'f> {
                 continue;
             }
             pos += 1;
+            if self.held.contains(&i) {
+                continue;
+            }
             if let (Some(inner), Slot::Pending { next_attempt, .. }) = (&task.inner, &self.slots[i])
             {
                 let attempt = *next_attempt;
@@ -2797,7 +2946,7 @@ impl<'f> Exec<'f> {
                     inputs: Arc::clone(&inputs),
                     params: Arc::clone(&params),
                     journal: Journal {
-                        verifier: Some(verifier.name.clone()),
+                        verifier: Some(verifier.name.as_str().into()),
                         ..journal.clone()
                     },
                     turns: of_verifiers.clone(),
@@ -2951,6 +3100,12 @@ impl<'f> Exec<'f> {
             },
             None => outcome,
         };
+        let (outcome, stop) = match self.hold_for_preview(i) {
+            Some(cause) if !matches!(stop, Some(Stop::Cancel(_))) => {
+                (Outcome::Stopped, Some(Stop::Pause(cause)))
+            }
+            _ => (outcome, stop),
+        };
         let outcome = match (outcome, &self.nodes[i].task.asks) {
             (Outcome::NotReady, Some(wait)) => {
                 let (name, every) = (&self.nodes[i].name, wait.every);
@@ -3062,6 +3217,44 @@ impl<'f> Exec<'f> {
             self.abort_run(i, SCHEDULER, &why)?;
         }
         Ok(())
+    }
+
+    /// Shows the calls that task `i` was stopped before in a preview, and keeps it from
+    /// starting again. Gives why, or `None` when it was not stopped.
+    fn hold_for_preview(&mut self, i: usize) -> Option<Cause> {
+        let previewing = self.preview.clone()?;
+        let stopped = previewing.take_stopped(i);
+        let (first, _) = stopped.first()?;
+        let why = format!("the preview stops before step `{}`", first.step);
+        for (call, returns) in stopped {
+            previewing.show(PreviewedCall {
+                task: self.nodes[i].name.clone(),
+                // It was text a moment ago, so it is always JSON.
+                request: serde_json::from_str(&call.request).unwrap_or_default(),
+                step: call.step,
+                returns,
+                budgets: self.budgets_of(i),
+                nth: call.nth,
+            });
+        }
+        self.held.insert(i);
+        Some(Cause::new(SCHEDULER, &why))
+    }
+
+    /// The budgets that count for task `i`, with what is used of each.
+    fn budgets_of(&self, i: usize) -> Vec<BudgetEntry> {
+        let flows = self.flows_around(i).map(Some);
+        let owners = std::iter::once(Some(i)).chain(flows).chain([None]);
+        owners
+            .filter_map(|owner| {
+                let account = self.accounts.get(&owner)?;
+                Some(BudgetEntry {
+                    task: owner.map(|owner| self.nodes[owner].name.clone()),
+                    limits: account.limits(),
+                    used: account.used(),
+                })
+            })
+            .collect()
     }
 
     /// Tells in the history that task `i` asks, which it does when its question gets an
@@ -3561,6 +3754,15 @@ impl<'f> Exec<'f> {
         self.store
             .add_step(&self.run_id, task, &save.step, &self.lease.owner)?;
         self.steps_to_tell.push(save.stored);
+        if let Some(previewing) = &self.preview {
+            previewing.show_made(MadeCall {
+                task: task.clone(),
+                step: save.step.call.step,
+                answer: save.step.result,
+                usage: save.step.usage,
+                took_ms: save.step.took_ms,
+            });
+        }
         Ok(())
     }
 

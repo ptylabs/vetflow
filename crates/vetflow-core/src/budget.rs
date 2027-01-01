@@ -331,6 +331,19 @@ impl Account {
         TaskError::over_budget(format!("{} used up its budget of {what}", self.owner))
     }
 
+    pub fn limits(&self) -> Budget {
+        self.limits
+    }
+
+    /// What is used of it up to now.
+    pub fn used(&self) -> Spent {
+        let state = self.state();
+        Spent {
+            time_ms: millis(state.time()),
+            ..state.spent
+        }
+    }
+
     fn time_left(&self) -> Option<Duration> {
         let limit = self.limits.time?;
         Some(limit.saturating_sub(self.state().time()))

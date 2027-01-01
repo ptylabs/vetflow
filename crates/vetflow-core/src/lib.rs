@@ -28,6 +28,7 @@ mod pack;
 mod pool;
 #[cfg(feature = "postgres")]
 mod postgres;
+mod preview;
 mod process;
 #[cfg(target_os = "linux")]
 mod proxy;
@@ -76,6 +77,7 @@ pub use location::{default_store, older_default_stores, user_folder};
 pub use logs::LogEntry;
 pub use pack::{Pulled, RunCopy};
 pub use pool::{Pool, PoolWait, Turn};
+pub use preview::{MadeCall, Preview, PreviewedCall};
 pub use process::{Allow, Process};
 pub use replay::{Replay, ReplayInfo};
 pub use schedule::{After, Outcome, Overlap, Schedule};
