@@ -36,6 +36,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | [Schedules that end](scheduler.md#schedules-that-end) | `until`, `max_runs`, `until_succeeded` and `ctx.end_schedule` | The same |
 | [Backfills](scheduler.md#backfills) over past dates | `Engine::backfill` | `vf.backfill` |
 | [Hooks](hooks.md) when a run ends or waits for a person | `Flow::on_success`, `Flow::on_failure` and `Flow::on_waiting` | The same options on the flow, and `vf.webhook` |
+| [Hearing that a flow is late](hooks.md#a-flow-that-did-not-run-or-takes-too-long) | `Flow::succeeds_every`, `Flow::takes_at_most` and `Flow::on_late` | The same options on the flow |
 | Secrets from the environment, a file or the OS keyring | Yes | Yes |
 | [Labels on data](labels.md) and policies on where it may go | `labels`, `removes`, `sends_to`, `Flow::policy` | The same options on the task, `policies` with `vf.deny` |
 | Task logs | `ctx.log` | `vf.log` |

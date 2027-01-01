@@ -48,6 +48,8 @@ The rest says what is going on now, and empties by itself.
 | `active_runs` | A run that has not ended, with the process that has it and until when |
 | `pool_slots`, `pool_starts` and `pool_waits` | A task that has a place in a pool, started in one or waits for it |
 | `event_waits` | A task that waits for an event |
+| `expected_flows` | A flow that has to succeed every so often, and when it last did |
+| `slow_runs` | A run that takes longer than its flow says, until somebody is told that it ended |
 | `asks` | A task that asks from time to time whether something is ready |
 | `worker_waits` | A task that waits for a worker |
 | `workers` | A machine that has connected to a daemon to run its tasks |

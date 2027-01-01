@@ -31,6 +31,12 @@ New:
   Rust. A check can look at earlier outputs by itself with `earlier=`, and a verifier in
   Rust with `check.earlier`. [Comparing with earlier
   runs](docs/verification.md#comparing-with-earlier-runs) explains which ones count.
+- A flow can say how often it has to succeed, with `succeeds_every`, and how long a run may
+  take, with `takes_at_most`. When that does not hold, the daemon calls `on_late` once, and
+  again when it is over. [Hearing about a run](docs/hooks.md) has the details. They are
+  methods of `Flow` in Rust and work in manifests too.
+- `vetflow schedules` counts the times that a schedule started no run because one was still
+  going, which only the log of the daemon said.
 - When a process dies, another one on the same machine goes on with its runs at once.
   Before, it waited up to 30 seconds for their reservation to expire. Between machines,
   users and containers, and on Windows, it still does.

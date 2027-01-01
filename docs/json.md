@@ -147,6 +147,9 @@ A list with these.
 | `succeeded` | number | How many of them succeeded |
 | `ended_at` | number or null | When the schedule ended |
 | `ended_why` | text or null | Why |
+| `skipped` | number | How many times it started no run because one was still going |
+| `skipped_at` | number or null | When that last happened |
+| `skipped_for` | text or null | The run that was going then |
 
 ### vetflow workers
 
