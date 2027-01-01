@@ -35,6 +35,7 @@
 - [Watching and steering runs](cli.md)
 - [The output of --json](json.md)
 - [From another machine](remote.md)
+- [Taking a run to your machine](pull.md)
 - [Tasks on another machine](workers.md)
 
 # Building an ETL

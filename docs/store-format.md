@@ -27,6 +27,7 @@ until the run is pruned.
 | `budgets` | What a task or a run could use at most |
 | `dependencies` | A task that another one comes after |
 | `run_keys` | The key that opens the content of a run |
+| `run_copies` | A copy of a run that someone took to another machine |
 
 These belong to the whole store.
 
@@ -82,7 +83,10 @@ place it was made for.
 Events belong to no run, so their key is derived from the one in `store_keys` with BLAKE3
 and the context `vetflow 2026-12-26 events`.
 
-The id of an output is the BLAKE3 hash of its JSON, keyed with the one in `store_keys`.
+The id of an output is the BLAKE3 hash of its JSON, keyed with the one in `store_keys`. In
+a run that was [pulled from another machine](pull.md), which is one with `runs.pulled_from`,
+it is keyed with the one of that store, which stayed there. Its rows are as they were on
+that machine, still sealed with the same key, and only the numbers that join them are others.
 
 ## The chain
 

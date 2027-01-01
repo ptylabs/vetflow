@@ -112,6 +112,13 @@ read there.
   write-ahead log and backups. A cache entry that pointed at the run becomes a
   miss.
 
+A run that someone [takes to another machine](pull.md) goes with its data key, sealed for
+the key of that person, and with its content as it is stored. That key opens this run and
+no other. The store that receives it seals it with its own master key, and the master key
+and the blob-id key of the first store never leave it. Sealing the content again with a
+new key would break the hash chain, which covers the sealed bytes, and the signatures
+with it.
+
 What it does not protect against. When the key sits in the file next to the
 store, anyone who copies the whole folder has both, so on a machine without a
 keyring the protection is only as good as the permissions of that folder. A
@@ -236,6 +243,12 @@ first one.
 | Runner | `process` or `container` task | Engine | Engine key per run; task proves itself with an attempt token |
 | Remote | `vetflow --host` | `vetflow remote serve` | One per user, each known beforehand by the other side |
 | Worker | `vf.work` | `vf.serve` with `workers` | One per user, each known beforehand by the other side |
+
+A run in a file has no one to answer, so `vetflow pack` uses the one-way pattern `X` of
+the same framework. The file is encrypted for the key of who receives it, and proves
+which key packed it. Whoever steals the identity of the receiver can also read the files
+that were packed for it before, since there is no ephemeral key on that side.
+`vetflow pull` sends the same inside the channel of `--host`, which does have one.
 
 Runner handshake:
 

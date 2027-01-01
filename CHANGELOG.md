@@ -37,6 +37,12 @@ New:
   methods of `Flow` in Rust and work in manifests too.
 - `vetflow schedules` counts the times that a schedule started no run because one was still
   going, which only the log of the daemon said.
+- `vetflow --host prod pull 01M9WETP` brings a finished run from another machine with its
+  params, outputs, logs and steps, to read it, verify it and replay it with the code you are
+  fixing. `vetflow pack` and `vetflow unpack` do the same with a file that only one person
+  can read. [Taking a run to your machine](docs/pull.md) says what travels and how.
+- `vetflow remote trust <name> <key>` makes the signatures of someone count without letting
+  them in.
 - When a process dies, another one on the same machine goes on with its runs at once.
   Before, it waited up to 30 seconds for their reservation to expire. Between machines,
   users and containers, and on Windows, it still does.

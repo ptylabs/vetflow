@@ -479,8 +479,8 @@ RUN                         HISTORY   PROBLEM
 ```
 
 That is what you see on a copy of a store from another machine until you know the key of
-its owner. `vetflow remote` prints it there, and `vetflow remote allow <name> <key>
---role viewer` makes it known here. The keys that count are in the file `signers`, next
+its owner. `vetflow remote` prints it there, and `vetflow remote trust <name> <key>`
+makes it known here without letting them in. The keys that count are in the file `signers`, next
 to the default store. A key stays there after `vetflow remote deny`, and also your own
 when you replace it, since what it signed before still counts. If a key was stolen, take
 its line out of the file.
@@ -544,6 +544,9 @@ vetflow retry <run>/<task>                  # re-run it and what depends on it
 vetflow replay <run> [--from <task>] [--live]  # run it again with its recorded answers
 vetflow approve <run>/<task>                # accept the output of a waiting task
 vetflow reject <run>/<task> --reason "..."  # turn it down, the reason is the feedback
+vetflow --host NAME pull <run>              # bring a finished run from another machine
+vetflow pack <run> --for KEY > <file>       # the same in a file that only one person can read
+vetflow unpack <file>                       # take a run from such a file
 vetflow prune --older-than 30d [--dry-run]  # delete old finished runs
 vetflow shred <run>                         # destroy the content of a finished run for good
 vetflow verify <run> | --all                # check that histories were not changed
