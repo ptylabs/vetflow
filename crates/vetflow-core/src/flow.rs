@@ -462,6 +462,8 @@ pub struct Task {
     pub(crate) secrets: BTreeMap<String, SecretRef>,
     pub(crate) run_if: RunIf,
     pub(crate) verifiers: Vec<Verifier>,
+    /// What is wrong with one of them, if something is.
+    pub(crate) unfit_verifier: Option<String>,
     pub(crate) on_reject: OnReject,
     /// Who has to approve its outputs, if anyone.
     pub(crate) approval: Option<String>,
@@ -509,6 +511,7 @@ impl Task {
             secrets: BTreeMap::new(),
             run_if: RunIf::AllSucceeded,
             verifiers: Vec::new(),
+            unfit_verifier: None,
             on_reject: OnReject::default(),
             approval: None,
             map: None,
@@ -1366,6 +1369,9 @@ impl Flow {
         }
         for task in &self.tasks {
             let name = &task.name;
+            if let Some(why) = &task.unfit_verifier {
+                return invalid(format!("task `{}` has {why}", task.name));
+            }
             if let Some(why) = task.budget.as_ref().and_then(Budget::unfit) {
                 return invalid(format!("task `{name}` has {why}"));
             }

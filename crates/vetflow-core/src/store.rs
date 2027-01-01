@@ -2695,10 +2695,7 @@ impl Store {
         task: &str,
     ) -> Result<Option<String>, Error> {
         let params = self.params(run_id)?;
-        let mut original = run_id.to_owned();
-        while let Some(replay) = self.run_info(&original)?.replay {
-            original = replay.run;
-        }
+        let original = self.original_of(run_id)?;
         let mut stmt = self.conn.prepare(
             "SELECT r.id FROM runs r JOIN runs this ON this.id = ?1
              WHERE r.project = this.project AND r.flow = this.flow AND r.id < this.id
@@ -2721,6 +2718,73 @@ impl Store {
             }
         }
         Ok(None)
+    }
+
+    /// The run that `run_id` replays, or itself.
+    fn original_of(&self, run_id: &str) -> Result<String, Error> {
+        let mut original = run_id.to_owned();
+        while let Some(replay) = self.run_info(&original)?.replay {
+            original = replay.run;
+        }
+        Ok(original)
+    }
+
+    /// The runs whose output of `task` counts as an earlier one for `run_id`, up to
+    /// `last` of them and the newest first. See [`crate::VerifyCtx::earlier`].
+    pub(crate) fn accepted_before(
+        &self,
+        run_id: &str,
+        task: &str,
+        last: usize,
+        across: &[String],
+    ) -> Result<Vec<String>, Error> {
+        let without = |mut params: Value| {
+            if let Value::Object(params) = &mut params {
+                params.retain(|name, _| !across.contains(name));
+            }
+            params
+        };
+        let params = without(self.params(run_id)?);
+        let original = self.original_of(run_id)?;
+        // A replay may reach a task that its run never did, and then it counts from
+        // the beginning of that run.
+        let began: i64 = self.conn.query_row(
+            "SELECT COALESCE(
+                (SELECT MIN(at) FROM transitions
+                 WHERE run_id = ?1 AND task = ?2 AND state = ?3),
+                (SELECT created_at FROM runs WHERE id = ?1))",
+            [original.as_str(), task, TaskState::Running.as_str()],
+            |r| r.get(0),
+        )?;
+        let mut stmt = self.conn.prepare(
+            "SELECT r.id FROM runs r JOIN runs this ON this.id = ?1
+             WHERE r.project = this.project AND r.flow = this.flow AND r.id <> this.id
+               AND r.replay_of IS NULL AND r.created_at <= ?3
+               AND (SELECT CASE WHEN at <= ?3 THEN state END FROM transitions
+                    WHERE run_id = r.id AND task IS NULL ORDER BY seq DESC LIMIT 1) = ?2
+             ORDER BY r.id DESC",
+        )?;
+        let earlier = stmt.query_map(
+            params![original, RunState::Succeeded.as_str(), began],
+            |r| r.get::<String>(0),
+        )?;
+        let mut accepted = Vec::new();
+        for id in earlier {
+            if accepted.len() == last {
+                break;
+            }
+            let id = id?;
+            match self.params(&id) {
+                Ok(other) if without(other.clone()) == params => {
+                    if self.last_output(&id, task)?.is_some() {
+                        accepted.push(id);
+                    }
+                }
+                Ok(_) | Err(Error::RunKeyGone(_) | Error::Decrypt) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(accepted)
     }
 
     /// The id of the output of `task`, `None` unless it succeeded.
@@ -3555,7 +3619,9 @@ fn append(
         .iter()
         .map(|v| match &v.verdict {
             Verdict::Pass => Ok(None),
-            Verdict::Reject(feedback) => seal_text(key, Some(feedback), FEEDBACK_CONTEXT),
+            Verdict::Note(feedback) | Verdict::Reject(feedback) => {
+                seal_text(key, Some(feedback), FEEDBACK_CONTEXT)
+            }
         })
         .collect::<Result<_, Error>>()?;
     let records: Vec<chain::VerdictRecord<'_>> = verdicts
@@ -3565,7 +3631,7 @@ fn append(
             task,
             attempt: t.attempt,
             verifier: &v.verifier,
-            passed: v.verdict == Verdict::Pass,
+            passed: v.verdict.passes(),
             feedback: feedback.as_deref(),
             took_ms: v.took_ms,
             at,

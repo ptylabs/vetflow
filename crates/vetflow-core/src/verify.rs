@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::TaskError;
 use crate::budget::Accounts;
+use crate::earlier::EarlierRuns;
 use crate::journal::{Journal, StepCtx};
 use crate::pool::{Pool, Turn, Turns};
 
@@ -21,8 +22,16 @@ use crate::pool::{Pool, Turn, Turns};
 #[non_exhaustive]
 pub enum Verdict {
     Pass,
+    /// Passes, with something worth keeping next to the verdict.
+    Note(String),
     /// Rejected, with feedback that says what is wrong.
     Reject(String),
+}
+
+impl Verdict {
+    pub(crate) fn passes(&self) -> bool {
+        !matches!(self, Self::Reject(_))
+    }
 }
 
 /// What a verifier receives: the output and what the attempt that made it
@@ -36,9 +45,31 @@ pub struct VerifyCtx {
     pub params: Arc<Value>,
     pub(crate) journal: Journal,
     pub(crate) turns: Turns,
+    pub(crate) earlier: EarlierRuns,
 }
 
 impl VerifyCtx {
+    /// What this task returned in up to `last` earlier runs, the newest first. They
+    /// are the runs of the flow that succeeded before the task began in this one,
+    /// with the same params except those that `across` names, such as the day. A
+    /// replay gets what the run it replays got, as long as those runs are kept.
+    ///
+    /// Limit: params are encrypted, so it opens those of each earlier run until it
+    /// has enough, which is slow after thousands of runs with others.
+    pub async fn earlier(&self, last: usize, across: &[&str]) -> Result<Vec<Value>, TaskError> {
+        let (earlier, run_id, task) =
+            (self.earlier.clone(), self.run_id.clone(), self.task.clone());
+        let across: Vec<String> = across.iter().map(|&name| name.to_owned()).collect();
+        let read = move || earlier.accepted_before(&run_id, &task, last, &across);
+        tokio::task::spawn_blocking(read).await?
+    }
+
+    /// A copy of what reads other runs, for code that runs apart from the verifier.
+    #[doc(hidden)]
+    pub fn earlier_runs(&self) -> EarlierRuns {
+        self.earlier.clone()
+    }
+
     /// Makes a call to the outside world once, like [`TaskCtx::step`]. It is
     /// stored among the steps of the task as `<verifier>/<name>`, counts
     /// against the same [budget](crate::Budget), and is answered from the
