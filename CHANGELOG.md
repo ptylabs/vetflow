@@ -4,7 +4,7 @@ What changed in each version for the people who use vetflow. What needs a change
 your code or leaves a store behind comes first. [What a version promises](docs/stability.md)
 says when that can happen.
 
-## Unreleased
+## 0.9.0, 2027-01-01
 
 This version has a new store format, 9, so it starts an empty `store-v9.db` next to the
 old file, which stays as it was.
