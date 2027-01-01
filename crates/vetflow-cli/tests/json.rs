@@ -353,6 +353,7 @@ async fn every_field_is_on_the_page_and_the_page_has_no_other() {
     checker.check("vetflow replay", &replay);
     let replay = replay["id"].as_str().unwrap();
     checker.check("vetflow show", &it.json(&["show", replay]));
+    another_machine(&it, &mut checker, run);
 
     // What waits for a pool and for a worker.
     let models = it.json(&["run", "models"]);
@@ -436,6 +437,23 @@ async fn projects(it: &Setup, checker: &mut Checker) {
     supervisor.wait().unwrap();
     let gone = it.json(&["unregister", "bad"]);
     checker.check("vetflow unregister", &gone);
+}
+
+/// A run taken to the store of someone else.
+fn another_machine(it: &Setup, checker: &mut Checker, run: &str) {
+    let folder = tempfile::tempdir().unwrap();
+    let store = folder.path().join("store.db");
+    let other = Setup { folder, store };
+    let key = |who: &Setup| who.json(&["remote"])["key"].as_str().unwrap().to_owned();
+    let packed = it.command(&["pack", run, "--for", &key(&other)]).output();
+    std::fs::write(other.folder.path().join("run"), packed.unwrap().stdout).unwrap();
+    // The one that signed is the user of the tests, and the one that packs is of `it`.
+    let trust = ["remote", "trust", "it", &key(it)];
+    assert!(other.command(&trust).status().unwrap().success());
+    checker.check("vetflow pull", &other.json(&["unpack", "run"]));
+    checker.check_list("vetflow runs", &other.json(&["runs"]));
+    checker.check("vetflow show", &other.json(&["show", run]));
+    checker.check("vetflow show", &it.json(&["show", run]));
 }
 
 /// The keys of the store and of people, and what is left without them.
