@@ -26,6 +26,11 @@ New:
   time already did.
 - The function of `vf.when` can read the parameters of the run, so a task can run only on
   Mondays or only in production.
+- `vf.usual(len, within=0.4)` rejects an output when a number in it is far from what it was
+  in earlier runs, such as a count of rows that drops by half, and so does `Task::usual` in
+  Rust. A check can look at earlier outputs by itself with `earlier=`, and a verifier in
+  Rust with `check.earlier`. [Comparing with earlier
+  runs](docs/verification.md#comparing-with-earlier-runs) explains which ones count.
 - When a process dies, another one on the same machine goes on with its runs at once.
   Before, it waited up to 30 seconds for their reservation to expire. Between machines,
   users and containers, and on Windows, it still does.

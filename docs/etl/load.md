@@ -103,3 +103,15 @@ def check(load: int, totals: list[Total]) -> None:
     if load != len(totals):
         raise ValueError(f"loaded {load} rows, expected {len(totals)}")
 ```
+
+That tells whether the load did its work, and not whether the source gave what it
+usually gives. Compare the count with the one of earlier runs for that, so that an empty
+file or half a day of orders does not go unnoticed.
+
+```python
+@vf.task(verify=[vf.usual(within=0.4, across="day")], on_reject=vf.escalate())
+def load(totals: list[Total], day: str) -> int: ...
+```
+
+[Comparing with earlier runs](../verification.md#comparing-with-earlier-runs) explains
+which runs count and what to do when the usual value changes.

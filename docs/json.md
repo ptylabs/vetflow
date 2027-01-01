@@ -381,7 +381,7 @@ A list with one of these per interval, once they have all ended.
 | `attempt` | number | The attempt whose output it is about |
 | `verifier` | text | The name of the verifier |
 | `passed` | boolean | Whether it accepted the output |
-| `feedback` | text or null | What was wrong with it |
+| `feedback` | text or null | What was wrong with it, or what a verifier that passed it noted |
 | `took_ms` | number | How long the verifier took |
 | `at` | number | When |
 

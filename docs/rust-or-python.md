@@ -48,6 +48,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | A long function that [stops early](tasks.md#stopping-a-long-function) once it is cancelled | `ctx.cancel` | `ctx.cancelled` |
 | Verifiers and reject policies | Yes | Yes, with `vf.check`, `vf.schema` and `vf.judge` |
 | Approval by a person, and escalation of rejections | `.approve(by)`, `OnReject::Escalate` | `vf.approve`, `vf.escalate` |
+| [Comparing an output with earlier runs](verification.md#comparing-with-earlier-runs) | `Task::usual` with `Usual`, and `check.earlier` | `vf.usual`, and `earlier` of `vf.check` |
 | Language model judges | Any verifier with your own client, which makes its call in `check.step` | `vf.judge`, for Anthropic and OpenAI-compatible servers |
 | Cache invalidated when the task code changes | By hand, with `.version()` | Yes, from a hash of the source |
 | Type checks while a flow runs | When an input is read, with `serde` | Inputs and outputs, from the type hints |
