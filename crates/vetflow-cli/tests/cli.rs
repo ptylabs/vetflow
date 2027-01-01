@@ -605,6 +605,85 @@ async fn show_tells_what_is_left_of_each_budget() {
 }
 
 #[tokio::test]
+async fn status_has_a_line_for_each_flow_and_says_what_is_wrong_first() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = folder.path().join("store.db");
+    let engine = Engine::new(&store);
+    let flow = |name: &str| {
+        let load = Task::new("load", |ctx| async move {
+            match ctx.params["bad"] == json!(true) {
+                true => Err(TaskError::msg("no data\nand much more")),
+                false => Ok(json!(1)),
+            }
+        });
+        Flow::new(name).in_project("p").task(load)
+    };
+    engine.run(&flow("a"), json!({})).await.unwrap();
+    engine.run(&flow("b"), json!({})).await.unwrap();
+    let failed = engine
+        .run(&flow("b"), json!({ "bad": true }))
+        .await
+        .unwrap();
+    let asks = Task::new("draft", |_| async { Ok(json!(1)) }).approve("ana");
+    let asks = Flow::new("c").in_project("p").task(asks);
+    let waits = engine.run(&asks, json!({})).await.unwrap();
+    engine.run(&asks, json!({})).await.unwrap();
+
+    let (ok, out, err) = vetflow(&store, &["status", "--since", "1h"]);
+    assert!(ok, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].starts_with("since 20"), "{out}");
+    let counts = "  5 runs, 2 succeeded, 1 failed, 2 not finished";
+    assert!(lines[0].ends_with(counts), "{out}");
+    let header: Vec<&str> = lines[2]
+        .split("  ")
+        .filter(|cell| !cell.is_empty())
+        .collect();
+    let names = ["FLOW", "LAST RUN", "STARTED", "RUNS", "NEXT", "ATTENTION"];
+    assert_eq!(
+        header.iter().map(|cell| cell.trim()).collect::<Vec<_>>(),
+        names
+    );
+    assert!(lines[3].starts_with("p/b   failed"), "{out}");
+    assert!(lines[3].contains("  1 ok, 1 failed  -     "), "{out}");
+    let said = format!("  {} load failed: no data", &failed.run_id[..12]);
+    assert!(lines[3].ends_with(&said), "{out}");
+    let said = "draft waits for approval by ana, like another run";
+    let said = format!("  {} {said}", &waits.run_id[..12]);
+    assert!(
+        lines[4].starts_with("p/c ") && lines[4].ends_with(&said),
+        "{out}"
+    );
+    assert!(lines[5].starts_with("p/a   succeeded"), "{out}");
+    assert!(lines[5].ends_with("1 ok            -"), "{out}");
+    assert_eq!(lines.len(), 6, "{out}");
+
+    let report = json_of(&store, &["status"]);
+    assert_eq!(
+        report["flows"][0]["attention"][0]["reason"],
+        "load failed: no data"
+    );
+    assert_eq!(report["flows"][1]["attention"][1]["what"], "waiting");
+
+    // Without the key it lacks only the reasons.
+    std::fs::rename(
+        folder.path().join("store.db.key"),
+        folder.path().join("away"),
+    )
+    .unwrap();
+    let (ok, out, err) = vetflow(&store, &["status"]);
+    assert!(ok, "{err}");
+    assert!(
+        out.contains(&format!("{} failed\n", &failed.run_id[..12])),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("{} waits, like another run", &waits.run_id[..12])),
+        "{out}"
+    );
+}
+
+#[tokio::test]
 async fn stats_sum_up_the_runs_of_a_flow() {
     let store = TempStore(
         std::env::temp_dir().join(format!("vetflow-stats-{}.db", ulid::Ulid::generate())),

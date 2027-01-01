@@ -117,7 +117,8 @@ fn needs(command: &Command) -> Needs {
         | Command::Retry { .. }
         | Command::Replay { .. } => Needs::Role(Role::Operator),
         Command::Approve { .. } | Command::Reject { .. } => Needs::Role(Role::Approver),
-        Command::Flows
+        Command::Status { .. }
+        | Command::Flows
         | Command::Schedules { restart: None, .. }
         | Command::Workers { .. }
         | Command::Runs { .. }
@@ -684,6 +685,7 @@ mod tests {
     }
 
     const LOOK: &[&str] = &[
+        "status --since 7d",
         "workers",
         "flows",
         "schedules",

@@ -286,6 +286,7 @@ async fn every_field_is_on_the_page_and_the_page_has_no_other() {
         .task(Task::new("two", hold.clone()).pool(Pool::new("api", 1)));
     let daily = Flow::new("daily")
         .in_project("shop")
+        .succeeds_every(Duration::from_millis(1))
         .task(Task::new("day", |_| async { Ok(json!(1)) }));
     let schedules = [
         Schedule::cron("0 3 * * *", "UTC").unwrap(),
@@ -354,6 +355,14 @@ async fn every_field_is_on_the_page_and_the_page_has_no_other() {
     let replay = replay["id"].as_str().unwrap();
     checker.check("vetflow show", &it.json(&["show", replay]));
     another_machine(&it, &mut checker, run);
+    let failed = |status: &Value| {
+        let mut flows = status["flows"].as_array().unwrap().iter();
+        flows.any(|flow| flow["flow"] == "everything" && flow["failed"] == 1)
+    };
+    checker.check(
+        "vetflow status",
+        &it.until(&["status", "--since", "1h"], failed).await,
+    );
 
     // What waits for a pool and for a worker.
     let models = it.json(&["run", "models"]);

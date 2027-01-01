@@ -16,6 +16,7 @@ mod serve;
 mod service;
 mod shim;
 mod stats;
+mod status;
 mod supervise;
 mod task;
 mod timeline;
@@ -37,7 +38,8 @@ use crate::control::Order;
 use clap::{CommandFactory, Parser, Subcommand};
 use vetflow_core::remote::Known;
 use vetflow_core::{
-    Backfill, Collector, Content, Replay, ReplayInfo, RunFilter, RunState, SignedRequest, Store,
+    Backfill, Collector, Content, Pulled, Replay, ReplayInfo, RunFilter, RunState, SignedRequest,
+    Store,
 };
 
 #[derive(Parser)]
@@ -166,6 +168,14 @@ enum Command {
         /// Give tasks again to a worker that was retired.
         #[arg(long = "return", value_name = "NAME", id = "give_back")]
         give_back: Option<String>,
+    },
+    /// How every flow is doing, with those that need attention first: what failed,
+    /// waits, is late or was left halfway.
+    Status {
+        /// Count the runs created in this time, such as `12h` or `7d`, instead of
+        /// those of today.
+        #[arg(long, value_parser = parse_age)]
+        since: Option<Duration>,
     },
     /// List runs, newest first.
     Runs {
@@ -641,6 +651,10 @@ fn run(cli: &Cli) -> Result {
             data.as_deref(),
             cli.json,
         ),
+        Command::Status { since } => {
+            mention_older_stores(cli)?;
+            status::status(&store, since.map(ago), cli.json)
+        }
         Command::Flows => run::flows(&store, cli.json),
         Command::Schedules { restart, project } => {
             run::schedules(&store, restart.as_deref(), project.as_deref(), cli.json)
@@ -899,6 +913,24 @@ fn replay_note(replay: &ReplayInfo) -> String {
     note
 }
 
+/// Why a task is in its state, such as `publish waits for approval by ana`.
+fn told(task: &view::TaskRow) -> Option<String> {
+    let reason = task.reason.as_deref()?;
+    Some(match reason.strip_prefix("waiting for ") {
+        Some(what) => format!("{} waits for {what}", task.task),
+        None => format!("{} {}: {reason}", task.task, task.state),
+    })
+}
+
+/// Where a run of another machine comes from.
+fn pulled_note(pulled: &Pulled) -> Result<String> {
+    let from = pull::origin(pulled, &Known::read()?);
+    let at = output::time(pulled.at);
+    Ok(format!(
+        "ran on another machine, pulled from {from} on {at}"
+    ))
+}
+
 fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let run_id = store.resolve_run(run)?;
     let info = store.run_info(&run_id)?;
@@ -944,9 +976,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
         println!("{}\n", replay_note(replay));
     }
     if let Some(pulled) = &info.pulled {
-        let from = pull::origin(pulled, &Known::read()?);
-        let at = output::time(pulled.at);
-        println!("ran on another machine, pulled from {from} on {at}\n");
+        println!("{}\n", pulled_note(pulled)?);
     }
     for copy in &copies {
         println!("{} took a copy on {}\n", copy.actor, output::time(copy.at));
@@ -965,13 +995,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
             "skipped" => t.instance_of.is_none(),
             _ => false,
         })
-        .filter_map(|t| {
-            let reason = t.reason.as_deref()?;
-            Some(match reason.strip_prefix("waiting for ") {
-                Some(what) => format!("{} waits for {what}", t.task),
-                None => format!("{} {}: {reason}", t.task, t.state),
-            })
-        })
+        .filter_map(told)
         .collect();
     let rejections: Vec<String> = verdicts
         .iter()
