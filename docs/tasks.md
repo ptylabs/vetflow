@@ -748,7 +748,7 @@ def translate(ctx: vf.Context, pages: list[str]) -> list[str]:
         with ctx.turn(openai):
             return call_model(page)
 
-    return [ctx.step("ask", partial(ask, page), request=page) for page in pages]
+    return [ctx.step("ask", ask, request=page) for page in pages]
 ```
 
 `async def` tasks use `async with ctx.turn_async(openai)`, and in Rust

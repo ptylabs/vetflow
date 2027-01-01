@@ -32,6 +32,10 @@ New:
 
 Changed:
 
+- The function of a step receives its request, so `ctx.step("plan", ask, request=city)` is
+  enough, and what is stored is what was sent. In Python a function without arguments is
+  refused next to `request=`, so `lambda: ask(city)` has to be `ask`. In Rust the closure
+  takes one more argument, before the other, so `|_|` has to be `|city, _|`.
 - In Rust the function of `Task::when` also gets the parameters of the run, after the
   inputs, so `|inputs|` has to be `|inputs, _|`.
 - A verifier that takes more than ten minutes is an error of the attempt. Before, one that

@@ -127,12 +127,12 @@ used up. This one uses `reqwest` and the Anthropic API.
             "tool_choice": {"type": "tool", "name": "verdict"},
         });
         let answer: Value = check
-            .step("ask", &request, |step| async {
+            .step("ask", &request, |request, step| async {
                 let reply: Value = http
                     .post("https://api.anthropic.com/v1/messages")
                     .header("x-api-key", key.expose())
                     .header("anthropic-version", "2023-06-01")
-                    .json(&request)
+                    .json(request)
                     .send().await?
                     .error_for_status()?
                     .json().await?;
