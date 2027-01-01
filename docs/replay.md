@@ -64,6 +64,8 @@ In Rust it is `Replay::new().from("summary")`. The task has to be one of the
 flow itself. An instance, or a task of an inner flow, is replayed with the task
 it belongs to.
 
+To do this with many runs at once and compare them, use [a trial](trial.md).
+
 ## What is not the same
 
 - What a task does outside its steps happens again. A task that writes to a
