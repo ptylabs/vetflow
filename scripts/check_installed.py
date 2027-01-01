@@ -55,9 +55,9 @@ def main() -> None:
             folder = Path("benchmarks") / pipeline
             shutil.copytree(ROOT / folder, work / folder)
         # And the code of this chapter.
-        guide = Path("docs") / "from-airflow.md"
         (work / "docs").mkdir()
-        shutil.copy(ROOT / guide, work / guide)
+        for chapter in ["from-airflow.md", "preview.md"]:
+            shutil.copy(ROOT / "docs" / chapter, work / "docs" / chapter)
         env = {
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",

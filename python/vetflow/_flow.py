@@ -208,7 +208,8 @@ class Context:
         """
         hint = _adapter(returns)
         sent = _sent(name, call, request)
-        step = self._attempt.begin(name, _json_text(request, f"the request of {name}"))
+        text = _json_text(request, f"the request of {name}")
+        step = self._attempt.begin(name, text, _type_name(returns))
         if isinstance(step, str):
             return _answer(step, hint)
         with _open_step(step):
@@ -256,7 +257,8 @@ class Context:
         await."""
         hint = _adapter(returns)
         sent = _sent(name, call, request)
-        step = self._attempt.begin(name, _json_text(request, f"the request of {name}"))
+        text = _json_text(request, f"the request of {name}")
+        step = self._attempt.begin(name, text, _type_name(returns))
         if isinstance(step, str):
             return _answer(step, hint)
         # Storing waits for the disk, which would hold up the other tasks of
@@ -332,6 +334,12 @@ def _sent(name: str, call: Callable[..., Any], request: Any) -> tuple[Any, ...]:
                 " argument, as in `lambda request: ask(request)`"
             ) from None
     return (request,)
+
+
+def _type_name(hint: Any) -> str | None:
+    if hint is None:
+        return None
+    return hint.__name__ if isinstance(hint, type) else str(hint)
 
 
 def _answer_text(name: str, answer: Any, hint: pydantic.TypeAdapter[Any] | None) -> str:

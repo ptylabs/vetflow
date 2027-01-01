@@ -1,7 +1,7 @@
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from os import PathLike
-from typing import Protocol, Self, final, type_check_only
+from typing import Protocol, Self, TypeAlias, final, type_check_only
 
 __all__ = [
     "Attempt",
@@ -10,12 +10,16 @@ __all__ = [
     "OpenStep",
     "RunBusy",
     "Secret",
+    "ShownCalls",
     "StoreError",
     "TaskLog",
     "Usual",
     "__version__",
     "backfill",
     "cli",
+    "preview",
+    "preview_on",
+    "preview_rest",
     "read_secret",
     "replay",
     "run",
@@ -45,7 +49,9 @@ class TaskLog:
 class Calls:
     def take_turn(self, pool: _PoolSpec) -> Turn: ...
     def earlier_outputs(self, last: int, across: list[str]) -> str: ...
-    def begin(self, name: str, request: str) -> str | OpenStep: ...
+    def begin(
+        self, name: str, request: str, returns: str | None = None
+    ) -> str | OpenStep: ...
 
 @final
 class Attempt:
@@ -61,7 +67,9 @@ class Attempt:
     def output_of(self, run_id: str, task: str) -> str: ...
     def take_turn(self, pool: _PoolSpec) -> Turn: ...
     def take_turn_later(self, pool: _PoolSpec, done: Future[Turn]) -> None: ...
-    def begin(self, name: str, request: str) -> str | OpenStep: ...
+    def begin(
+        self, name: str, request: str, returns: str | None = None
+    ) -> str | OpenStep: ...
 
 @final
 class Usual:
@@ -374,6 +382,27 @@ def replay(
     live: bool,
     store: str | PathLike[str] | None,
 ) -> tuple[str, str, list[tuple[str, str]], str, dict[str, str | None]]: ...
+
+@final
+class ShownCalls:
+    def to_json(self) -> str: ...
+
+_Report: TypeAlias = tuple[str, str, list[tuple[str, str]], str, dict[str, str | None]]
+_PreviewParts: TypeAlias = tuple[_Report, ShownCalls, str]
+
+def preview(
+    flow: _FlowSpec, params: str, store: str | PathLike[str] | None
+) -> _PreviewParts: ...
+def preview_on(
+    flow: _FlowSpec,
+    run_id: str,
+    shown: ShownCalls,
+    chosen: list[int],
+    store: str | PathLike[str] | None,
+) -> _PreviewParts: ...
+def preview_rest(
+    flow: _FlowSpec, run_id: str, store: str | PathLike[str] | None
+) -> _Report: ...
 def backfill(
     flow: _FlowSpec, spec: _BackfillSpec, store: str | PathLike[str] | None
 ) -> list[tuple[str, str, str, str]]: ...
