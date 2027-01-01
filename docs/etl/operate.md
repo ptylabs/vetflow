@@ -35,11 +35,13 @@ starts the new one.
 
 ## See what it does
 
-Three places answer most questions.
+Four places answer most questions.
 
+- **`vetflow status`** has a line for each flow, with what failed today, what waits for
+  someone and what should have run and did not. It is the place to look first.
 - **The journal**, `journalctl --user -u vetflow -f`, has a line for every
   schedule that fires, every run that starts and ends, and every failed
-  attempt with its error. It is the place to look first.
+  attempt with its error.
 - **`vetflow runs --project sales`** lists the latest runs and their state.
 - **`vetflow show <run>`** and **`vetflow task <run>/<task>`** show a run task
   by task, with every attempt and the reason of each change. `vetflow watch`

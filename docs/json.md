@@ -25,6 +25,14 @@ command on the other machine, and 1 when it cannot be reached.
 
 ## Looking at runs
 
+### vetflow status
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `since` | number | The runs created from then on are counted |
+| `flows` | list of [status of a flow](#status-of-a-flow) | Those that need attention first |
+| `idle_flows` | number | How many flows are not listed, because they have not run since then, no process has them and nothing is expected of them |
+
 ### vetflow runs
 
 A list with these.
@@ -317,6 +325,40 @@ Also what `vetflow unpack` prints.
 | `location` | text or null | Where the key is now |
 
 ## What they have in common
+
+### Status of a flow
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `project` | text | The project of the flow |
+| `flow` | text | Its name |
+| `last_run` | [last run](#last-run) or null | The newest one, however old it is |
+| `succeeded` | number | How many of the runs that are counted succeeded |
+| `failed` | number | How many failed |
+| `cancelled` | number | How many were cancelled |
+| `unfinished` | number | How many have not ended |
+| `next_run` | number or null | When a schedule starts the next one |
+| `is_served` | boolean | Whether some running process has the flow |
+| `attention` | list of [attention](#attention) | What someone should look at, empty when all is well |
+
+### Last run
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | text | The id of the run |
+| `state` | text or null | Its state |
+| `created_at` | number | When it was created |
+| `tolerated_failures` | number | As in `runs` |
+
+### Attention
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `what` | text | `failed`, `stuck`, `abandoned`, `overdue`, `late`, `slow`, `waiting` or `paused`, as [How everything is doing](cli.md#how-everything-is-doing) explains |
+| `run` | text or null | The run it is about, null when it is about the flow |
+| `since` | number | Since when |
+| `limit_ms` | number or null | The time that the flow allows, for `late` and `slow` |
+| `reason` | text or null | Why it failed, is stuck or waits, which needs the key of the store |
 
 ### State of a run
 

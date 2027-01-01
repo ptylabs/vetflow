@@ -14,6 +14,43 @@ process finds the request within a quarter of a second.
 
 To use it on the store of another machine, see [From another machine](remote.md).
 
+## How everything is doing
+
+```sh
+vetflow status
+```
+
+```text
+today  41 runs, 39 succeeded, 1 failed, 1 not finished
+
+FLOW            LAST RUN   STARTED  RUNS                  NEXT   ATTENTION
+news/summaries  waiting    09:12    3 ok, 1 not finished  -      01MAQZ7T4N2C publish waits for approval by the editors
+shop/prices     failed     07:00    1 failed              13:00  01MAQR3B8K5D load failed: ConnectionError: connection refused
+weather/report  succeeded  12:00    36 ok                 12:10
+```
+
+`status` has a line for each flow and starts with those that need someone. RUNS
+counts the runs created today, or in the time that `--since 7d` gives, and the other
+columns have the newest run and when a schedule starts the next one. A flow needs
+attention when
+
+- its newest run that ended failed
+- a run is stuck, is paused, or waits for a person or an event
+- a run did not end and the process that had it is gone
+- a schedule should have started a run and no process has the flow
+- it has not succeeded for longer than its `succeeds_every`, or a run takes longer than
+  its `takes_at_most`, as [Hearing about a run](hooks.md) explains
+
+The id next to the reason is the one to give to `vetflow show`. Without the key of the
+store everything is there but the reasons.
+
+Flows that have not run today are listed when some process has them, when they have a
+schedule or when they need attention, and a last line counts the others. A flow that was
+removed from the code is not expected to run any more, which `status` knows because a
+running process has other flows of the same project and not that one.
+
+`vetflow ui` opens with the same on [a web page](#on-a-web-page).
+
 ## Starting a run
 
 ```sh
@@ -200,7 +237,8 @@ filters.
 
 ## On a web page
 
-`vetflow ui` shows the same on a web page, with the list of runs, the graph
+`vetflow ui` shows the same on a web page. It opens with what `vetflow status` says
+about today, and has the list of runs, the graph
 of each with its tasks and the time they ran, and the history, steps, verdicts,
 output and log of a task. It prints the address to open.
 
@@ -522,6 +560,7 @@ to the profile that `$PROFILE` names.
 vetflow run <flow> [--param name=text] [--params JSON] [--alongside] [--wait]  # start a run now
 vetflow backfill <flow> --from DAY --to DAY [--every 1d] [--parallel N] [--force]  # one run per interval
 vetflow event <name> [--data JSON] [--key K] [--project P]  # start or go on with what waits for it
+vetflow status [--since 7d]                 # how every flow is doing, what needs attention first
 vetflow flows                               # flows that running processes serve
 vetflow schedules [--restart <flow>]        # every schedule, with why those that ended did
 vetflow workers [--retire NAME | --return NAME]  # machines that run tasks, and turning one off

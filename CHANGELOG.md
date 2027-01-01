@@ -35,6 +35,10 @@ New:
   take, with `takes_at_most`. When that does not hold, the daemon calls `on_late` once, and
   again when it is over. [Hearing about a run](docs/hooks.md) has the details. They are
   methods of `Flow` in Rust and work in manifests too.
+- `vetflow status` has a line for each flow, with those that need attention first. It says
+  what failed and why, what waits for someone, what is late, and also what should have run
+  while no process was there to run it. `vetflow ui` opens with the same, `--json` and
+  `--host` work, and in Rust it is `Store::status`.
 - `vetflow schedules` counts the times that a schedule started no run because one was still
   going, which only the log of the daemon said.
 - `vetflow --host prod pull 01M9WETP` brings a finished run from another machine with its
