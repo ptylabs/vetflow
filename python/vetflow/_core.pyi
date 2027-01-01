@@ -70,6 +70,7 @@ class Attempt:
     def begin(
         self, name: str, request: str, returns: str | None = None
     ) -> str | OpenStep: ...
+    def let_calls_end(self) -> None: ...
 
 @final
 class Usual:

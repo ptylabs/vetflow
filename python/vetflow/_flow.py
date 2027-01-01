@@ -258,7 +258,14 @@ class Context:
         hint = _adapter(returns)
         sent = _sent(name, call, request)
         text = _json_text(request, f"the request of {name}")
-        step = self._attempt.begin(name, text, _type_name(returns))
+        try:
+            step = self._attempt.begin(name, text, _type_name(returns))
+        except ValueError:
+            # A preview stopped it. Those that start together with it get to do so, and
+            # their answers are stored before the task ends with this error.
+            await asyncio.sleep(0)
+            await asyncio.to_thread(self._attempt.let_calls_end)
+            raise
         if isinstance(step, str):
             return _answer(step, hint)
         # Storing waits for the disk, which would hold up the other tasks of

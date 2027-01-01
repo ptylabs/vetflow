@@ -87,6 +87,7 @@ def test_makes_only_the_calls_that_are_chosen(tmp_path: Path) -> None:
 
     async def ask(request: dict[str, str]) -> str:
         asked.append(request["ask"])
+        await asyncio.sleep(0.1)
         return request["ask"]
 
     @vf.task
@@ -105,6 +106,7 @@ def test_makes_only_the_calls_that_are_chosen(tmp_path: Path) -> None:
     second = first.go_on(two)
     assert asked == ["two"]
     assert [call.step for call in second.calls] == ["one"]
+    assert [call.answer for call in second.made] == ["two"]
     with pytest.raises(ValueError, match="only makes calls that this preview shows"):
         second.go_on(two)
 

@@ -225,6 +225,37 @@ async fn shows_every_call_it_can_reach_and_makes_the_chosen_ones() {
     assert_eq!(service.calls(), 4, "the one that was made is not repeated");
 }
 
+/// The body ends as soon as one of its calls is stopped, and the other is still there.
+#[tokio::test]
+async fn a_stopped_call_waits_for_the_answer_of_another() {
+    let store = TempStore::new();
+    let engine = Engine::new(&store.0);
+    let service = Service::default();
+    let asks = service.clone();
+    let flow = Flow::new("both").task(Task::new("plan", move |ctx| {
+        let (one, two) = (asks.clone(), asks.clone());
+        async move {
+            let slow = |request: &'static str, _| async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                two.ask(request.into()).await
+            };
+            let (a, b): (String, String) = tokio::try_join!(
+                ctx.step("fast", "a", |r, _| one.ask(r.into())),
+                ctx.step("slow", "b", slow),
+            )?;
+            Ok(json!([a, b]))
+        }
+    }));
+    let first = engine.preview(&flow, json!({})).await.unwrap();
+    assert_eq!(first.calls.len(), 2);
+    let run = first.report.run_id.as_str();
+    let second = engine.preview_on(&flow, run, &first.calls[1..]).await;
+    let second = second.unwrap();
+    assert_eq!(second.made.len(), 1);
+    assert_eq!(shown(&second), [("plan", "fast", json!("a"))]);
+    assert_eq!(service.calls(), 1);
+}
+
 #[tokio::test]
 async fn a_call_that_fails_is_shown_again() {
     let store = TempStore::new();

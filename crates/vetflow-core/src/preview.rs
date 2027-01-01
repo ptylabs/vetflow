@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
 use serde_json::Value;
+use tokio::sync::watch;
 
 use crate::journal::Call;
 use crate::{BudgetEntry, RunReport, TaskError, Usage};
@@ -117,15 +118,43 @@ impl Previewing {
     }
 }
 
-/// What lets the calls of one task through, or stops them.
-#[derive(Clone)]
+/// What lets the calls of one attempt through, or stops them.
 pub(crate) struct Gate {
-    pub node: usize,
-    pub task: String,
-    pub previewing: Arc<Previewing>,
+    node: usize,
+    task: String,
+    previewing: Arc<Previewing>,
+    /// How many calls of the attempt are being made.
+    open: watch::Sender<usize>,
 }
 
 impl Gate {
+    pub fn new(node: usize, task: String, previewing: Arc<Previewing>) -> Self {
+        Self {
+            node,
+            task,
+            previewing,
+            open: watch::Sender::new(0),
+        }
+    }
+
+    pub fn call_starts(&self) {
+        self.open.send_modify(|open| *open += 1);
+    }
+
+    pub fn call_ends(&self) {
+        self.open.send_modify(|open| *open -= 1);
+    }
+
+    /// Waits for the calls that the attempt makes at the same time as one that was
+    /// stopped. The body usually ends with the error of that one, and the answers that
+    /// came later would be lost after paying for them.
+    pub async fn let_calls_end(&self) {
+        // Those that start together with it get to do so.
+        tokio::task::yield_now().await;
+        // Cannot fail while `self` has the sender.
+        let _ = self.open.subscribe().wait_for(|open| *open == 0).await;
+    }
+
     /// Fails unless the person who looks at the preview has seen `call`.
     pub fn pass(&self, call: &Call, returns: Option<&str>) -> Result<(), TaskError> {
         let seen = (self.task.clone(), call.clone());

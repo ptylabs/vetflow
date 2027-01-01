@@ -173,6 +173,9 @@ impl Journal {
             gate.pass(&call, returns)?;
         }
         self.accounts.take_step()?;
+        if let Some(gate) = &self.gate {
+            gate.call_starts();
+        }
         Ok(Step::New(OpenStep {
             journal: self.clone(),
             call,
@@ -195,7 +198,11 @@ impl Journal {
         F: FnOnce(R, StepCtx) -> Fut,
         Fut: Future<Output = Result<T, TaskError>>,
     {
-        let step = match self.begin_typed(name, &request, Some(std::any::type_name::<T>()))? {
+        let begun = self.begin_typed(name, &request, Some(std::any::type_name::<T>()));
+        if begun.is_err() {
+            self.let_calls_end().await;
+        }
+        let step = match begun? {
             Step::Recorded(answer) => {
                 return T::deserialize(answer).map_err(|err| {
                     TaskError::fatal(format!(
@@ -217,6 +224,14 @@ impl Journal {
         }
     }
 
+    /// To wait for after [`Journal::begin`] fails and before the body ends, when the body
+    /// makes several calls at once. Only a preview has any to wait for.
+    pub async fn let_calls_end(&self) {
+        if let Some(gate) = &self.gate {
+            gate.let_calls_end().await;
+        }
+    }
+
     fn secrets(&self) -> Vec<&Secret> {
         self.secrets.iter().map(Arc::as_ref).collect()
     }
@@ -229,6 +244,14 @@ pub struct OpenStep {
     usage: Meter,
     started_at: i64,
     started: Instant,
+}
+
+impl Drop for OpenStep {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.journal.gate {
+            gate.call_ends();
+        }
+    }
 }
 
 impl OpenStep {
@@ -272,7 +295,7 @@ impl OpenStep {
             by_verifier: self.journal.verifier.is_some(),
             step: NewStep {
                 attempt: self.journal.attempt,
-                call: self.call,
+                call: self.call.clone(),
                 result,
                 usage: self.usage.total(),
                 started_at: self.started_at,

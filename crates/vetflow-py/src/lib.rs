@@ -438,6 +438,12 @@ impl Attempt {
     ) -> PyResult<Py<PyAny>> {
         self.calls.begin(py, name, request, returns)
     }
+
+    /// Waits for the calls that are being made, once `begin` has failed.
+    fn let_calls_end(&self, py: Python<'_>) {
+        let calls = &self.calls;
+        py.detach(|| calls.runtime.block_on(calls.journal.let_calls_end()));
+    }
 }
 
 #[pymethods]

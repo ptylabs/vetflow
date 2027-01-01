@@ -1034,11 +1034,7 @@ impl<'f> Exec<'f> {
             replay,
             gate: self.preview.clone().map(|previewing| {
                 let task = self.nodes[i].name.clone();
-                Arc::new(Gate {
-                    node: i,
-                    task,
-                    previewing,
-                })
+                Arc::new(Gate::new(i, task, previewing))
             }),
             made: Arc::default(),
             accounts: self.accounts_for(i),
