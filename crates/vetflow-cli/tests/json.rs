@@ -10,8 +10,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use vetflow_core::remote::{Guest, Identity, Known, Role};
 use vetflow_core::{
-    Budget, CancellationToken, Daemon, Engine, Flow, Map, OnReject, Pool, Schedule, Spawned,
-    StepCtx, Task, TaskError, Usage, Verdict, WaitUntil, Worker, Workers,
+    Budget, CancellationToken, Daemon, Engine, Flow, Map, OnReject, Overlap, Pool, Schedule,
+    Spawned, StepCtx, Task, TaskError, Usage, Verdict, WaitUntil, Worker, Workers,
 };
 
 /// Needs a collector to send to, so `test_traces.py` runs it.
@@ -283,7 +283,7 @@ async fn every_field_is_on_the_page_and_the_page_has_no_other() {
             |_| async { Ok(None) },
         ))
         .task(Task::new("one", hold.clone()).pool(Pool::new("api", 1)))
-        .task(Task::new("two", hold).pool(Pool::new("api", 1)));
+        .task(Task::new("two", hold.clone()).pool(Pool::new("api", 1)));
     let daily = Flow::new("daily")
         .in_project("shop")
         .task(Task::new("day", |_| async { Ok(json!(1)) }));
@@ -291,6 +291,10 @@ async fn every_field_is_on_the_page_and_the_page_has_no_other() {
         Schedule::cron("0 3 * * *", "UTC").unwrap(),
         Schedule::every(Duration::from_secs(3600)).max_runs(1),
     ];
+    let busy = Flow::new("busy")
+        .in_project("shop")
+        .task(Task::new("wait", hold));
+    let often = Schedule::every(Duration::from_millis(50)).on_overlap(Overlap::Skip);
     let stop = CancellationToken::new();
     let engine = Engine::new(&it.store).poll_interval(Duration::from_millis(10));
     let daemon = Daemon::new(engine)
@@ -298,6 +302,7 @@ async fn every_field_is_on_the_page_and_the_page_has_no_other() {
         .flow(everything(), [])
         .flow(models.clone(), [])
         .flow(daily, schedules)
+        .flow(busy, [often])
         .workers(Workers::with_keys(address, daemon_key.clone(), known));
     let daemon = tokio::spawn(daemon.run(stop.clone()));
     let worker = Worker::new(address.to_string(), daemon_key.public_key())
@@ -310,12 +315,13 @@ async fn every_field_is_on_the_page_and_the_page_has_no_other() {
     }
 
     let flows = it
-        .until(&["flows"], |all| all.as_array().unwrap().len() == 3)
+        .until(&["flows"], |all| all.as_array().unwrap().len() == 4)
         .await;
     checker.check_list("vetflow flows", &flows);
     let ended = |all: &Value| {
-        let mut all = all.as_array().unwrap().iter();
-        all.any(|one| one["ended_at"].is_number())
+        let all = all.as_array().unwrap();
+        let has = |field: &str| all.iter().any(|one| one[field].is_number());
+        has("ended_at") && has("skipped_at")
     };
     let schedules = it.until(&["schedules"], ended).await;
     checker.check_list("vetflow schedules", &schedules);
