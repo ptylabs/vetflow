@@ -147,6 +147,39 @@ sensor with `deferrable=True`, and the second is the sensor as it comes.
 Measured on 2027-01-01, on the same machine and with the same versions as the pipeline
 above, except that vetflow has the changes made since.
 
+## A monthly pipeline that catches up
+
+[trips](trips) follows a third public DAG. Every month a command downloads a file, a
+function adds up what it says, another loads it and a command removes it. A second flow goes
+after each month and ranks the zones of a city. Here both load two years of the past, three
+months at once and with 30,000 trips in each, while the file of one month is missing. Then
+the file appears and the same command is asked again. Last, everything is killed while two
+more years are loading.
+
+```sh
+python3 benchmarks/trips/measure.py
+```
+
+| | vetflow, SQLite | Airflow, Postgres |
+| --- | ---: | ---: |
+| 23 months and their ranking | 9.7 s | 51.9 s |
+| The month that failed, asked again | 1 s | 5.6 s |
+| From killing everything until the months left are loaded and ranked | 7.4 s | 48.7 s |
+| Memory at most | 29 MB | 2 GB |
+| Lines of the pipeline, without the steps and the blank ones | 30 | 40 |
+
+- **The results** are the same in both, the 48 months and the ranking, and no downloaded file
+  is left behind.
+- **Airflow takes one backfill at a time** for each DAG, and notices up to half a minute later
+  that one has ended. The measurement waits for that before it asks for the next one, and
+  does not count it.
+- **The same month in two runs** is how vetflow keeps the one that failed, next to the one
+  that succeeded. Airflow runs the same one again.
+
+Measured on 2027-01-01 on the same machine, with Airflow 3.4.1 and the vetflow that follows
+0.8.1. They are the medians of four rounds of vetflow, which took from 9.2 to 10.3 s in the
+first row, and three of Airflow.
+
 ## What they do not say
 
 A task that takes a minute takes a minute in all of them. These numbers matter when a flow
