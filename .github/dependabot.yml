@@ -14,6 +14,10 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # wasmtime stays on a version with long support, which is changed by hand.
+    ignore:
+      - dependency-name: "wasmtime*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: uv
     directory: /
     schedule:
