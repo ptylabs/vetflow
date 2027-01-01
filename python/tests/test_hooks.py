@@ -4,6 +4,7 @@ import json
 import threading
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -189,3 +190,32 @@ def test_a_body_of_text_is_sent_as_it_is(service: Service) -> None:
     hook = vf.webhook(vf.secret.env("ALERT_URL"), body=lambda r: f"etl {r.state} ñ")
     hook(vf.Report("01", "failed", {}, {}))
     assert service.got == [("text/plain; charset=utf-8", "etl failed ñ".encode())]
+
+
+def test_the_webhook_says_what_is_late(service: Service) -> None:
+    late = vf.Late(
+        project="shop",
+        flow="etl",
+        run_id=None,
+        since=datetime.now(UTC),
+        limit=timedelta(days=1),
+        is_over=False,
+        ended=None,
+        message="etl has not succeeded for more than 1d",
+    )
+    service.answers = [204]
+    ALERT(late)
+    [(_, body)] = service.got
+    assert json.loads(body) == {
+        "flow": "etl",
+        "run": None,
+        "late": True,
+        "message": "etl has not succeeded for more than 1d",
+    }
+
+
+def test_limits_that_make_no_sense_are_refused() -> None:
+    with pytest.raises(ValueError, match="on_late is never called"):
+        vf.Flow("etl", [load], on_late=print)
+    with pytest.raises(ValueError, match="takes_at_most must be over 0"):
+        vf.Flow("etl", [load], takes_at_most=0)

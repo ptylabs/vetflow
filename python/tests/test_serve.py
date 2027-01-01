@@ -235,6 +235,40 @@ def test_a_served_flow_is_run_from_the_terminal(tmp_path: Path) -> None:
     assert [r["state"] for r in runs(store)] == ["succeeded"]
 
 
+def test_serve_tells_when_a_flow_or_a_run_is_late(tmp_path: Path) -> None:
+    script = tmp_path / "flows.py"
+    script.write_text(
+        FLOWS
+        + textwrap.dedent(
+            """
+            def tell(late):
+                of = late.run_id is None
+                print(late.flow, of, late.limit, late.message, flush=True)
+
+            never = vf.Flow(
+                "never", [slow], project="serve-test", succeeds_every=0.2, on_late=tell
+            )
+            long = vf.Flow(
+                "long", [slow], project="serve-test", takes_at_most=0.3, on_late=tell
+            ).schedule("* * * * * *", max_runs=1)
+            vf.serve([never, long], store=sys.argv[1])
+            """
+        )
+    )
+    child = start(script, tmp_path / "runs.db", "stall")
+    assert child.stdout is not None
+    lines = {child.stdout.readline().strip() for _ in range(3)}
+    child.kill()
+    child.communicate()
+    [run] = runs(tmp_path / "runs.db")
+    assert lines == {
+        "slow started",
+        "never True 0:00:00.200000 never has not succeeded for more than 200ms",
+        f"long False 0:00:00.300000 run {run['id']} of long has been going for more"
+        " than 300ms",
+    }
+
+
 def test_a_task_ends_its_schedule_from_python(tmp_path: Path) -> None:
     script = tmp_path / "flows.py"
     script.write_text(

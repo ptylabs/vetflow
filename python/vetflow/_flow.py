@@ -28,7 +28,7 @@ from collections.abc import (
     Mapping,
 )
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypeVar, overload
 
@@ -738,13 +738,50 @@ class RunFailed(Exception):
         super().__init__(message)
 
 
-# What a flow calls when a run of it ends.
+@dataclass(frozen=True)
+class Late:
+    """A flow that has not succeeded for too long, or a run that takes too long, for
+    ``on_late``. ``message`` says it in a sentence.
+
+    ``run_id`` is the run, or None when it is the flow. ``since`` is when the flow last
+    succeeded, or when the run began, and ``limit`` what the flow allows. ``is_over`` is
+    True when the flow has succeeded again or the run has ended, and ``ended`` is then
+    the state of the run.
+    """
+
+    __module__ = "vetflow"
+
+    project: str
+    flow: str
+    run_id: str | None
+    since: datetime
+    limit: timedelta
+    is_over: bool
+    ended: str | None
+    message: str
+
+
+# What a flow calls when a run of it ends, and when it is late.
 Hook = Callable[[Report], Any]
+LateHook = Callable[[Late], Any]
 
 
-def _hook_caller(hook: Hook | None) -> Callable[..., Any] | None:
+def _late(
+    news: tuple[str, str, str | None, int, float, bool, str | None, str],
+) -> Late:
+    """What the engine says about something late, as the hook gets it."""
+    project, flow, run_id, since, limit, is_over, ended, message = news
+    began = datetime.fromtimestamp(since / 1000, tz=UTC)
+    allowed = timedelta(seconds=limit)
+    return Late(project, flow, run_id, began, allowed, is_over, ended, message)
+
+
+def _hook_caller(
+    hook: Callable[[Any], Any] | None, read: Callable[..., Any]
+) -> Callable[..., Any] | None:
     """What the engine calls instead of ``hook``. It returns a future at once and
-    calls the hook on a thread of its own, or in the loop of the async tasks. A
+    calls the hook on a thread of its own, or in the loop of the async tasks, with
+    what ``read`` makes of the values that the engine gives. A
     hook that fails prints its traceback, since nobody waits for its result.
     """
     if hook is None:
@@ -752,12 +789,13 @@ def _hook_caller(hook: Hook | None) -> Callable[..., Any] | None:
     if not callable(hook):
         raise TypeError(f"a hook is a function that takes the report, not {hook!r}")
 
-    def call(*ended: Any) -> concurrent.futures.Future[None]:  # pragma: no cover
+    def call(*news: Any) -> concurrent.futures.Future[None]:  # pragma: no cover
         future: concurrent.futures.Future[None] = concurrent.futures.Future()
 
         def work() -> None:
+            told = read(news)
             try:
-                result = hook(_report(ended))
+                result = hook(told)
                 if inspect.isawaitable(result):
 
                     async def wait() -> None:
@@ -765,7 +803,8 @@ def _hook_caller(hook: Hook | None) -> Callable[..., Any] | None:
 
                     asyncio.run_coroutine_threadsafe(wait(), _event_loop()).result()
             except Exception:
-                print(f"the hook of run {ended[0]} failed", file=sys.stderr)
+                of = f"run {told.run_id}" if told.run_id else told.flow
+                print(f"the hook of {of} failed", file=sys.stderr)
                 traceback.print_exc()
             if future.set_running_or_notify_cancel():
                 future.set_result(None)
@@ -774,6 +813,13 @@ def _hook_caller(hook: Hook | None) -> Callable[..., Any] | None:
         return future
 
     return call
+
+
+def _limit(option: str, time: float | timedelta | None) -> float | None:
+    limit = None if time is None else seconds(option, time)
+    if limit == 0:
+        raise ValueError(f"{option} must be over 0")
+    return limit
 
 
 def _some(names: list[str]) -> str:
@@ -809,6 +855,12 @@ class Flow:
     nothing. A run that was cancelled calls none, and neither does a replay.
     ``on_waiting`` is called like them when all that a run has left waits for a
     person, and ``report.asked`` says which tasks and for whom.
+
+    ``succeeds_every`` says that the flow has to succeed at least once in this time,
+    and ``takes_at_most`` that no run takes longer, without the time that it waits for
+    a person or an event. Both are seconds or a ``timedelta``. When one does not hold,
+    ``vf.serve`` calls ``on_late`` with a ``Late``, once, and again when that is over.
+    Nothing stops a run that takes too long.
     """
 
     def __init__(
@@ -824,6 +876,9 @@ class Flow:
         on_success: Hook | None = None,
         on_failure: Hook | None = None,
         on_waiting: Hook | None = None,
+        succeeds_every: float | timedelta | None = None,
+        takes_at_most: float | timedelta | None = None,
+        on_late: LateHook | None = None,
     ) -> None:
         if not isinstance(max_parallel, int) or max_parallel < 1:
             raise ValueError(f"max_parallel must be at least 1, not {max_parallel!r}")
@@ -853,9 +908,16 @@ class Flow:
                     " where vf.run keeps the run"
                 )
         self._schedules: list[ScheduleSpec] = []
-        self._on_success = _hook_caller(on_success)
-        self._on_failure = _hook_caller(on_failure)
-        self._on_waiting = _hook_caller(on_waiting)
+        self._on_success = _hook_caller(on_success, _report)
+        self._on_failure = _hook_caller(on_failure, _report)
+        self._on_waiting = _hook_caller(on_waiting, _report)
+        self.succeeds_every = _limit("succeeds_every", succeeds_every)
+        self.takes_at_most = _limit("takes_at_most", takes_at_most)
+        if on_late is not None and self.succeeds_every is self.takes_at_most is None:
+            raise ValueError(
+                "on_late is never called without succeeds_every or takes_at_most"
+            )
+        self._on_late = _hook_caller(on_late, _late)
 
     def schedule(
         self,

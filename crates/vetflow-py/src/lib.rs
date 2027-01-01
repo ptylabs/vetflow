@@ -19,10 +19,10 @@ use serde_json::Value;
 use vetflow_core::remote::Known;
 use vetflow_core::{
     After, Allow, Backfill, Budget, CancellationToken, Daemon, EarlierRuns, Engine, Error, Event,
-    Flow, Journal, Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Process,
-    Replay, RunIf, RunReport, Schedule, SecretRef, Shell, Spawned, Spawner, Step, Task, TaskCtx,
-    TaskError, Turn, Turns, Usage, Usual, Verdict, VerifyCtx, WaitFor, WaitUntil, Wasm, Worker,
-    Workers,
+    Flow, Journal, Late, Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Process,
+    Replay, RunIf, RunReport, RunState, Schedule, SecretRef, Shell, Spawned, Spawner, Step, Task,
+    TaskCtx, TaskError, Turn, Turns, Usage, Usual, Verdict, VerifyCtx, WaitFor, WaitUntil, Wasm,
+    Worker, Workers,
 };
 
 create_exception!(
@@ -73,6 +73,10 @@ struct FlowSpec {
     on_failure: Option<Py<PyAny>>,
     #[pyo3(attribute("_on_waiting"))]
     on_waiting: Option<Py<PyAny>>,
+    succeeds_every: Option<f64>,
+    takes_at_most: Option<f64>,
+    #[pyo3(attribute("_on_late"))]
+    on_late: Option<Py<PyAny>>,
 }
 
 /// A task as declared in Python. `call` takes inputs and parameters as JSON
@@ -866,6 +870,19 @@ fn build_flow(spec: FlowSpec) -> PyResult<Flow> {
     if let Some(hook) = spec.on_waiting {
         flow = flow.on_waiting(call_hook(hook));
     }
+    let limit = |option: &str, seconds: f64| {
+        Duration::try_from_secs_f64(seconds)
+            .map_err(|err| PyValueError::new_err(format!("invalid {option}: {err}")))
+    };
+    if let Some(every) = spec.succeeds_every {
+        flow = flow.succeeds_every(limit("succeeds_every", every)?);
+    }
+    if let Some(at_most) = spec.takes_at_most {
+        flow = flow.takes_at_most(limit("takes_at_most", at_most)?);
+    }
+    if let Some(hook) = spec.on_late {
+        flow = flow.on_late(tell_late(hook));
+    }
     Ok(flow)
 }
 
@@ -880,6 +897,28 @@ fn call_hook(
             move |py| hook.call1(py, ended(report)?),
             |_| Ok(()),
         ))
+    }
+}
+
+/// Like `call_hook`, for what is late.
+fn tell_late(
+    hook: Py<PyAny>,
+) -> impl Fn(Late) -> Pin<Box<dyn Future<Output = Result<(), TaskError>> + Send>> {
+    let hook = Arc::new(hook);
+    move |late| {
+        let hook = Arc::clone(&hook);
+        let message = late.to_string();
+        let news = (
+            late.project,
+            late.flow,
+            late.run_id,
+            late.since,
+            late.limit.as_secs_f64(),
+            late.is_over,
+            late.ended.map(RunState::as_str),
+            message,
+        );
+        Box::pin(wait_for(move |py| hook.call1(py, news), |_| Ok(())))
     }
 }
 
