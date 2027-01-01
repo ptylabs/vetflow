@@ -19,8 +19,23 @@ CREATE TABLE runs (
     -- Who ended the run, their public key, and their signature of the head it
     -- had then. See sign.rs.
     signer      TEXT,
-    signature   TEXT
+    signature   TEXT,
+    -- For a run that was pulled from another machine, the public key of who packed it
+    -- there and when it arrived, in unix ms. It is here to be read and replayed, and
+    -- nothing counts it as a run of this store. See pack.rs.
+    pulled_from TEXT,
+    pulled_at   INTEGER
 );
+
+-- Who took a copy of a run to another machine.
+CREATE TABLE run_copies (
+    seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id  TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    actor   TEXT NOT NULL,
+    key     TEXT NOT NULL,                  -- the only public key that can read it
+    at      INTEGER NOT NULL                -- unix ms
+);
+CREATE INDEX copies_by_run ON run_copies(run_id);
 
 -- The outputs of each run, sealed with its data key. hash is the BLAKE3 of
 -- the JSON keyed with the store's blob-id key, so it names a value without

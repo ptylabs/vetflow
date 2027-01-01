@@ -120,7 +120,7 @@ impl Store {
                     SELECT MAX(t.at) FROM transitions t JOIN runs r ON r.id = t.run_id
                     WHERE t.seq > expected_flows.seen AND t.task IS NULL AND t.state = 'succeeded'
                       AND r.project = ?1 AND r.flow = ?2 AND r.replay_of IS NULL
-                      AND t.at > expected_flows.since), since),
+                      AND r.pulled_at IS NULL AND t.at > expected_flows.since), since),
                 seen = (SELECT COALESCE(MAX(seq), 0) - ?3 FROM transitions)
              WHERE project = ?1 AND flow = ?2",
             params![flow.project, flow.name, READ_AGAIN],

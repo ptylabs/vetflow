@@ -55,7 +55,7 @@ impl PublicKey {
     }
 
     /// The key that the handshake uses for the same person.
-    fn for_handshake(&self) -> Result<[u8; 32], ChannelError> {
+    pub(crate) fn for_handshake(&self) -> Result<[u8; 32], ChannelError> {
         let key = VerifyingKey::from_bytes(&self.0).map_err(|_| refused("not a public key"))?;
         Ok(key.to_montgomery().to_bytes())
     }
@@ -185,7 +185,7 @@ impl Identity {
     }
 
     /// The private key that the handshake uses for this identity.
-    fn for_handshake(&self) -> Zeroizing<[u8; 32]> {
+    pub(crate) fn for_handshake(&self) -> Zeroizing<[u8; 32]> {
         Zeroizing::new(self.0.to_scalar_bytes())
     }
 

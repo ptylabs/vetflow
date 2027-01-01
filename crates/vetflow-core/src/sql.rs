@@ -151,6 +151,12 @@ impl Param for Vec<u8> {
     }
 }
 
+impl Param for Value {
+    fn value(&self) -> Result<ValueRef<'_>> {
+        Ok(self.into())
+    }
+}
+
 impl<T: Param> Param for Option<T> {
     fn value(&self) -> Result<ValueRef<'_>> {
         self.as_ref().map_or(Ok(ValueRef::Null), Param::value)

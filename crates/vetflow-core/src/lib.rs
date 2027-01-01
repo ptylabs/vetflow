@@ -24,6 +24,7 @@ mod late;
 mod location;
 mod logs;
 mod metrics;
+mod pack;
 mod pool;
 #[cfg(feature = "postgres")]
 mod postgres;
@@ -72,6 +73,7 @@ pub use labels::Policy;
 pub use late::Late;
 pub use location::{default_store, older_default_stores, user_folder};
 pub use logs::LogEntry;
+pub use pack::{Pulled, RunCopy};
 pub use pool::{Pool, PoolWait, Turn};
 pub use process::{Allow, Process};
 pub use replay::{Replay, ReplayInfo};
@@ -163,6 +165,8 @@ pub enum Error {
     Decrypt,
     #[error("the content of run {0} was shredded and cannot be read any more")]
     RunKeyGone(String),
-    #[error("run {0} has not finished, and only a finished run can be shredded or replayed")]
+    #[error(
+        "run {0} has not finished, and only a finished run can be shredded, replayed or taken to another machine"
+    )]
     RunNotFinished(String),
 }

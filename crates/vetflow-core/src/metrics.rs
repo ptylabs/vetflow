@@ -99,7 +99,7 @@ impl Metrics {
                         WHERE before.run_id = t.run_id AND before.task IS NULL
                           AND before.seq < t.seq)
              FROM transitions t JOIN runs r ON r.id = t.run_id
-             WHERE t.seq > ?1 ORDER BY t.seq",
+             WHERE t.seq > ?1 AND r.pulled_at IS NULL ORDER BY t.seq",
         )?;
         let mut rows = new.query(params![self.seen, SPAWNED_BY])?;
         while let Some(row) = rows.next()? {

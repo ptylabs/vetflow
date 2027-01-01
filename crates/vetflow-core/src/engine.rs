@@ -841,17 +841,21 @@ impl<'f> Exec<'f> {
                 labels: &[],
             })
             .collect();
-        for entry in &history {
-            let Some(task) = entry.task.as_deref() else {
-                continue;
-            };
-            if !(is_copied(task) || from_copied(entry)) {
-                continue;
-            }
-            if let Some(hash) = &entry.output {
-                let value = self.store.get_blob(old_run, hash)?;
-                self.store.put_blob(&self.run_id, &value)?;
-            }
+        let copied: Vec<(&str, &HistoryEntry)> = history
+            .iter()
+            .filter_map(|entry| Some((entry.task.as_deref()?, entry)))
+            .filter(|(task, entry)| is_copied(task) || from_copied(entry))
+            .collect();
+        // An output of a run that was pulled from another store has another id here.
+        let mut ids: HashMap<&str, String> = HashMap::new();
+        for hash in copied
+            .iter()
+            .filter_map(|(_, entry)| entry.output.as_deref())
+        {
+            let value = self.store.get_blob(old_run, hash)?;
+            ids.insert(hash, self.store.put_blob(&self.run_id, &value)?.0);
+        }
+        for (task, entry) in copied {
             rows.push(Transition {
                 run_id: &self.run_id,
                 task: Some(task),
@@ -862,7 +866,7 @@ impl<'f> Exec<'f> {
                     true => REPLAY,
                     false => Actor::named(&entry.actor),
                 },
-                output: entry.output.as_deref(),
+                output: entry.output.as_deref().map(|hash| ids[hash].as_str()),
                 labels: &entry.labels,
             });
         }
