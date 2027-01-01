@@ -32,6 +32,7 @@ use crate::spawn::{Request, too_many};
 use crate::store::{
     Actor, Control, ControlRequest, MAX_NESTING, Transition, millis, now_ms, too_deep,
 };
+use crate::trial::Trying;
 use crate::verify::NewVerdict;
 use crate::wake::{Doorbell, rung};
 use crate::workers::{Placed, WantedTask, freed};
@@ -182,7 +183,9 @@ impl Engine {
     pub async fn preview(&self, flow: &Flow, params: Value) -> Result<Preview, Error> {
         flow.plan()?;
         let mut store = Store::open(&self.store_path)?;
-        let run_id = self.create_paused(&mut store, flow, &params)?;
+        let run_id = self.create_paused(&mut store, "preview", |store| {
+            store.create_run(&flow.project, &flow.name, &params, None)
+        })?;
         self.preview_in(store, flow, &run_id, &[]).await
     }
 
@@ -226,24 +229,36 @@ impl Engine {
         })
     }
 
+    /// Replays `run_id` as part of a trial and gives the id of the new run.
+    pub(crate) async fn try_run(
+        &self,
+        flow: &Flow,
+        run_id: &str,
+        how: &Replay,
+        trying: Arc<Trying>,
+    ) -> Result<String, Error> {
+        let mut store = Store::open(&self.store_path)?;
+        let id = self.create_paused(&mut store, "trial", |store| store.replay(run_id, how))?;
+        let report = self.resume_in(store, flow, &id, Drive::Trial(trying));
+        Ok(report.await?.run_id)
+    }
+
     /// A new run that is `paused` from the first moment, so that no daemon takes it.
     fn create_paused(
         &self,
         store: &mut Store,
-        flow: &Flow,
-        params: &Value,
+        why: &str,
+        create: impl FnOnce(&mut Store) -> Result<String, Error>,
     ) -> Result<String, Error> {
         let owner = crate::alive::owner();
         store.begin()?;
-        let created = store
-            .create_run(&flow.project, &flow.name, params, None)
-            .and_then(|run_id| {
-                store.claim_run(&run_id, &owner, self.lease)?;
-                store.record(&paused_to_preview(&run_id), &owner)?;
-                store.release_run(&run_id, &owner)?;
-                store.commit()?;
-                Ok(run_id)
-            });
+        let created = create(store).and_then(|run_id| {
+            store.claim_run(&run_id, &owner, self.lease)?;
+            store.record(&paused_by(&run_id, why), &owner)?;
+            store.release_run(&run_id, &owner)?;
+            store.commit()?;
+            Ok(run_id)
+        });
         if created.is_err() {
             store.roll_back();
         }
@@ -299,7 +314,7 @@ impl Engine {
         let was_paused = run_state == Some(RunState::Paused);
         let goes_on = match drive {
             Drive::RestOfPreview => true,
-            Drive::Preview(_) => false,
+            Drive::Preview(_) | Drive::Trial(_) => false,
             Drive::ToTheEnd | Drive::ByDaemon(_) => !was_paused,
         };
         let shutdown = match drive {
@@ -308,10 +323,14 @@ impl Engine {
             Drive::Preview(previewing) => {
                 // It is paused all the time, or a daemon would go on if this process died.
                 if !was_paused {
-                    let paused = paused_to_preview(run_id);
+                    let paused = paused_by(run_id, "preview");
                     exec.store.record(&paused, &exec.lease.owner)?;
                 }
                 exec.preview = Some(previewing);
+                Shutdown::never()
+            }
+            Drive::Trial(trying) => {
+                exec.trying = Some(trying);
                 Shutdown::never()
             }
         };
@@ -446,9 +465,12 @@ impl Engine {
             }
         }
         if !goes_on {
-            exec.paused = exec.preview.is_none();
+            exec.paused = exec.preview.is_none() && exec.trying.is_none();
         } else if run_state != Some(RunState::Waiting) {
             exec.record_run(RunState::Running, Some("resumed"), SCHEDULER)?;
+        }
+        if let Some(trying) = exec.trying.clone().filter(|t| !t.with_the_rest) {
+            exec.stored_together(|exec| exec.leave_out_the_rest(trying.task))?;
         }
         exec.drive_and_tell(shutdown).await
     }
@@ -462,15 +484,18 @@ enum Drive {
     Preview(Arc<Previewing>),
     /// To the end, for a run that a preview left paused.
     RestOfPreview,
+    /// Up to the task that a trial tries.
+    Trial(Arc<Trying>),
 }
 
-fn paused_to_preview(run_id: &str) -> Transition<'_> {
+/// The state of a run that no daemon may go on with.
+fn paused_by<'a>(run_id: &'a str, why: &'a str) -> Transition<'a> {
     Transition {
         run_id,
         task: None,
         attempt: 0,
         state: RunState::Paused.as_str(),
-        reason: Some("preview"),
+        reason: Some(why),
         actor: SCHEDULER,
         output: None,
         labels: &[],
@@ -786,6 +811,8 @@ struct Exec<'f> {
     replay: Option<Arc<Replaying>>,
     /// For a preview, what it may do and what it shows.
     preview: Option<Arc<Previewing>>,
+    /// For a run that is part of a trial.
+    trying: Option<Arc<Trying>>,
     /// The tasks that a preview stopped before a call.
     held: HashSet<usize>,
     /// The other machines that run tasks of this process.
@@ -799,7 +826,7 @@ struct Exec<'f> {
     waits_for_worker: HashMap<usize, String>,
 }
 
-fn belongs_to(store: &Store, run_id: &str, flow: &Flow) -> Result<(), Error> {
+pub(crate) fn belongs_to(store: &Store, run_id: &str, flow: &Flow) -> Result<(), Error> {
     let info = store.run_info(run_id)?;
     if (&info.project, &info.flow) != (&flow.project, &flow.name) {
         return Err(Error::InvalidFlow(format!(
@@ -812,7 +839,7 @@ fn belongs_to(store: &Store, run_id: &str, flow: &Flow) -> Result<(), Error> {
 
 /// The position of the task a replay starts from, which has to be one that
 /// `flow` declares itself.
-fn starts_at(flow: &Flow, from: &str) -> Result<usize, Error> {
+pub(crate) fn starts_at(flow: &Flow, from: &str) -> Result<usize, Error> {
     let found = flow.tasks.iter().position(|task| task.name == from);
     found.ok_or_else(|| {
         Error::InvalidFlow(format!(
@@ -877,6 +904,7 @@ impl<'f> Exec<'f> {
             earlier: Vec::new(),
             replay: None,
             preview: None,
+            trying: None,
             held: HashSet::new(),
             workers: None,
             waits_for_worker: HashMap::new(),
@@ -1009,6 +1037,36 @@ impl<'f> Exec<'f> {
         Ok(true)
     }
 
+    /// Skips what a trial of the flow's task `tried` does not need, which is all but that
+    /// task and those it depends on.
+    fn leave_out_the_rest(&mut self, tried: usize) -> Result<(), Error> {
+        let tasks = &self.flow.tasks;
+        let tops: Vec<Option<usize>> = (self.nodes.iter())
+            .map(|node| declared(tasks, &node.name))
+            .collect();
+        let mut needed = HashSet::from([tried]);
+        let mut next = vec![tried];
+        while let Some(top) = next.pop() {
+            let deps = self.plan.deps.iter().zip(&tops);
+            let deps = deps.filter(|&(_, of)| *of == Some(top));
+            for dep in deps.flat_map(|(deps, _)| deps) {
+                if let Some(dep) = tops[*dep]
+                    && needed.insert(dep)
+                {
+                    next.push(dep);
+                }
+            }
+        }
+        for (i, top) in tops.into_iter().enumerate() {
+            if let Slot::Pending { next_attempt, .. } = self.slots[i]
+                && !top.is_some_and(|top| needed.contains(&top))
+            {
+                self.skip(i, next_attempt, "left out of the trial")?;
+            }
+        }
+        Ok(())
+    }
+
     /// Whether this is a replay that makes no calls.
     fn replays_only(&self) -> Option<Arc<Replaying>> {
         self.replay.clone().filter(|replay| !replay.info.live)
@@ -1018,7 +1076,10 @@ impl<'f> Exec<'f> {
     /// take from it.
     fn journal_for(&mut self, i: usize, attempt: u32) -> Result<Journal, Error> {
         let name = &self.nodes[i].name;
-        let mut recorded = self.store.recorded_answers(&self.run_id, name)?;
+        let mut recorded = match self.trying.as_ref().is_some_and(|trying| trying.fresh) {
+            true => self.store.own_recorded_answers(&self.run_id, name)?,
+            false => self.store.recorded_answers(&self.run_id, name)?,
+        };
         let replay = self.replays_only();
         // A call that failed in the old run can be made again.
         if replay.is_none() {
@@ -1101,11 +1162,9 @@ impl<'f> Exec<'f> {
         }
         let flows = self.flows_around(i).map(Some);
         let owners = std::iter::once(Some(i)).chain(flows).chain([None]);
-        Accounts(
-            owners
-                .filter_map(|owner| self.accounts.get(&owner).cloned())
-                .collect(),
-        )
+        let of_flow = owners.filter_map(|owner| self.accounts.get(&owner).cloned());
+        let of_trial = self.trying.as_ref().and_then(|t| t.account.clone());
+        Accounts(of_flow.chain(of_trial).collect())
     }
 
     fn reset_account(&mut self, i: usize, limits: Budget, spent: Spent) {
@@ -1188,6 +1247,15 @@ impl<'f> Exec<'f> {
                 // next and the process is free.
                 if self.paused {
                     return Ok(self.report(RunState::Paused));
+                }
+                // Nobody is asked in a trial, and what was asked says how it went.
+                if self.trying.is_some() && self.only_waiting() {
+                    self.stored_together(|exec| {
+                        (0..exec.slots.len()).try_for_each(|i| {
+                            exec.cancel_task(i, SCHEDULER, "a trial waits for nobody")
+                        })
+                    })?;
+                    continue;
                 }
                 // Going on takes someone who has looked at what it shows.
                 if self.preview.is_some() && (!self.held.is_empty() || self.only_waiting()) {

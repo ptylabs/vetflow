@@ -324,7 +324,20 @@ impl Account {
                 )));
             }
         }
+        if let Some(limit) = self.limits.steps.filter(|&n| state.spent.steps >= n) {
+            return Err(self.used_up(format!("{limit} steps")));
+        }
         Ok(())
+    }
+
+    /// Why no other call may start, if that is so.
+    pub fn refused(self: &Arc<Self>) -> Option<String> {
+        let out_of_time = match Accounts(vec![Arc::clone(self)]).time_left() {
+            Some((Duration::ZERO, err)) => Some(err),
+            _ => None,
+        };
+        let err = out_of_time.or_else(|| self.check(&self.state()).err())?;
+        Some(err.to_string())
     }
 
     fn used_up(&self, what: String) -> TaskError {
@@ -360,9 +373,6 @@ impl Accounts {
         for account in &self.0 {
             let mut state = account.state();
             account.check(&state)?;
-            if let Some(limit) = account.limits.steps.filter(|&n| state.spent.steps >= n) {
-                return Err(account.used_up(format!("{limit} steps")));
-            }
             state.spent.steps += 1;
         }
         Ok(())

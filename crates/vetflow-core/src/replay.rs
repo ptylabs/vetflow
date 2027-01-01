@@ -116,8 +116,13 @@ impl Replaying {
 /// The position among `tasks`, those a flow declares, of the one that `name`
 /// belongs to in a run, `report` for `report/fetch[3]`.
 pub(crate) fn declared(tasks: &[Task], name: &str) -> Option<usize> {
-    tasks.iter().position(|task| {
-        name.strip_prefix(task.name.as_str())
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '[']))
-    })
+    tasks
+        .iter()
+        .position(|task| belongs_to_task(name, &task.name))
+}
+
+/// Whether `name` is `task`, an instance of it or a task of the flow it stands for.
+pub(crate) fn belongs_to_task(name: &str, task: &str) -> bool {
+    name.strip_prefix(task)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '[']))
 }
