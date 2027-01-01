@@ -12,6 +12,10 @@ New:
   anything is sent or paid for. `go_on` makes those calls and stops before the next ones,
   and `finish` runs the rest. In Rust it is `Engine::preview`. [Seeing the calls before they
   are made](docs/preview.md) has an example.
+- `vf.trial(flow, task)` runs a task again in earlier runs, with the code it has now, and says
+  in which ones its output got better and in which worse. It stops at the budget it is given,
+  and the tasks that come after do not run unless you ask. In Rust it is `Engine::trial`.
+  [Trying a change on earlier runs](docs/trial.md) has an example.
 
 ## 0.9.0, 2027-01-01
 

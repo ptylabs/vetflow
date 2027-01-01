@@ -24,6 +24,7 @@
 - [Seeing the calls before they are made](preview.md)
 - [Limiting what a run spends](budgets.md)
 - [Running a run again without its calls](replay.md)
+- [Trying a change on earlier runs](trial.md)
 - [Projects and the store](store.md)
 - [Tasks in other languages](programs.md)
 - [Secrets](secrets.md)

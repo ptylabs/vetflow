@@ -56,7 +56,7 @@ def main() -> None:
             shutil.copytree(ROOT / folder, work / folder)
         # And the code of this chapter.
         (work / "docs").mkdir()
-        for chapter in ["from-airflow.md", "preview.md"]:
+        for chapter in ["from-airflow.md", "preview.md", "trial.md"]:
             shutil.copy(ROOT / "docs" / chapter, work / "docs" / chapter)
         env = {
             **os.environ,

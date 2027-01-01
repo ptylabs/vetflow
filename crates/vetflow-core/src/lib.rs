@@ -54,6 +54,7 @@ mod store;
 mod telemetry;
 #[cfg(any(feature = "postgres", feature = "wasm"))]
 mod tls;
+mod trial;
 mod usual;
 mod verify;
 mod wake;
@@ -96,6 +97,7 @@ pub use store::{
 #[cfg(feature = "telemetry")]
 pub use telemetry::Collector;
 pub use tokio_util::sync::CancellationToken;
+pub use trial::{Side, Trial, TrialReport, Tried};
 pub use usual::Usual;
 pub use verify::{OnReject, Usage, Verdict, VerdictEntry, VerifyCtx};
 #[cfg(feature = "wasm")]

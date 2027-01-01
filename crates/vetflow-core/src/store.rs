@@ -2085,6 +2085,16 @@ impl Store {
         Ok(answers)
     }
 
+    /// Like `recorded_answers` without those of the run that it replays.
+    pub(crate) fn own_recorded_answers(
+        &self,
+        run_id: &str,
+        task: &str,
+    ) -> Result<HashMap<Call, Result<Value, String>>, Error> {
+        let round = self.rejected_attempts(run_id, task)?.len();
+        self.own_answers(run_id, task, round)
+    }
+
     /// What the calls of `task` answered between its rejection number `round`
     /// and the next one. A replay has the answers of the run it replays too.
     fn answers_of_round(

@@ -50,9 +50,14 @@ class RunBusy
 class RunFailed(report)
 class Secret
   expose
+class Side(accepted, rejections, output, reason, used)
 class StoreError
 class Task(fn, *, name=None, cache=False, retries=0, retry_delay=None, timeout=None, pool=None, on=None, budget=None, version=None, depends_on=(), secrets=None, run_if='all_succeeded', verify=(), on_reject=None, spawned_by=(), item=None, tolerate=0, labels=(), removes=(), sends_to=None, runner=None)
   map(over, *, item=None, key=None, tolerate=0)
+class Trial(task, tried, stopped)
+  better
+  worse
+class Tried(run, before, new_run, now)
 class Verifier(name, fn, key, *, schema=False, own_type=False, sees=(), approval=None, sends_to=None, timeout=datetime.timedelta(seconds=600))
 class Wasm(command, env, allow, max_memory, code)
   folder
@@ -90,6 +95,7 @@ send_event(name, data=None, *, key=None, project=None, store=None)
 serve(flows, *, store=None, max_runs=None, metrics=None, workers=None)
 shell(name, command, *, reads=(), env=None, folder=None, cache=False, retries=0, retry_delay=None, timeout=None, pool=None, on=None, budget=None, version=None, depends_on=(), run_if='all_succeeded', verify=(), on_reject=None, spawned_by=(), item=None, tolerate=0, labels=(), removes=(), sends_to=None)
 task(fn=None, *, name=None, cache=False, retries=0, retry_delay=None, timeout=None, pool=None, on=None, budget=None, version=None, depends_on=(), secrets=None, run_if='all_succeeded', verify=(), on_reject=None, spawned_by=(), item=None, tolerate=0, labels=(), removes=(), sends_to=None, runner=None)
+trial(flow, start, *, last=20, runs=None, budget=None, fresh=False, with_the_rest=False, parallel=4, only_look=False, store=None)
 usual(number=None, *, within, last=10, at_least=3, across=(), name='usual')
 verified(*tasks)
 wait_for(event, *, key=None, timeout=None, name=None, depends_on=(), verify=(), on_reject=None, labels=())
