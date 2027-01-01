@@ -201,7 +201,7 @@ fn three_calls(events: &Events, name: &str, pool: Pool, ms: u64) -> Task {
         let (events, pool) = (events.clone(), pool.clone());
         async move {
             let call = async |i: u8| {
-                ctx.step("call", i, async |_| {
+                ctx.step("call", i, async |_, _| {
                     let _turn = ctx.turn(&pool).await?;
                     events.lock().unwrap().push(format!("start {i}"));
                     tokio::time::sleep(Duration::from_millis(ms)).await;
@@ -260,7 +260,7 @@ async fn calls_keep_to_a_rate_and_stored_answers_take_no_turn() {
         async move {
             let pool = Pool::rate("model", 2, every);
             for i in 0..4 {
-                ctx.step("call", i, async |_| {
+                ctx.step("call", i, async |_, _| {
                     let _turn = ctx.turn(&pool).await?;
                     times.lock().unwrap().push(Instant::now());
                     Ok(i)

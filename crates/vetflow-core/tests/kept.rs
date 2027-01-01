@@ -41,7 +41,7 @@ fn flow() -> Flow {
     let summary = Task::new("summary", |ctx| async move {
         let round = ctx.feedback.len();
         let answer: String = ctx
-            .step("ask", round, |step| async move {
+            .step("ask", round, |_, step| async move {
                 step.record_usage(Usage::tokens(100, 20).with_cost(0.25));
                 Ok(format!("draft {round}"))
             })

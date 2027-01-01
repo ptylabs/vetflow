@@ -436,26 +436,27 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     /// The engine keeps the answer, so a later attempt gets it without running
     /// `call`.
     /// Limit: one step at a time, since the channel carries one conversation.
-    pub async fn step<T, F, Fut>(
+    pub async fn step<T, R, F, Fut>(
         &mut self,
         name: &str,
-        request: impl Serialize,
+        request: R,
         call: F,
     ) -> Result<T, TaskError>
     where
         T: Serialize + DeserializeOwned,
-        F: FnOnce(StepCtx) -> Fut,
+        R: Serialize,
+        F: FnOnce(R, StepCtx) -> Fut,
         Fut: Future<Output = Result<T, TaskError>>,
     {
         self.send(&Message::Step {
             name: name.to_owned(),
-            request: serde_json::to_value(request)?,
+            request: serde_json::to_value(&request)?,
         })
         .await?;
         let mut reply = self.recv().await?;
         if let Some(Message::Call) = reply {
             let ctx = StepCtx::default();
-            let answer = match call(ctx.clone()).await {
+            let answer = match call(request, ctx.clone()).await {
                 Ok(answer) => serde_json::to_value(answer)?,
                 Err(err) => {
                     self.send(&Message::CallFailed {

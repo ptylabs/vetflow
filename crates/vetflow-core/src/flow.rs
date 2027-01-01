@@ -223,12 +223,11 @@ impl TaskCtx {
     /// # async fn ask(prompt: &str) -> Result<String, TaskError> { Ok(prompt.into()) }
     /// let plan = Task::new("plan", |ctx| async move {
     ///     let model = Pool::rate("openai", 50, Duration::from_secs(60));
-    ///     let prompt = "Plan the trip";
-    ///     let call = async |_| {
+    ///     let call = async |prompt, _| {
     ///         let _turn = ctx.turn(&model).await?;
     ///         ask(prompt).await
     ///     };
-    ///     Ok(ctx.step("ask", prompt, call).await?.into())
+    ///     Ok(ctx.step("ask", "Plan the trip", call).await?.into())
     /// });
     /// ```
     ///

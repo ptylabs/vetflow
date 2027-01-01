@@ -476,7 +476,8 @@ async fn what_makes_no_sense_is_refused() {
 
     let store = TempStore::new();
     let steps = Task::wait_until("file", WaitUntil::every(MS), |ctx| async move {
-        ctx.step("look", (), |_| async { Ok(Some(json!(1))) }).await
+        ctx.step("look", (), |_, _| async { Ok(Some(json!(1))) })
+            .await
     });
     let flow = Flow::new("f").task(steps.retries(5));
     let report = engine(&store).run(&flow, json!({})).await.unwrap();

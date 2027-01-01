@@ -445,7 +445,7 @@ async fn show_tells_what_was_rejected_and_what_the_verifiers_cost() {
             )
             .after(["source"])
             .verify("judge", |check| async move {
-                let ask = |step: StepCtx| async move {
+                let ask = |_, step: StepCtx| async move {
                     step.record_usage(Usage::tokens(100, 20).with_cost(0.0015));
                     Ok(())
                 };
@@ -496,13 +496,13 @@ async fn task_lists_the_steps_with_their_time_and_cost() {
     );
     let agent = Task::new("agent", |ctx| async move {
         let plan: String = ctx
-            .step("plan", "a trip", |step| async move {
+            .step("plan", "a trip", |_, step| async move {
                 step.record_usage(Usage::tokens(100, 20).with_cost(0.0015));
                 Ok("by train".to_owned())
             })
             .await?;
         let attempt = ctx.attempt;
-        ctx.step("book", &plan, |_| async move {
+        ctx.step("book", &plan, |_, _| async move {
             match attempt {
                 1 => Err(TaskError::msg("no seats")),
                 _ => Ok(json!("booked")),
@@ -560,7 +560,7 @@ async fn show_tells_what_is_left_of_each_budget() {
     );
     let agent = |name: &str| {
         Task::new(name, |ctx| async move {
-            ctx.step("ask", (), |step| async move {
+            ctx.step("ask", (), |_, step| async move {
                 step.record_usage(Usage::tokens(100, 20).with_cost(0.0015));
                 Ok(json!("by train"))
             })
@@ -725,8 +725,10 @@ async fn without_the_key_or_after_a_shred_the_metadata_still_shows() {
     let flow = Flow::new("secret").task(Task::new("t", |ctx| {
         ctx.log("a log line");
         async move {
-            ctx.step("ask", "the request", |_| async { Ok(json!("the answer")) })
-                .await?;
+            ctx.step("ask", "the request", |_, _| async {
+                Ok(json!("the answer"))
+            })
+            .await?;
             Ok(json!("the output"))
         }
     }));

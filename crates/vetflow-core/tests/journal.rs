@@ -51,8 +51,13 @@ where
 }
 
 async fn plan_then_write(ctx: &TaskCtx, world: &World) -> Result<Value, TaskError> {
-    let plan: String = ctx.step("plan", (), |_| world.ask("plan")).await?;
-    let text: String = ctx.step("write", &plan, |_| world.ask("write")).await?;
+    let plan: String = ctx.step("plan", (), |_, _| world.ask("plan")).await?;
+    let text: String = ctx
+        .step("write", &plan, async |plan, _| {
+            assert!(plan.starts_with("plan #"));
+            world.ask("write").await
+        })
+        .await?;
     Ok(json!([plan, text]))
 }
 
@@ -83,9 +88,9 @@ async fn a_retry_takes_the_answers_it_already_has() {
 async fn a_call_that_failed_is_made_again() {
     let (store, world) = (TempStore::new(), World::default());
     let task = agent(&world, |ctx, world| async move {
-        let plan: String = ctx.step("plan", (), |_| world.ask("plan")).await?;
+        let plan: String = ctx.step("plan", (), |_, _| world.ask("plan")).await?;
         let first = ctx.attempt == 1;
-        ctx.step("write", (), |step| async move {
+        ctx.step("write", (), |_, step| async move {
             let text = world.ask("write").await?;
             step.record_usage(Usage::tokens(10, 5).with_cost(0.5));
             if first {
@@ -114,11 +119,11 @@ async fn a_call_that_failed_is_made_again() {
 async fn a_run_whose_process_died_goes_on_after_the_last_answer() {
     let (store, world) = (TempStore::new(), World::default());
     let task = agent(&world, |ctx, world| async move {
-        let plan: String = ctx.step("plan", (), |_| world.ask("plan")).await?;
+        let plan: String = ctx.step("plan", (), |_, _| world.ask("plan")).await?;
         if ctx.attempt == 1 {
             std::future::pending::<()>().await;
         }
-        let text: String = ctx.step("write", (), |_| world.ask("write")).await?;
+        let text: String = ctx.step("write", (), |_, _| world.ask("write")).await?;
         Ok(json!([plan, text]))
     });
     let flow = Flow::new("f").task(task);
@@ -192,8 +197,10 @@ async fn another_request_is_another_call() {
     let task = agent(&world, |ctx, world| async move {
         // As if the prompt had been changed between the two attempts.
         let prompt = if ctx.attempt == 1 { "short" } else { "long" };
-        let same: String = ctx.step("ask", "same", |_| world.ask("same")).await?;
-        let other: String = ctx.step("ask", prompt, |_| world.ask(prompt)).await?;
+        let same: String = ctx.step("ask", "same", |same, _| world.ask(same)).await?;
+        let other: String = ctx
+            .step("ask", prompt, |prompt, _| world.ask(prompt))
+            .await?;
         if ctx.attempt == 1 {
             return Err(TaskError::msg("again"));
         }
@@ -211,11 +218,11 @@ async fn equal_calls_keep_their_order() {
     let task = agent(&world, |ctx, world| async move {
         let mut answers: Vec<String> = Vec::new();
         for _ in 0..3 {
-            answers.push(ctx.step("next", (), |_| world.ask("next")).await?);
+            answers.push(ctx.step("next", (), |_, _| world.ask("next")).await?);
         }
         let slow = |i: u64| {
             let world = world.clone();
-            ctx.step("page", (), move |_| async move {
+            ctx.step("page", (), move |_, _| async move {
                 tokio::time::sleep(Duration::from_millis(60 - 30 * i)).await;
                 world.ask(&format!("page {i}")).await
             })
@@ -250,9 +257,11 @@ async fn secrets_are_replaced_in_what_is_stored_and_in_what_the_task_gets() {
     let task = agent(&world, |ctx, _| async move {
         let request = json!({ "auth": ctx.secret("key")?.expose() });
         let sent = request.clone();
-        let echo: Value = ctx.step("echo", &request, |_| async { Ok(sent) }).await?;
+        let echo: Value = ctx
+            .step("echo", &request, |_, _| async { Ok(sent) })
+            .await?;
         let refused: Result<Value, _> = ctx
-            .step("refused", (), |_| async {
+            .step("refused", (), |_, _| async {
                 Err(TaskError::msg(format!("bad key {KEY}")))
             })
             .await;
@@ -318,24 +327,27 @@ async fn what_the_journal_cannot_hold_fails_the_task_at_once() {
     let (request, answer) = (deep.clone(), deep);
     let flow = Flow::new("f")
         .task(Task::new("nameless", |ctx| async move {
-            ctx.step("", (), |_| async { Ok(json!(1)) }).await
+            ctx.step("", (), |_, _| async { Ok(json!(1)) }).await
         }))
         .task(Task::new("request", move |ctx| {
             let request = request.clone();
-            async move { ctx.step("ask", request, |_| async { Ok(json!(1)) }).await }
+            async move {
+                ctx.step("ask", request, |_, _| async { Ok(json!(1)) })
+                    .await
+            }
         }))
         .task(Task::new("answer", move |ctx| {
             let answer = answer.clone();
-            async move { ctx.step("ask", (), |_| async { Ok(answer) }).await }
+            async move { ctx.step("ask", (), |_, _| async { Ok(answer) }).await }
         }))
         .task(
             Task::new("changed", |ctx| async move {
                 if ctx.attempt == 1 {
-                    ctx.step("ask", (), |_| async { Ok("text".to_owned()) })
+                    ctx.step("ask", (), |_, _| async { Ok("text".to_owned()) })
                         .await?;
                     return Err(TaskError::msg("again"));
                 }
-                let number: u32 = ctx.step("ask", (), |_| async { Ok(1) }).await?;
+                let number: u32 = ctx.step("ask", (), |_, _| async { Ok(1) }).await?;
                 Ok(json!(number))
             })
             .retries(5),
@@ -461,7 +473,7 @@ async fn instances_do_not_share_their_answers() {
                 async move {
                     let city: String = ctx.input("city")?;
                     let answer: String = ctx
-                        .step("get", (), |_| async {
+                        .step("get", (), |_, _| async {
                             counter.fetch_add(1, Ordering::SeqCst);
                             Ok(city)
                         })
@@ -487,7 +499,7 @@ fn asks_about(task: Task, name: &'static str, world: &World, from: u32) -> Task 
     task.verify(name, move |check| {
         let world = world.clone();
         async move {
-            let ask = |_| async move { world.ask(name).await };
+            let ask = |_, _| async move { world.ask(name).await };
             let _: String = check.step("ask", &*check.output, ask).await?;
             Ok(match check.attempt >= from {
                 true => Verdict::Pass,
@@ -502,7 +514,7 @@ async fn a_verifier_takes_the_answers_an_earlier_attempt_left() {
     let (store, world) = (TempStore::new(), World::default());
     // The body makes the same call under the name the verifier gives it.
     let task = agent(&world, |ctx, world| async move {
-        let ask = |_| world.ask("body");
+        let ask = |_, _| world.ask("body");
         let _: String = ctx.step("ask", "text", ask).await?;
         Ok(json!("text"))
     });

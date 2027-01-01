@@ -146,7 +146,7 @@ async fn program() {
     match mode.as_str() {
         "steps" => {
             let plan: String = channel
-                .step("plan", "a trip", |step| async move {
+                .step("plan", "a trip", |_, step| async move {
                     step.record_usage(Usage::tokens(7, 1));
                     Ok(call("plan") + " " + &secrets["key"])
                 })
@@ -157,7 +157,7 @@ async fn program() {
                 std::process::exit(9);
             }
             let booked = channel
-                .step("book", &plan, |_| async move {
+                .step("book", &plan, |_, _| async move {
                     match attempt {
                         2 => Err(TaskError::msg("no seats")),
                         _ => Ok(call("book")),

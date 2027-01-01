@@ -45,15 +45,11 @@ impl VerifyCtx {
     /// store when a later attempt gives the verifier the same `request`.
     ///
     /// [`TaskCtx::step`]: crate::TaskCtx::step
-    pub async fn step<T, F, Fut>(
-        &self,
-        name: &str,
-        request: impl Serialize,
-        call: F,
-    ) -> Result<T, TaskError>
+    pub async fn step<T, R, F, Fut>(&self, name: &str, request: R, call: F) -> Result<T, TaskError>
     where
         T: Serialize + DeserializeOwned,
-        F: FnOnce(StepCtx) -> Fut,
+        R: Serialize,
+        F: FnOnce(R, StepCtx) -> Fut,
         Fut: Future<Output = Result<T, TaskError>>,
     {
         self.journal.step(name, request, call).await

@@ -199,7 +199,7 @@ fn everything() -> Flow {
     let ask = |ctx: vetflow_core::TaskCtx| async move {
         ctx.log("asking");
         let attempt = ctx.attempt;
-        let call = |step: StepCtx| async move {
+        let call = |_, step: StepCtx| async move {
             step.record_usage(Usage::tokens(7, 3).with_cost(0.01));
             match attempt {
                 1 => Err(TaskError::msg("too busy")),
