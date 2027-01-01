@@ -59,6 +59,8 @@ _current_step: contextvars.ContextVar[_core.OpenStep | None] = contextvars.Conte
 )
 
 T = TypeVar("T")
+# What the call of a step depends on.
+R = TypeVar("R")
 
 
 def log(message: object) -> None:
@@ -159,24 +161,28 @@ class Context:
         return _answer(self._attempt.output_of(run_id, name), _adapter(returns))
 
     @overload
-    def step(
-        self, name: str, call: Callable[[], Any], *, request: Any = None
-    ) -> Any: ...
+    def step(self, name: str, call: Callable[[], Any]) -> Any: ...
+
+    @overload
+    def step(self, name: str, call: Callable[[], Any], *, returns: type[T]) -> T: ...
+
+    @overload
+    def step(self, name: str, call: Callable[[R], Any], *, request: R) -> Any: ...
 
     @overload
     def step(
         self,
         name: str,
-        call: Callable[[], Any],
+        call: Callable[[R], Any],
         *,
-        request: Any = None,
+        request: R,
         returns: type[T],
     ) -> T: ...
 
     def step(
         self,
         name: str,
-        call: Callable[[], Any],
+        call: Callable[..., Any],
         *,
         request: Any = None,
         returns: Any = None,
@@ -186,8 +192,9 @@ class Context:
         The answer is stored before this returns, and a later attempt that
         reaches a step with the same ``name`` and ``request`` gets it without
         running ``call``. ``request`` is whatever the answer depends on, such
-        as the prompt. After a verifier or a person rejects the output, the
-        next attempt makes every call again.
+        as the prompt, and ``call`` receives it, so what is stored is what was
+        sent. Without a request ``call`` takes no arguments. After a verifier or
+        a person rejects the output, the next attempt makes every call again.
 
         The answer comes back as plain JSON data, or as a ``returns`` when one
         is given. A step that raises, or whose answer is not a ``returns``, is
@@ -197,12 +204,13 @@ class Context:
         call again, so it can happen twice.
         """
         hint = _adapter(returns)
+        sent = _sent(name, call, request)
         step = self._attempt.begin(name, _json_text(request, f"the request of {name}"))
         if isinstance(step, str):
             return _answer(step, hint)
         with _open_step(step):
             try:
-                answer = _answer_text(name, call(), hint)
+                answer = _answer_text(name, call(*sent), hint)
             except Exception as err:
                 step.fail(_reason(err))
                 raise
@@ -210,23 +218,33 @@ class Context:
 
     @overload
     async def step_async(
-        self, name: str, call: Callable[[], Awaitable[Any]], *, request: Any = None
+        self, name: str, call: Callable[[], Awaitable[Any]]
+    ) -> Any: ...
+
+    @overload
+    async def step_async(
+        self, name: str, call: Callable[[], Awaitable[Any]], *, returns: type[T]
+    ) -> T: ...
+
+    @overload
+    async def step_async(
+        self, name: str, call: Callable[[R], Awaitable[Any]], *, request: R
     ) -> Any: ...
 
     @overload
     async def step_async(
         self,
         name: str,
-        call: Callable[[], Awaitable[Any]],
+        call: Callable[[R], Awaitable[Any]],
         *,
-        request: Any = None,
+        request: R,
         returns: type[T],
     ) -> T: ...
 
     async def step_async(
         self,
         name: str,
-        call: Callable[[], Awaitable[Any]],
+        call: Callable[..., Awaitable[Any]],
         *,
         request: Any = None,
         returns: Any = None,
@@ -234,6 +252,7 @@ class Context:
         """``step`` for ``async def`` tasks, where ``call`` returns something to
         await."""
         hint = _adapter(returns)
+        sent = _sent(name, call, request)
         step = self._attempt.begin(name, _json_text(request, f"the request of {name}"))
         if isinstance(step, str):
             return _answer(step, hint)
@@ -241,7 +260,7 @@ class Context:
         # the loop, so a thread does it.
         with _open_step(step):
             try:
-                answer = _answer_text(name, await call(), hint)
+                answer = _answer_text(name, await call(*sent), hint)
             except Exception as err:
                 await asyncio.to_thread(step.fail, _reason(err))
                 raise
@@ -295,6 +314,21 @@ def _open_step(step: _core.OpenStep) -> Iterator[None]:
         yield
     finally:
         _current_step.reset(token)
+
+
+def _sent(name: str, call: Callable[..., Any], request: Any) -> tuple[Any, ...]:
+    """What the call of a step receives, its request if it has one."""
+    if request is None:
+        return ()
+    with contextlib.suppress(ValueError):  # Some built-in functions do not say.
+        try:
+            inspect.signature(call).bind(request)
+        except TypeError:
+            raise TypeError(
+                f"the call of step {name} receives its request, so it has to take one"
+                " argument, as in `lambda request: ask(request)`"
+            ) from None
+    return (request,)
 
 
 def _answer_text(name: str, answer: Any, hint: pydantic.TypeAdapter[Any] | None) -> str:

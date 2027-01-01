@@ -21,14 +21,14 @@ def agent_flow(prompt: str, asked: list[str]) -> vf.Flow:
 
     @vf.task(retries=1)
     async def agent(topic: str, ctx: vf.Context) -> str:
-        async def call() -> str:
-            return ask(prompt)
+        async def call(request: list[str]) -> str:
+            return ask(request[0])
 
         return await ctx.step_async("write", call, request=[prompt, topic])
 
     @vf.task(verify=[vf.check(lambda text: text != "")])
     def title(agent: str, ctx: vf.Context) -> str:
-        return ctx.step("title", lambda: ask("title"), request=agent)
+        return ctx.step("title", lambda _: ask("title"), request=agent)
 
     return vf.Flow("f", [agent, title])
 

@@ -85,7 +85,7 @@ def test_calls_take_turns_that_do_not_count_for_the_timeout(tmp_path: Path) -> N
 
     @vf.task(timeout=1.7)
     def plain(ctx: vf.Context) -> int:
-        def call() -> int:
+        def call(_i: int) -> int:
             with ctx.turn(api):
                 enter(1)
                 time.sleep(0.3)
@@ -96,7 +96,7 @@ def test_calls_take_turns_that_do_not_count_for_the_timeout(tmp_path: Path) -> N
 
     @vf.task(timeout=1.7)
     async def together(ctx: vf.Context) -> int:
-        async def call() -> int:
+        async def call(_i: int) -> int:
             async with ctx.turn_async(api):
                 enter(1)
                 await asyncio.sleep(0.3)

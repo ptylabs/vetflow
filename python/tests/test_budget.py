@@ -24,7 +24,7 @@ class Model:
         self.calls = 0
 
     def ask(self, ctx: vf.Context, question: int, cost: float | None = 0.1) -> int:
-        def call() -> int:
+        def call(_question: int) -> int:
             self.calls += 1
             ctx.record_usage(90, 10, cost)
             return self.calls
