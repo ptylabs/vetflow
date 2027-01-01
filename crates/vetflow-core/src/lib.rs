@@ -20,9 +20,11 @@ mod hooks;
 mod journal;
 mod keys;
 mod labels;
+mod late;
 mod location;
 mod logs;
 mod metrics;
+mod pack;
 mod pool;
 #[cfg(feature = "postgres")]
 mod postgres;
@@ -45,11 +47,13 @@ mod spawn;
 mod sql;
 mod state;
 mod stats;
+mod status;
 mod store;
 #[cfg(feature = "telemetry")]
 mod telemetry;
 #[cfg(any(feature = "postgres", feature = "wasm"))]
 mod tls;
+mod usual;
 mod verify;
 mod wake;
 #[cfg(feature = "wasm")]
@@ -67,8 +71,10 @@ pub use flow::{Flow, Map, RunIf, Spawned, Task, TaskCtx, TaskError};
 pub use journal::{StepCtx, StepEntry};
 pub use keys::KeyLocation;
 pub use labels::Policy;
+pub use late::Late;
 pub use location::{default_store, older_default_stores, user_folder};
 pub use logs::LogEntry;
+pub use pack::{Pulled, RunCopy};
 pub use pool::{Pool, PoolWait, Turn};
 pub use process::{Allow, Process};
 pub use replay::{Replay, ReplayInfo};
@@ -80,6 +86,7 @@ pub use sign::{Doubt, ReasonKey, Request, SignedRequest, Signers, Unproven};
 pub use sql::StoreError;
 pub use state::{RunState, TaskState};
 pub use stats::{FlowStats, Percentiles, TaskStats, UsageStats};
+pub use status::{Attention, FlowStatus, LastRun, Status, Trouble};
 pub use store::{
     Content, Control, HistoryEntry, ProjectProcess, Pruned, RegisteredProject, RunFilter, RunInfo,
     RunSummary, ScheduleEntry, ServedFlow, Store, TaskSnapshot, WorkerEntry, WorkerWait,
@@ -87,6 +94,7 @@ pub use store::{
 #[cfg(feature = "telemetry")]
 pub use telemetry::Collector;
 pub use tokio_util::sync::CancellationToken;
+pub use usual::Usual;
 pub use verify::{OnReject, Usage, Verdict, VerdictEntry, VerifyCtx};
 #[cfg(feature = "wasm")]
 pub use wasm::Wasm;
@@ -159,6 +167,8 @@ pub enum Error {
     Decrypt,
     #[error("the content of run {0} was shredded and cannot be read any more")]
     RunKeyGone(String),
-    #[error("run {0} has not finished, and only a finished run can be shredded or replayed")]
+    #[error(
+        "run {0} has not finished, and only a finished run can be shredded, replayed or taken to another machine"
+    )]
     RunNotFinished(String),
 }

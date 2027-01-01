@@ -180,6 +180,31 @@ after = ["quote"]
 }
 
 #[test]
+fn a_manifest_tells_that_its_flow_is_late() {
+    let folder =
+        TempFolder(std::env::temp_dir().join(format!("vetflow-serve-{}", ulid::Ulid::generate())));
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let manifest = r#"
+project = "shop"
+succeeds_every = "1s"
+on_late = ["/bin/sh", "-c", "cat > late.json"]
+
+[[task]]
+name = "export"
+cmd = ["/bin/true"]
+"#;
+    std::fs::write(folder.0.join("order.toml"), manifest).unwrap();
+    let serve = serve(&folder.0, &folder.0.join("runs.db"));
+    let late = told(&folder.0.join("late.json"));
+    stop(serve);
+    let message = "order has not succeeded for more than 1s";
+    assert_eq!(
+        late,
+        json!({ "project": "shop", "flow": "order", "run": null, "late": true, "message": message })
+    );
+}
+
+#[test]
 fn an_invalid_manifest_stops_serve_with_its_file_and_line() {
     let folder =
         TempFolder(std::env::temp_dir().join(format!("vetflow-serve-{}", ulid::Ulid::generate())));

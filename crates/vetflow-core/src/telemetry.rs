@@ -424,7 +424,7 @@ mod tests {
             std::env::temp_dir().join(format!("vetflow-trace-{}.db", ulid::Ulid::generate()));
         let draft = Task::new("draft", |ctx| async move {
             ctx.logger().log("a private line");
-            let answer = ctx.step("ask", "a private request", async |step| {
+            let answer = ctx.step("ask", "a private request", async |_, step| {
                 step.record_usage(Usage::tokens(40, 2).with_cost(0.5));
                 Ok("a private answer".to_string())
             });

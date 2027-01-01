@@ -17,6 +17,9 @@ let report = engine.replay(&flow, run_id, Replay::new()).await?;
 vetflow replay 01M9WETP
 ```
 
+It also works with a run of another machine, once `vetflow pull` has [brought it
+here](pull.md).
+
 A replay is a new run with the parameters of the old one, which has to be
 finished. The code of its tasks runs, and every step gets the answer it got
 then. `vetflow show` says which run it replays.

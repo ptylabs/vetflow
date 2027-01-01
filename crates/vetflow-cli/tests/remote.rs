@@ -280,3 +280,80 @@ async fn a_signature_counts_for_whoever_knows_the_key_also_after_a_denial() {
     auditor.ok(&["remote", "deny", "ana"]);
     assert!(verify().status.success(), "what ana signed is still hers");
 }
+
+/// A run that failed, whose content nobody else should see.
+async fn a_failed_run(owner: &User) -> (PathBuf, String) {
+    let store = owner.0.path().join("work.db");
+    let flow = Flow::new("letters").task(Task::new("broken", |_| async {
+        Err::<Value, _>(TaskError::msg("a private reason"))
+    }));
+    let report = Engine::new(&store).run(&flow, json!({})).await.unwrap();
+    (store, report.run_id)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_is_pulled_by_who_may_read_it() {
+    let (owner, guest) = (User::new(), User::new());
+    let (store, run) = a_failed_run(&owner).await;
+    let server = serve(&owner, &store);
+    guest.ok(&["remote", "add", "work", &server.address, &owner.key()]);
+    let key = guest.key();
+    let pull = ["--host", "work", "pull", &run[..20]];
+
+    owner.ok(&["remote", "allow", "ann", &key]);
+    let out = guest.run(&pull);
+    assert!(
+        error(&out).contains("needs a role that reads content"),
+        "{}",
+        error(&out)
+    );
+    owner.ok(&["remote", "allow", "ann", &key, "--role", "reader"]);
+    let out = guest.ok(&pull);
+    assert!(out.contains(&run) && !out.contains("private"), "{out}");
+    assert!(error(&guest.run(&pull)).contains("already here"));
+    let out = guest.run(&["pull", &run]);
+    assert!(error(&out).contains("with --host"), "{}", error(&out));
+
+    // All of this is of the store of the guest.
+    drop(server);
+    let shown = guest.ok(&["show", &run]);
+    assert!(shown.contains("a private reason"), "{shown}");
+    assert!(shown.contains("pulled from work"), "{shown}");
+    let runs = guest.ok(&["runs"]);
+    assert!(runs.contains("PULLED FROM"), "{runs}");
+    assert_eq!(
+        guest.json(&["show", &run])["pulled"]["from"],
+        json!(owner.key())
+    );
+    let replay = guest.json(&["replay", &run]);
+    assert_eq!(replay["replay"]["run"], run);
+
+    let store = store.to_str().unwrap();
+    let taken = owner.ok(&["--store", store, "show", &run]);
+    assert!(taken.contains("ann took a copy"), "{taken}");
+    let shredded = owner.ok(&["--store", store, "shred", &run]);
+    assert!(shredded.contains("2 copies of it went"), "{shredded}");
+}
+
+#[tokio::test]
+async fn a_run_goes_in_a_file_to_a_machine_that_cannot_reach_this_one() {
+    let (owner, guest, other) = (User::new(), User::new(), User::new());
+    let (store, run) = a_failed_run(&owner).await;
+    let store = store.to_str().unwrap();
+    let pack = |to: &str| owner.run(&["--store", store, "pack", &run, "--for", to]);
+    assert!(error(&pack("ann")).contains("neither a key nor a name"));
+    owner.ok(&["remote", "allow", "ann", &guest.key()]);
+    let file = owner.0.path().join("run.vetflow");
+    std::fs::write(&file, pack("ann").stdout).unwrap();
+    let file = file.to_str().unwrap();
+
+    assert!(error(&other.run(&["unpack", file])).contains("with your key"));
+    let out = error(&guest.run(&["unpack", file]));
+    assert!(
+        out.contains(&format!("vetflow remote trust <NAME> {}", owner.key())),
+        "{out}"
+    );
+    guest.ok(&["remote", "trust", "bob", &owner.key()]);
+    assert_eq!(guest.json(&["unpack", file])["run"], run);
+    assert!(guest.ok(&["show", &run]).contains("a private reason"));
+}

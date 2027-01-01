@@ -56,7 +56,7 @@ fn task(journal: &Path, name: &str, ms: u64, fails_once: bool, body: fn(&[i64]) 
             for part in 1..=4 {
                 let note = |event| note(&journal, event, &ctx.run_id, &task, ctx.attempt);
                 let (call, kept) = (format!("call-{part}"), format!("kept-{part}"));
-                ctx.step("work", part, |_| async {
+                ctx.step("work", part, |_, _| async {
                     note(&call);
                     tokio::time::sleep(Duration::from_millis(ms / 4)).await;
                     Ok(())

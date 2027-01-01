@@ -35,11 +35,13 @@ starts the new one.
 
 ## See what it does
 
-Three places answer most questions.
+Four places answer most questions.
 
+- **`vetflow status`** has a line for each flow, with what failed today, what waits for
+  someone and what should have run and did not. It is the place to look first.
 - **The journal**, `journalctl --user -u vetflow -f`, has a line for every
   schedule that fires, every run that starts and ends, and every failed
-  attempt with its error. It is the place to look first.
+  attempt with its error.
 - **`vetflow runs --project sales`** lists the latest runs and their state.
 - **`vetflow show <run>`** and **`vetflow task <run>/<task>`** show a run task
   by task, with every attempt and the reason of each change. `vetflow watch`
@@ -52,40 +54,31 @@ without opening the database.
 ## Find out when it fails
 
 Give the flow an `on_failure` function that writes to whoever has to know, or
-`vf.webhook` with the address of a chat. [Hearing about a run that ended or
-waits](../hooks.md) has both. A hook cannot tell you about a run that never began,
-so look now and then at when each flow ran last, with `vetflow runs`.
+`vf.webhook` with the address of a chat. [Hearing about a run that ended,
+waits or is late](../hooks.md) has both. That does not tell you about a run that never began, so
+say how often the flow has to succeed and how long a run may take as well.
 
 ```python
-@vf.task
-def failed_runs(project: str) -> list[dict]:
-    out = subprocess.run(
-        ["vetflow", "runs", "--project", project, "--limit", "50", "--json"],
-        check=True, capture_output=True, text=True,
-    ).stdout
-    return [run for run in json.loads(out) if run["state"] == "failed"]
-
-
-@vf.task
-def alert(failed_runs: list[dict]) -> int:
-    new = [run for run in failed_runs if not already_reported(run["id"])]
-    for run in new:
-        send_message(f"{run['flow']} failed, see vetflow show {run['id']}")
-        mark_reported(run["id"])
-    return len(new)
-
-
-watchdog = vf.Flow("watchdog", [failed_runs, alert]).schedule("*/15 * * * *", params={"project": "sales"})
+flow = vf.Flow(
+    "sales",
+    [orders, rates, totals, load],
+    on_failure=vf.webhook(CHAT),
+    succeeds_every=timedelta(hours=26),
+    takes_at_most=timedelta(hours=1),
+    on_late=vf.webhook(CHAT),
+)
 ```
+
+Each problem is told once, and once more when it is over. The daemon is who notices, so to
+hear that the whole machine is down let [something outside miss
+it](../hooks.md#a-flow-that-did-not-run-or-takes-too-long).
 
 A failure that a retry fixed does not fail the run, so it does not show up
 here. Those are in the journal as warnings, and a source that fails a little
 more every week is worth a look before it fails for good.
 
-The same idea feeds a dashboard. The newsroom test had a flow that copied the
-state of every run into Postgres each minute, so its web page could chart the
-pipeline next to the data. It works, but it was 484 of the night's 600 runs,
-which is the kind of polling that run hooks will make unnecessary.
+For a dashboard, the daemon can serve [metrics](../metrics.md) of its flows to
+Prometheus.
 
 ## Fix it
 

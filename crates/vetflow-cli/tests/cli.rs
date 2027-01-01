@@ -445,7 +445,7 @@ async fn show_tells_what_was_rejected_and_what_the_verifiers_cost() {
             )
             .after(["source"])
             .verify("judge", |check| async move {
-                let ask = |step: StepCtx| async move {
+                let ask = |_, step: StepCtx| async move {
                     step.record_usage(Usage::tokens(100, 20).with_cost(0.0015));
                     Ok(())
                 };
@@ -496,13 +496,13 @@ async fn task_lists_the_steps_with_their_time_and_cost() {
     );
     let agent = Task::new("agent", |ctx| async move {
         let plan: String = ctx
-            .step("plan", "a trip", |step| async move {
+            .step("plan", "a trip", |_, step| async move {
                 step.record_usage(Usage::tokens(100, 20).with_cost(0.0015));
                 Ok("by train".to_owned())
             })
             .await?;
         let attempt = ctx.attempt;
-        ctx.step("book", &plan, |_| async move {
+        ctx.step("book", &plan, |_, _| async move {
             match attempt {
                 1 => Err(TaskError::msg("no seats")),
                 _ => Ok(json!("booked")),
@@ -560,7 +560,7 @@ async fn show_tells_what_is_left_of_each_budget() {
     );
     let agent = |name: &str| {
         Task::new(name, |ctx| async move {
-            ctx.step("ask", (), |step| async move {
+            ctx.step("ask", (), |_, step| async move {
                 step.record_usage(Usage::tokens(100, 20).with_cost(0.0015));
                 Ok(json!("by train"))
             })
@@ -602,6 +602,85 @@ async fn show_tells_what_is_left_of_each_budget() {
     assert_eq!(json["budgets"][0]["task"], Value::Null);
     assert_eq!(json["budgets"][0]["limits"]["time_ms"], 90_000);
     assert_eq!(json["budgets"][1]["used"]["tokens"], 120);
+}
+
+#[tokio::test]
+async fn status_has_a_line_for_each_flow_and_says_what_is_wrong_first() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = folder.path().join("store.db");
+    let engine = Engine::new(&store);
+    let flow = |name: &str| {
+        let load = Task::new("load", |ctx| async move {
+            match ctx.params["bad"] == json!(true) {
+                true => Err(TaskError::msg("no data\nand much more")),
+                false => Ok(json!(1)),
+            }
+        });
+        Flow::new(name).in_project("p").task(load)
+    };
+    engine.run(&flow("a"), json!({})).await.unwrap();
+    engine.run(&flow("b"), json!({})).await.unwrap();
+    let failed = engine
+        .run(&flow("b"), json!({ "bad": true }))
+        .await
+        .unwrap();
+    let asks = Task::new("draft", |_| async { Ok(json!(1)) }).approve("ana");
+    let asks = Flow::new("c").in_project("p").task(asks);
+    let waits = engine.run(&asks, json!({})).await.unwrap();
+    engine.run(&asks, json!({})).await.unwrap();
+
+    let (ok, out, err) = vetflow(&store, &["status", "--since", "1h"]);
+    assert!(ok, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].starts_with("since 20"), "{out}");
+    let counts = "  5 runs, 2 succeeded, 1 failed, 2 not finished";
+    assert!(lines[0].ends_with(counts), "{out}");
+    let header: Vec<&str> = lines[2]
+        .split("  ")
+        .filter(|cell| !cell.is_empty())
+        .collect();
+    let names = ["FLOW", "LAST RUN", "STARTED", "RUNS", "NEXT", "ATTENTION"];
+    assert_eq!(
+        header.iter().map(|cell| cell.trim()).collect::<Vec<_>>(),
+        names
+    );
+    assert!(lines[3].starts_with("p/b   failed"), "{out}");
+    assert!(lines[3].contains("  1 ok, 1 failed  -     "), "{out}");
+    let said = format!("  {} load failed: no data", &failed.run_id[..12]);
+    assert!(lines[3].ends_with(&said), "{out}");
+    let said = "draft waits for approval by ana, like another run";
+    let said = format!("  {} {said}", &waits.run_id[..12]);
+    assert!(
+        lines[4].starts_with("p/c ") && lines[4].ends_with(&said),
+        "{out}"
+    );
+    assert!(lines[5].starts_with("p/a   succeeded"), "{out}");
+    assert!(lines[5].ends_with("1 ok            -"), "{out}");
+    assert_eq!(lines.len(), 6, "{out}");
+
+    let report = json_of(&store, &["status"]);
+    assert_eq!(
+        report["flows"][0]["attention"][0]["reason"],
+        "load failed: no data"
+    );
+    assert_eq!(report["flows"][1]["attention"][1]["what"], "waiting");
+
+    // Without the key it lacks only the reasons.
+    std::fs::rename(
+        folder.path().join("store.db.key"),
+        folder.path().join("away"),
+    )
+    .unwrap();
+    let (ok, out, err) = vetflow(&store, &["status"]);
+    assert!(ok, "{err}");
+    assert!(
+        out.contains(&format!("{} failed\n", &failed.run_id[..12])),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("{} waits, like another run", &waits.run_id[..12])),
+        "{out}"
+    );
 }
 
 #[tokio::test]
@@ -725,8 +804,10 @@ async fn without_the_key_or_after_a_shred_the_metadata_still_shows() {
     let flow = Flow::new("secret").task(Task::new("t", |ctx| {
         ctx.log("a log line");
         async move {
-            ctx.step("ask", "the request", |_| async { Ok(json!("the answer")) })
-                .await?;
+            ctx.step("ask", "the request", |_, _| async {
+                Ok(json!("the answer"))
+            })
+            .await?;
             Ok(json!("the output"))
         }
     }));

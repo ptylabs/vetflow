@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from vetflow import _core
-from vetflow._flow import Report
+from vetflow._flow import Late, Report
 from vetflow.secret import SecretRef
 
 # How long each request may take, and the waits before the second and the third.
@@ -22,16 +22,17 @@ _WAITS = (1.0, 3.0)
 
 
 def webhook(
-    url: SecretRef, *, body: Callable[[Report], Any] | None = None
-) -> Callable[[Report], None]:
-    """A hook for ``on_failure``, ``on_success`` or ``on_waiting`` that posts to
-    ``url``, which is a secret since most webhook addresses let anyone write to
-    them.
+    url: SecretRef, *, body: Callable[[Any], Any] | None = None
+) -> Callable[[Report | Late], None]:
+    """A hook for ``on_failure``, ``on_success``, ``on_waiting`` or ``on_late`` that
+    posts to ``url``, which is a secret since most webhook addresses let anyone write
+    to them.
 
-    ``body`` takes the report and returns what to send. Text is sent as it is
+    ``body`` takes what the hook gets and returns what to send. Text is sent as it is
     and anything else as JSON. Without it, the JSON has the id of the run, its
     state, the names of the tasks that failed and those that wait for a person,
-    with who has to decide, and nothing that a task returned or read.
+    with who has to decide, and nothing that a task returned or read. About something
+    late it has the flow, the run, whether it is over and the message.
 
     It is tried three times when the service does not answer or says that the
     problem is its own.
@@ -43,8 +44,8 @@ def webhook(
         )
     make_body = body or _summary
 
-    def post(report: Report) -> None:
-        content = make_body(report)
+    def post(news: Report | Late) -> None:
+        content = make_body(news)
         if isinstance(content, str):
             kind, data = "text/plain; charset=utf-8", content.encode()
         else:
@@ -65,7 +66,14 @@ def webhook(
     return post
 
 
-def _summary(report: Report) -> dict[str, Any]:
+def _summary(report: Report | Late) -> dict[str, Any]:
+    if isinstance(report, Late):
+        return {
+            "flow": report.flow,
+            "run": report.run_id,
+            "late": not report.is_over,
+            "message": report.message,
+        }
     failed = [name for name, state in report.tasks.items() if state == "failed"]
     summary = {"run": report.run_id, "state": report.state, "failed": failed}
     return summary | {"asked": report.asked} if report.asked else summary

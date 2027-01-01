@@ -26,12 +26,37 @@ New:
   time already did.
 - The function of `vf.when` can read the parameters of the run, so a task can run only on
   Mondays or only in production.
+- `vf.usual(len, within=0.4)` rejects an output when a number in it is far from what it was
+  in earlier runs, such as a count of rows that drops by half, and so does `Task::usual` in
+  Rust. A check can look at earlier outputs by itself with `earlier=`, and a verifier in
+  Rust with `check.earlier`. [Comparing with earlier
+  runs](docs/verification.md#comparing-with-earlier-runs) explains which ones count.
+- A flow can say how often it has to succeed, with `succeeds_every`, and how long a run may
+  take, with `takes_at_most`. When that does not hold, the daemon calls `on_late` once, and
+  again when it is over. [Hearing about a run](docs/hooks.md) has the details. They are
+  methods of `Flow` in Rust and work in manifests too.
+- `vetflow status` has a line for each flow, with those that need attention first. It says
+  what failed and why, what waits for someone, what is late, and also what should have run
+  while no process was there to run it. `vetflow ui` opens with the same, `--json` and
+  `--host` work, and in Rust it is `Store::status`.
+- `vetflow schedules` counts the times that a schedule started no run because one was still
+  going, which only the log of the daemon said.
+- `vetflow --host prod pull 01M9WETP` brings a finished run from another machine with its
+  params, outputs, logs and steps, to read it, verify it and replay it with the code you are
+  fixing. `vetflow pack` and `vetflow unpack` do the same with a file that only one person
+  can read. [Taking a run to your machine](docs/pull.md) says what travels and how.
+- `vetflow remote trust <name> <key>` makes the signatures of someone count without letting
+  them in.
 - When a process dies, another one on the same machine goes on with its runs at once.
   Before, it waited up to 30 seconds for their reservation to expire. Between machines,
   users and containers, and on Windows, it still does.
 
 Changed:
 
+- The function of a step receives its request, so `ctx.step("plan", ask, request=city)` is
+  enough, and what is stored is what was sent. In Python a function without arguments is
+  refused next to `request=`, so `lambda: ask(city)` has to be `ask`. In Rust the closure
+  takes one more argument, before the other, so `|_|` has to be `|city, _|`.
 - In Rust the function of `Task::when` also gets the parameters of the run, after the
   inputs, so `|inputs|` has to be `|inputs, _|`.
 - A verifier that takes more than ten minutes is an error of the attempt. Before, one that

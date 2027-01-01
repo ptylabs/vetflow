@@ -35,35 +35,38 @@ class World:
         self.asked.append(what)
         return f"{what} #{len(self.asked)}"
 
-    async def ask_async(self, what: str) -> str:
-        await asyncio.sleep(0)
-        return self.ask(what)
-
 
 @pytest.mark.parametrize("is_async", [False, True])
 def test_a_retry_takes_the_answers_it_already_has(store: Path, is_async: bool) -> None:
     world = World()
     tries: list[int] = []
 
-    def book_or_fail() -> str:
+    def book_or_fail(plan: str) -> str:
+        assert plan == "plan #1"
         tries.append(1)
         if len(tries) == 1:
             raise ConnectionError("no seats")
         return world.ask("book")
 
+    def plan_for(trip: str) -> str:
+        assert trip == "a trip"
+        return world.ask("plan")
+
     @vf.task(name="agent", retries=1)
     def plain(ctx: vf.Context) -> list[str]:
-        plan = ctx.step("plan", lambda: world.ask("plan"), request="a trip")
+        plan = ctx.step("plan", plan_for, request="a trip")
         return [plan, ctx.step("book", book_or_fail, request=plan)]
 
     @vf.task(name="agent", retries=1)
     async def asynchronous(ctx: vf.Context) -> list[str]:
-        async def book() -> str:
-            return book_or_fail()
+        async def plan_later(trip: str) -> str:
+            await asyncio.sleep(0)
+            return plan_for(trip)
 
-        plan = await ctx.step_async(
-            "plan", lambda: world.ask_async("plan"), request="a trip"
-        )
+        async def book(plan: str) -> str:
+            return book_or_fail(plan)
+
+        plan = await ctx.step_async("plan", plan_later, request="a trip")
         return [plan, await ctx.step_async("book", book, request=plan)]
 
     flow = vf.Flow("trips", [asynchronous if is_async else plain])
@@ -89,7 +92,7 @@ def test_another_request_is_another_call(store: Path) -> None:
     def agent(ctx: vf.Context) -> str:
         attempts.append(1)
         prompt = {"try": len(attempts)}
-        answer = ctx.step("ask", lambda: world.ask("ask"), request=prompt)
+        answer = ctx.step("ask", lambda _: world.ask("ask"), request=prompt)
         if len(attempts) == 1:
             raise ValueError("again")
         return answer
@@ -173,8 +176,12 @@ def test_usage_goes_to_the_step_it_was_recorded_in(store: Path) -> None:
         (lambda ctx: ctx.step("", lambda: 1), "a step needs a name"),
         (lambda ctx: ctx.step("ask", lambda: float("nan")), "the answer of ask"),
         (
-            lambda ctx: ctx.step("ask", lambda: 1, request=2**70),
+            lambda ctx: ctx.step("ask", lambda _: 1, request=2**70),
             "the request of ask",
+        ),
+        (
+            lambda ctx: ctx.step("ask", lambda: 1, request="a question"),
+            "the call of step ask receives its request",
         ),
     ],
 )
@@ -237,7 +244,7 @@ def call(name):
 
 @vf.task
 def agent(ctx: vf.Context) -> list:
-    answers = [ctx.step("ask", lambda: call(str(i)), request=i) for i in range(5)]
+    answers = [ctx.step("ask", lambda i: call(str(i)), request=i) for i in range(5)]
     if not (folder / "resumed").exists():
         (folder / "ready").touch()
         time.sleep(60)

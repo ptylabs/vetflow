@@ -37,7 +37,7 @@ impl World {
 }
 
 async fn ask(ctx: &TaskCtx, world: &World, step: &str, request: &str) -> Result<String, TaskError> {
-    ctx.step(step, request, |_| async { world.ask(request) })
+    ctx.step(step, request, async |request, _| world.ask(request))
         .await
 }
 
@@ -96,7 +96,7 @@ async fn an_unchanged_flow_gives_the_same_outputs_without_calls() {
             let judge = judges.clone();
             async move {
                 let answer: String = check
-                    .step("ask", &*check.output, |_| async { judge.ask("judge") })
+                    .step("ask", &*check.output, |_, _| async { judge.ask("judge") })
                     .await?;
                 Ok(match answer.as_str() {
                     "judge #1" => Verdict::Reject(answer),
@@ -219,7 +219,7 @@ async fn a_call_that_failed_fails_again_unless_calls_are_allowed() {
         Flow::new("f").task(Task::new("agent", move |ctx| {
             let world = world.clone();
             async move {
-                let call = |_| async {
+                let call = |_, _| async {
                     match world.ask("a")?.as_str() {
                         "a #1" => Err(TaskError::msg("the service is down")),
                         text => Ok(json!(text)),
@@ -297,8 +297,10 @@ async fn a_replay_reads_no_secret() {
         async move {
             let token = ctx.secret("token")?.expose().to_owned();
             seen.lock().unwrap().push(token.clone());
-            ctx.step("ask", format!("with {token}"), |_| async { Ok(json!(1)) })
-                .await
+            ctx.step("ask", format!("with {token}"), |_, _| async {
+                Ok(json!(1))
+            })
+            .await
         }
     })
     .secret("token", SecretRef::file(&file));
@@ -416,7 +418,7 @@ async fn a_call_that_succeeded_on_a_retry_is_answered_at_once() {
         let world = asked.clone();
         async move {
             let first = ctx.attempt == 1;
-            let call = |_| async {
+            let call = |_, _| async {
                 let text = world.ask("a")?;
                 match first {
                     true => Err(TaskError::msg("the service is down")),

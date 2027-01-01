@@ -841,17 +841,21 @@ impl<'f> Exec<'f> {
                 labels: &[],
             })
             .collect();
-        for entry in &history {
-            let Some(task) = entry.task.as_deref() else {
-                continue;
-            };
-            if !(is_copied(task) || from_copied(entry)) {
-                continue;
-            }
-            if let Some(hash) = &entry.output {
-                let value = self.store.get_blob(old_run, hash)?;
-                self.store.put_blob(&self.run_id, &value)?;
-            }
+        let copied: Vec<(&str, &HistoryEntry)> = history
+            .iter()
+            .filter_map(|entry| Some((entry.task.as_deref()?, entry)))
+            .filter(|(task, entry)| is_copied(task) || from_copied(entry))
+            .collect();
+        // An output of a run that was pulled from another store has another id here.
+        let mut ids: HashMap<&str, String> = HashMap::new();
+        for hash in copied
+            .iter()
+            .filter_map(|(_, entry)| entry.output.as_deref())
+        {
+            let value = self.store.get_blob(old_run, hash)?;
+            ids.insert(hash, self.store.put_blob(&self.run_id, &value)?.0);
+        }
+        for (task, entry) in copied {
             rows.push(Transition {
                 run_id: &self.run_id,
                 task: Some(task),
@@ -862,7 +866,7 @@ impl<'f> Exec<'f> {
                     true => REPLAY,
                     false => Actor::named(&entry.actor),
                 },
-                output: entry.output.as_deref(),
+                output: entry.output.as_deref().map(|hash| ids[hash].as_str()),
                 labels: &entry.labels,
             });
         }
@@ -983,7 +987,13 @@ impl<'f> Exec<'f> {
             && is_news
             && let Some(hook) = self.flow.hook_for(report.state)
         {
-            hooks::call(hook, &self.flow.name, report.clone()).await;
+            hooks::call(
+                hook,
+                &self.flow.name,
+                Some(report.run_id.clone()),
+                report.clone(),
+            )
+            .await;
         }
         #[cfg(feature = "telemetry")]
         if report.state.is_terminal()
@@ -2540,10 +2550,7 @@ impl<'f> Exec<'f> {
             spawner: spawner.clone(),
             journal,
             turns: turns.clone(),
-            earlier: EarlierRuns {
-                store: path.map(Into::into),
-                labels: Arc::new(self.labels_of(i, TaskState::Running).to_vec()),
-            },
+            earlier: self.earlier_runs(i),
             run_key: Arc::clone(&self.run_key),
         };
         let secrets = Arc::new(OnceLock::new());
@@ -2771,6 +2778,7 @@ impl<'f> Exec<'f> {
         // The task has left its own pool by now, so a verifier may take a turn of it.
         let turns = Turns::new(self.store.path().map(Into::into), &run_id, &name, None);
         let of_verifiers = turns.clone();
+        let earlier = self.earlier_runs(i);
         let cancel = CancellationToken::new();
         let token = cancel.clone();
         let stored = self.turn_stored.clone();
@@ -2793,6 +2801,7 @@ impl<'f> Exec<'f> {
                         ..journal.clone()
                     },
                     turns: of_verifiers.clone(),
+                    earlier: earlier.clone(),
                 });
                 let limit = verifier.timeout;
                 let result = tokio::select! {
@@ -2812,7 +2821,7 @@ impl<'f> Exec<'f> {
                     }
                 };
                 let waited = of_verifiers.waited() - waited_before;
-                let rejected = verdict != Verdict::Pass;
+                let rejected = !verdict.passes();
                 verdicts.push(NewVerdict {
                     verifier: verifier.name,
                     verdict,
@@ -3267,7 +3276,7 @@ impl<'f> Exec<'f> {
         let task = self.nodes[i].task;
         let rejection = verdicts.last().and_then(|v| match &v.verdict {
             Verdict::Reject(feedback) => Some(format!("rejected by `{}`: {feedback}", v.verifier)),
-            Verdict::Pass => None,
+            Verdict::Pass | Verdict::Note(_) => None,
         });
         match rejection {
             None => match &task.approval {
@@ -3315,7 +3324,9 @@ impl<'f> Exec<'f> {
             took_ms: now_ms().saturating_sub(since).max(0),
         };
         match verdict {
-            Verdict::Pass => self.verify_output(i, attempt, &hash, &[decision], actor),
+            Verdict::Pass | Verdict::Note(_) => {
+                self.verify_output(i, attempt, &hash, &[decision], actor)
+            }
             Verdict::Reject(feedback) => {
                 let reason = format!("rejected by {}: {feedback}", actor.name);
                 self.reject_output(i, attempt, tries, &[decision], &reason, actor)
@@ -3684,6 +3695,14 @@ impl<'f> Exec<'f> {
         };
         self.store
             .record_verdicts(verdicts, &transition, &self.lease.owner)
+    }
+
+    /// What reads other runs for task `i` and its verifiers.
+    fn earlier_runs(&self, i: usize) -> EarlierRuns {
+        EarlierRuns {
+            store: self.store.path().map(Into::into),
+            labels: Arc::new(self.labels_of(i, TaskState::Running).to_vec()),
+        }
     }
 
     /// The labels of what task `i` has left behind in `state`.

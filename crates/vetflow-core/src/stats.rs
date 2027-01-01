@@ -168,9 +168,10 @@ impl Gatherer {
 impl Store {
     /// The projects that have runs of a flow with this name.
     pub fn projects_of(&self, flow: &str) -> Result<Vec<String>, Error> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT DISTINCT project FROM runs WHERE flow = ?1 ORDER BY project")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT project FROM runs WHERE flow = ?1 AND pulled_at IS NULL
+             ORDER BY project",
+        )?;
         let projects = stmt.query_map([flow], |r| r.get(0))?;
         Ok(projects.collect::<Result<_, _>>()?)
     }
@@ -187,7 +188,7 @@ impl Store {
 
         let mut runs = self.conn.prepare(
             "SELECT id FROM runs WHERE project = ?1 AND flow = ?2 AND created_at >= ?3
-             AND replay_of IS NULL ORDER BY id",
+             AND replay_of IS NULL AND pulled_at IS NULL ORDER BY id",
         )?;
         let mut history = self.conn.prepare(
             "SELECT task, state, output IS NOT NULL, actor LIKE ?2 || '%', at

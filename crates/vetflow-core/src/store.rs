@@ -17,6 +17,7 @@ use crate::flow::is_instance;
 use crate::journal::{Call, NewStep, StepEntry};
 use crate::keys::{self, Key, KeyLocation};
 use crate::logs::{LogEntry, LogLine};
+use crate::pack::{Pulled, key_at};
 use crate::remote::{Identity, PublicKey};
 use crate::schedule::{Anchor, Ends, Next};
 use crate::sign::{self, Doubt, ReasonKey, Request, SignedRequest, Signers, Unproven};
@@ -193,6 +194,8 @@ pub struct RunInfo {
     pub flow: String,
     /// The run it replays, if it is a replay.
     pub replay: Option<ReplayInfo>,
+    /// Where it comes from, if it ran on another machine.
+    pub pulled: Option<Pulled>,
 }
 
 /// Whether the content of a run (params, outputs, logs, reasons, feedback)
@@ -273,6 +276,11 @@ pub struct ScheduleEntry {
     pub succeeded: u32,
     pub ended_at: Option<i64>,
     pub ended_why: Option<String>,
+    /// How many times it started no run because one was still going.
+    pub skipped: u32,
+    /// When that last happened, and the run that was going then.
+    pub skipped_at: Option<i64>,
+    pub skipped_for: Option<String>,
 }
 
 /// What the supervisor last recorded about the process of a project.
@@ -354,6 +362,8 @@ pub struct RunSummary {
     /// How many instances failed in a run that succeeded, because their task
     /// tolerated it.
     pub tolerated_failures: u32,
+    /// Where it comes from, if it ran on another machine.
+    pub pulled: Option<Pulled>,
 }
 
 /// One change of state of a run or of one of its tasks.
@@ -455,7 +465,7 @@ impl Store {
         }
     }
 
-    fn signer(&self) -> Result<&Identity, Error> {
+    pub(crate) fn signer(&self) -> Result<&Identity, Error> {
         if self.signer.get().is_none() {
             let _ = self.signer.set(Identity::of_user()?);
         }
@@ -1301,7 +1311,8 @@ impl Store {
             "SELECT t.seq, t.run_id, t.state, t.at
              FROM transitions t JOIN runs r ON r.id = t.run_id
              WHERE t.seq > ?1 AND t.task IS NULL AND r.project = ?2 AND r.flow = ?3
-               AND r.replay_of IS NULL ORDER BY t.seq",
+               AND r.replay_of IS NULL AND r.pulled_at IS NULL
+             ORDER BY t.seq",
         )?;
         let mut rows = ended.query(params![trigger.seen, anchor.project, anchor.flow])?;
         let (mut seen, mut due) = (newest, None);
@@ -1377,7 +1388,8 @@ impl Store {
     /// ended too.
     pub fn schedules(&self) -> Result<Vec<ScheduleEntry>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT project, flow, title, due_at, started, succeeded, ended_at, ended_why
+            "SELECT project, flow, title, due_at, started, succeeded, ended_at, ended_why,
+                    skipped, skipped_at, skipped_for
              FROM triggers ORDER BY project, flow, title, name",
         )?;
         let rows = stmt.query_map(params![], |r| {
@@ -1390,6 +1402,9 @@ impl Store {
                 succeeded: r.get(5)?,
                 ended_at: r.get(6)?,
                 ended_why: r.get(7)?,
+                skipped: r.get(8)?,
+                skipped_at: r.get(9)?,
+                skipped_for: r.get(10)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1425,7 +1440,11 @@ impl Store {
         } = *occurrence;
         let master = self.master()?.clone();
         let tx = self.conn.transaction()?;
-        let busy = overlap != Overlap::Allow && unfinished_run(&tx, project, flow)?.is_some();
+        let in_the_way = match overlap {
+            Overlap::Allow => None,
+            _ => unfinished_run(&tx, project, flow)?,
+        };
+        let busy = in_the_way.is_some();
         if busy && overlap == Overlap::Wait {
             return Ok(Fired::Waiting);
         }
@@ -1471,7 +1490,12 @@ impl Store {
             return Ok(Fired::Taken);
         }
         settle_trigger(&tx, [project, flow, name], next, ends)?;
-        if busy {
+        if let Some(run) = in_the_way {
+            tx.write(
+                "UPDATE triggers SET skipped = skipped + 1, skipped_at = ?4, skipped_for = ?5
+                 WHERE project = ?1 AND flow = ?2 AND name = ?3",
+                params![project, flow, name, now_ms(), run],
+            )?;
             tx.commit()?;
             return Ok(Fired::Skipped);
         }
@@ -1556,7 +1580,7 @@ impl Store {
     pub fn run_info(&self, run_id: &str) -> Result<RunInfo, Error> {
         self.conn
             .query_row(
-                "SELECT project, flow, replay_of, replay_from, replay_live
+                "SELECT project, flow, replay_of, replay_from, replay_live, pulled_from, pulled_at
                  FROM runs WHERE id = ?1",
                 [run_id],
                 |r| {
@@ -1564,6 +1588,7 @@ impl Store {
                         project: r.get(0)?,
                         flow: r.get(1)?,
                         replay: replay_at(r, 2)?,
+                        pulled: pulled_at(r, 5)?,
                     })
                 },
             )
@@ -1595,6 +1620,7 @@ impl Store {
                            WHERE t.run_id = r.id AND t.task IS NULL
                            ORDER BY t.seq DESC LIMIT 1)
              FROM runs r WHERE r.project = ?1 AND r.flow = ?2 AND r.replay_of IS NULL
+               AND r.pulled_at IS NULL
              ORDER BY r.id",
         )?;
         let rows = stmt.query_map([project, flow], |r| {
@@ -1681,9 +1707,10 @@ impl Store {
                          WHERE t.run_id = id AND t.state = 'failed'
                            AND t.seq = (SELECT MAX(seq) FROM transitions
                                         WHERE run_id = t.run_id AND task = t.task))
-                    ELSE 0 END
+                    ELSE 0 END,
+                    pulled_from, pulled_at
              FROM (
-                 SELECT r.id, r.project, r.flow, r.created_at,
+                 SELECT r.id, r.project, r.flow, r.created_at, r.pulled_from, r.pulled_at,
                         (SELECT state FROM transitions t WHERE t.run_id = r.id AND t.task IS NULL
                          ORDER BY seq DESC LIMIT 1) AS state
                  FROM runs r
@@ -1703,10 +1730,11 @@ impl Store {
                 r.get(3)?,
                 r.get::<Option<String>>(4)?,
                 r.get(5)?,
+                pulled_at(r, 6)?,
             ))
         })?;
         rows.map(|row| {
-            let (id, project, flow, created_at, state, tolerated_failures) = row?;
+            let (id, project, flow, created_at, state, tolerated_failures, pulled) = row?;
             Ok(RunSummary {
                 id,
                 project,
@@ -1714,6 +1742,7 @@ impl Store {
                 created_at,
                 state: state.as_deref().map(parse).transpose()?,
                 tolerated_failures,
+                pulled,
             })
         })
         .collect()
@@ -2522,7 +2551,7 @@ impl Store {
                 return Ok(Some(Break::Transition(seq)));
             }
             if let (Some(output), Some(key)) = (&output, &key)
-                && !self.output_matches(&tx, key, run_id, output)?
+                && !self.output_matches(&tx, key, run_id, output, info.pulled.is_some())?
             {
                 return Ok(Some(Break::Output(seq)));
             }
@@ -2640,13 +2669,15 @@ impl Store {
     }
 
     /// Whether output `hash` of `run_id` is there, opens with the run's key
-    /// and still has that id.
+    /// and still has that id. The id of one that was `pulled` comes from a key that
+    /// stayed in the other store, but it was sealed for that id and for no other.
     fn output_matches(
         &self,
         conn: &Connection,
         key: &Key,
         run_id: &str,
         hash: &str,
+        pulled: bool,
     ) -> Result<bool, Error> {
         let sealed: Option<Vec<u8>> = conn
             .query_row(
@@ -2663,6 +2694,9 @@ impl Store {
             Err(Error::Decrypt) => return Ok(false),
             Err(err) => return Err(err),
         };
+        if pulled {
+            return Ok(true);
+        }
         let id = blake3::keyed_hash(self.id_key()?.as_bytes(), &data);
         Ok(id.to_hex().as_str() == hash)
     }
@@ -2695,14 +2729,11 @@ impl Store {
         task: &str,
     ) -> Result<Option<String>, Error> {
         let params = self.params(run_id)?;
-        let mut original = run_id.to_owned();
-        while let Some(replay) = self.run_info(&original)?.replay {
-            original = replay.run;
-        }
+        let original = self.original_of(run_id)?;
         let mut stmt = self.conn.prepare(
             "SELECT r.id FROM runs r JOIN runs this ON this.id = ?1
              WHERE r.project = this.project AND r.flow = this.flow AND r.id < this.id
-               AND r.replay_of IS NULL AND (SELECT state FROM transitions
+               AND r.replay_of IS NULL AND r.pulled_at IS NULL AND (SELECT state FROM transitions
                     WHERE run_id = r.id AND task IS NULL ORDER BY seq DESC LIMIT 1) = ?2
              ORDER BY r.id DESC",
         )?;
@@ -2721,6 +2752,73 @@ impl Store {
             }
         }
         Ok(None)
+    }
+
+    /// The run that `run_id` replays, or itself.
+    fn original_of(&self, run_id: &str) -> Result<String, Error> {
+        let mut original = run_id.to_owned();
+        while let Some(replay) = self.run_info(&original)?.replay {
+            original = replay.run;
+        }
+        Ok(original)
+    }
+
+    /// The runs whose output of `task` counts as an earlier one for `run_id`, up to
+    /// `last` of them and the newest first. See [`crate::VerifyCtx::earlier`].
+    pub(crate) fn accepted_before(
+        &self,
+        run_id: &str,
+        task: &str,
+        last: usize,
+        across: &[String],
+    ) -> Result<Vec<String>, Error> {
+        let without = |mut params: Value| {
+            if let Value::Object(params) = &mut params {
+                params.retain(|name, _| !across.contains(name));
+            }
+            params
+        };
+        let params = without(self.params(run_id)?);
+        let original = self.original_of(run_id)?;
+        // A replay may reach a task that its run never did, and then it counts from
+        // the beginning of that run.
+        let began: i64 = self.conn.query_row(
+            "SELECT COALESCE(
+                (SELECT MIN(at) FROM transitions
+                 WHERE run_id = ?1 AND task = ?2 AND state = ?3),
+                (SELECT created_at FROM runs WHERE id = ?1))",
+            [original.as_str(), task, TaskState::Running.as_str()],
+            |r| r.get(0),
+        )?;
+        let mut stmt = self.conn.prepare(
+            "SELECT r.id FROM runs r JOIN runs this ON this.id = ?1
+             WHERE r.project = this.project AND r.flow = this.flow AND r.id <> this.id
+               AND r.replay_of IS NULL AND r.pulled_at IS NULL AND r.created_at <= ?3
+               AND (SELECT CASE WHEN at <= ?3 THEN state END FROM transitions
+                    WHERE run_id = r.id AND task IS NULL ORDER BY seq DESC LIMIT 1) = ?2
+             ORDER BY r.id DESC",
+        )?;
+        let earlier = stmt.query_map(
+            params![original, RunState::Succeeded.as_str(), began],
+            |r| r.get::<String>(0),
+        )?;
+        let mut accepted = Vec::new();
+        for id in earlier {
+            if accepted.len() == last {
+                break;
+            }
+            let id = id?;
+            match self.params(&id) {
+                Ok(other) if without(other.clone()) == params => {
+                    if self.last_output(&id, task)?.is_some() {
+                        accepted.push(id);
+                    }
+                }
+                Ok(_) | Err(Error::RunKeyGone(_) | Error::Decrypt) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(accepted)
     }
 
     /// The id of the output of `task`, `None` unless it succeeded.
@@ -2865,7 +2963,7 @@ impl Store {
         actor: &str,
         reason: Option<&str>,
     ) -> Result<Request, Error> {
-        self.run_info(run_id)?;
+        self.is_from_here(run_id)?;
         let requested_at = now_ms();
         let reason_id = match reason {
             Some(reason) => Some(self.reason_key(run_id, requested_at)?.id_of(reason)),
@@ -2888,6 +2986,16 @@ impl Store {
         })
     }
 
+    /// Nobody asks for anything in a run that ran on another machine.
+    fn is_from_here(&self, run_id: &str) -> Result<(), Error> {
+        if self.run_info(run_id)?.pulled.is_some() {
+            return Err(Error::Remote(format!(
+                "run {run_id} ran on another machine and never goes on here, but it can be replayed"
+            )));
+        }
+        Ok(())
+    }
+
     /// What names the reason of a request of that moment, see [`Request::reason_id`].
     pub fn reason_key(&self, run_id: &str, requested_at: i64) -> Result<ReasonKey, Error> {
         let key = self.run_key(run_id)?;
@@ -2899,7 +3007,7 @@ impl Store {
         let request = &signed.request;
         let run_id = request.run.as_str();
         let action: Control = parse(&request.action)?;
-        self.run_info(run_id)?;
+        self.is_from_here(run_id)?;
         let reason_id = match reason {
             Some(reason) => {
                 let key = self.reason_key(run_id, request.requested_at)?;
@@ -3333,6 +3441,17 @@ fn replay_at(row: &Row, first: usize) -> sql::Result<Option<ReplayInfo>> {
     }))
 }
 
+/// Where a run comes from, in two columns of a row of `runs` from `first` on.
+fn pulled_at(row: &Row, first: usize) -> sql::Result<Option<Pulled>> {
+    let Some(at) = row.get(first + 1)? else {
+        return Ok(None);
+    };
+    Ok(Some(Pulled {
+        from: key_at(row, first)?,
+        at,
+    }))
+}
+
 /// The usage in three columns of a row from `first` on.
 fn usage_at(row: &Row, first: usize) -> sql::Result<Option<Usage>> {
     Ok(match (row.get(first)?, row.get(first + 1)?) {
@@ -3555,7 +3674,9 @@ fn append(
         .iter()
         .map(|v| match &v.verdict {
             Verdict::Pass => Ok(None),
-            Verdict::Reject(feedback) => seal_text(key, Some(feedback), FEEDBACK_CONTEXT),
+            Verdict::Note(feedback) | Verdict::Reject(feedback) => {
+                seal_text(key, Some(feedback), FEEDBACK_CONTEXT)
+            }
         })
         .collect::<Result<_, Error>>()?;
     let records: Vec<chain::VerdictRecord<'_>> = verdicts
@@ -3565,7 +3686,7 @@ fn append(
             task,
             attempt: t.attempt,
             verifier: &v.verifier,
-            passed: v.verdict == Verdict::Pass,
+            passed: v.verdict.passes(),
             feedback: feedback.as_deref(),
             took_ms: v.took_ms,
             at,

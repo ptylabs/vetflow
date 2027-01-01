@@ -51,12 +51,13 @@ vetflow register --name remote -- vetflow remote serve --listen 0.0.0.0:8401
 | Role | What it adds |
 | --- | --- |
 | `viewer` | States, times, history and costs, without any content. This is what you get without `--role`. |
-| `reader` | Parameters, outputs, logs and the reasons of failures. |
+| `reader` | Parameters, outputs, logs and the reasons of failures, and [taking a run](pull.md) to their own machine. |
 | `operator` | Starting, pausing, resuming, cancelling, retrying and replaying runs, backfills, events and retiring workers. |
 | `approver` | Approving and rejecting what waits for a person. |
 | `worker` | Running tasks with [`vf.work`](workers.md), and nothing else on this list. |
 
-Operators and approvers read content too, since they need it to do their work. An
+Operators and approvers read content too, since they need it to do their work, and can
+take a run as a reader does. An
 operator cannot approve, and an approver cannot start or cancel.
 
 Some commands only work on the machine itself, whatever the role. Those are the ones

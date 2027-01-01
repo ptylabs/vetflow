@@ -35,6 +35,15 @@ struct Manifest {
     /// A command to run when all that a run has left waits for a person.
     #[cfg_attr(test, schemars(with = "Option<Vec<String>>"))]
     on_waiting: Option<Spanned<Vec<String>>>,
+    /// The flow is late when no run has succeeded for this long.
+    #[cfg_attr(test, schemars(with = "Option<Age>"))]
+    succeeds_every: Option<Spanned<String>>,
+    /// A run is late when it takes longer than this.
+    #[cfg_attr(test, schemars(with = "Option<Age>"))]
+    takes_at_most: Option<Spanned<String>>,
+    /// A command to run when the flow or a run is late, and when that is over.
+    #[cfg_attr(test, schemars(with = "Option<Vec<String>>"))]
+    on_late: Option<Spanned<Vec<String>>>,
     /// When runs start, each entry on its own.
     #[serde(default)]
     #[cfg_attr(test, schemars(with = "Vec<ScheduleEntry>"))]
@@ -316,6 +325,16 @@ fn load(
     };
     let manifest: Manifest =
         toml::from_str(&text).map_err(|err| vec![at(err.span(), err.message())])?;
+    let duration = |value: &Option<Spanned<String>>, problems: &mut Vec<String>| {
+        let value = value.as_ref()?;
+        match parse_age(value.get_ref()) {
+            Ok(duration) => Some(duration),
+            Err(err) => {
+                problems.push(at(Some(value.span()), &err));
+                None
+            }
+        }
+    };
     let folder = path.parent().unwrap_or(Path::new("."));
     let name = match manifest.name {
         Some(name) => name,
@@ -372,16 +391,6 @@ fn load(
                 ));
             }
         }
-        let duration = |value: &Option<Spanned<String>>, problems: &mut Vec<String>| {
-            let value = value.as_ref()?;
-            match parse_age(value.get_ref()) {
-                Ok(duration) => Some(duration),
-                Err(err) => {
-                    problems.push(at(Some(value.span()), &err));
-                    None
-                }
-            }
-        };
         let retry_delay = duration(&task.retry_delay, &mut problems);
         let timeout = duration(&task.timeout, &mut problems);
         let mut pool = None;
@@ -415,22 +424,21 @@ fn load(
         }
         flow = flow.task(built);
     }
-    let mut hook = |command: Option<Spanned<Vec<String>>>| {
+    let mut command = |command: Option<Spanned<Vec<String>>>| {
         let command = command?;
         if command.get_ref().is_empty() {
             problems.push(at(Some(command.span()), "a hook needs a command"));
             return None;
         }
-        Some(tell(
-            command.into_inner(),
-            folder,
-            flow.name(),
-            flow.project(),
-        ))
+        Some(command.into_inner())
     };
-    let on_success = hook(manifest.on_success);
-    let on_failure = hook(manifest.on_failure);
-    let on_waiting = hook(manifest.on_waiting);
+    let hook = |command| tell(command, folder, flow.name(), flow.project());
+    let on_success = command(manifest.on_success).map(hook);
+    let on_failure = command(manifest.on_failure).map(hook);
+    let on_waiting = command(manifest.on_waiting).map(hook);
+    let on_late = command(manifest.on_late);
+    let succeeds_every = duration(&manifest.succeeds_every, &mut problems);
+    let takes_at_most = duration(&manifest.takes_at_most, &mut problems);
     if let Some(hook) = on_success {
         flow = flow.on_success(hook);
     }
@@ -439,6 +447,25 @@ fn load(
     }
     if let Some(hook) = on_waiting {
         flow = flow.on_waiting(hook);
+    }
+    if let Some(limit) = succeeds_every {
+        flow = flow.succeeds_every(limit);
+    }
+    if let Some(limit) = takes_at_most {
+        flow = flow.takes_at_most(limit);
+    }
+    if let Some(command) = on_late {
+        let folder = folder.to_owned();
+        flow = flow.on_late(move |late| {
+            let news = serde_json::json!({
+                "project": late.project,
+                "flow": late.flow,
+                "run": late.run_id,
+                "late": !late.is_over,
+                "message": late.to_string(),
+            });
+            run_hook(command.clone(), folder.clone(), news.to_string())
+        });
     }
 
     let mut schedules = Vec::new();
@@ -736,6 +763,9 @@ max_parallel = 2
 on_success = ["./tell.sh", "done"]
 on_failure = ["./tell.sh", "failed"]
 on_waiting = ["./tell.sh", "waiting"]
+succeeds_every = "26h"
+takes_at_most = "90m"
+on_late = ["./tell.sh", "late"]
 
 [[schedule]]
 cron = "0 3 * * *"

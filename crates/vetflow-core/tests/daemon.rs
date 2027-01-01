@@ -705,7 +705,8 @@ async fn a_task_that_gets_further_each_time_survives_every_death() {
             let there = there.clone();
             async move {
                 for part in 1..=8 {
-                    ctx.step("part", part, |_| async move { Ok(part) }).await?;
+                    ctx.step("part", part, |_, _| async move { Ok(part) })
+                        .await?;
                     if ctx.attempt == part {
                         there.notify_one();
                         std::future::pending::<()>().await;

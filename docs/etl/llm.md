@@ -97,7 +97,7 @@ writer's calls in a [step](../steps.md) and record what each one used, and
 def write_draft(facts: dict, objections: list[str], ctx: vf.Context) -> dict:
     prompt = writer_prompt(facts, objections)
 
-    def ask() -> dict:
+    def ask(prompt: str) -> dict:
         reply = ask_model(prompt, schema=Edition.model_json_schema())
         ctx.record_usage(reply.input_tokens, reply.output_tokens, reply.cost)
         return json.loads(reply.text)

@@ -13,15 +13,15 @@ gets the stored answer without making the call.
 ```python
 @vf.task(retries=3)
 def trip(city: str, ctx: vf.Context) -> Hotel:
-    plan = ctx.step("plan", lambda: ask_for_a_plan(city), request=city)
-    return ctx.step("hotel", lambda: find_hotel(plan), request=plan, returns=Hotel)
+    plan = ctx.step("plan", ask_for_a_plan, request=city)
+    return ctx.step("hotel", find_hotel, request=plan, returns=Hotel)
 ```
 
 ```rust
 Task::new("trip", |ctx| async move {
     let city: String = ctx.input("city")?;
-    let plan: String = ctx.step("plan", &city, |_| ask_for_a_plan(&city)).await?;
-    let hotel: Hotel = ctx.step("hotel", &plan, |_| find_hotel(&plan)).await?;
+    let plan: String = ctx.step("plan", &city, |city, _| ask_for_a_plan(city)).await?;
+    let hotel: Hotel = ctx.step("hotel", &plan, |plan, _| find_hotel(plan)).await?;
     Ok(serde_json::to_value(hotel)?)
 })
 .retries(3)
@@ -39,9 +39,13 @@ request changed, because a prompt now has other data in it, the call is made
 again, so an old answer is never given to a new question.
 
 Put in the request everything that changes the answer, such as the model and
-the prompt. Without it, only the name tells two calls apart, which is enough
-when the call never changes during a run. Leave `request` out then in Python,
-and give `()` in Rust.
+the prompt. The function that makes the call receives it, so there is one place
+to write it, and what the store keeps is what was sent. vetflow cannot see what
+the function really sends, so use what it receives and nothing else.
+
+Without a request, only the name tells two calls apart, which is enough when the
+call never changes during a run. Leave `request` out then in Python, where the
+function takes no arguments, and give `()` in Rust.
 
 A task can make the same call several times, in a loop that asks for five
 different ideas for instance. The first time gets the first answer that was
@@ -49,17 +53,16 @@ stored, the second time the second one, and so on.
 
 ## In Python
 
-The second argument of `ctx.step` is a function without arguments that makes
-the call, usually a `lambda`. In an `async def` task use `step_async`, whose
-function returns something to await. Several of them can run at once with
-`asyncio.gather`.
+The second argument of `ctx.step` is the function that makes the call. In an
+`async def` task use `step_async`, whose function returns something to await.
+Several of them can run at once with `asyncio.gather`.
 
 ```python
 @vf.task(retries=3)
 async def trip(city: str, ctx: vf.Context) -> list[str]:
     return await asyncio.gather(
-        ctx.step_async("plan", lambda: ask_for_a_plan(city), request=city),
-        ctx.step_async("weather", lambda: ask_for_the_weather(city), request=city),
+        ctx.step_async("plan", ask_for_a_plan, request=city),
+        ctx.step_async("weather", ask_for_the_weather, request=city),
     )
 ```
 
@@ -140,7 +143,7 @@ one took and why the failed ones failed. A step can also record the tokens and
 the cost of its call.
 
 ```python
-def draft() -> str:
+def draft(prompt: str) -> str:
     reply = client.ask(prompt)
     ctx.record_usage(reply.input_tokens, reply.output_tokens)
     return reply.text
@@ -151,8 +154,8 @@ text = ctx.step("draft", draft, request=prompt)
 
 ```rust
 let answer: String = ctx
-    .step("draft", &prompt, |step| async move {
-        let reply = client.ask(&prompt).await?;
+    .step("draft", &prompt, |prompt, step| async move {
+        let reply = client.ask(prompt).await?;
         step.record_usage(Usage::tokens(reply.input_tokens, reply.output_tokens));
         Ok(reply.text)
     })

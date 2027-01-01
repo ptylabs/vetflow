@@ -33,7 +33,7 @@ def data(rows: int) -> dict:
 def train(ctx: vf.Context, data: dict, key: vf.Secret) -> dict:
     vf.log("training with " + key.expose())
     calls = Path(os.environ["CALLS"])
-    def ask():
+    def ask(rows):
         calls.write_text(calls.read_text() + "call\\n" if calls.exists() else "call\\n")
         return 0.9
     score = ctx.step("ask", ask, request=data["rows"])

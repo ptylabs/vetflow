@@ -24,6 +24,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | [Calls that a retry does not repeat](steps.md) | `ctx.step` | `ctx.step` and `ctx.step_async` |
 | [Budgets](budgets.md) for tokens, cost, time and steps | `Task::budget` and `Flow::budget` | `budget` on the task and the flow, with `vf.budget` |
 | [Running a run again](replay.md) with its recorded answers | `Engine::replay` | `vf.replay` |
+| [Taking a run](pull.md) to another machine | `Store::pack` and `Store::unpack` | `vetflow pull`, `pack` and `unpack`, which come with the package |
 | Daemon with cron schedules | Yes | Yes, `vf.serve` |
 | Starting a run of a served flow | `Store::start` or `vetflow run` | `vetflow run`, which comes with the package |
 | [Metrics](metrics.md) for Prometheus | `Daemon::metrics` | `metrics` of `vf.serve` |
@@ -36,6 +37,7 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | [Schedules that end](scheduler.md#schedules-that-end) | `until`, `max_runs`, `until_succeeded` and `ctx.end_schedule` | The same |
 | [Backfills](scheduler.md#backfills) over past dates | `Engine::backfill` | `vf.backfill` |
 | [Hooks](hooks.md) when a run ends or waits for a person | `Flow::on_success`, `Flow::on_failure` and `Flow::on_waiting` | The same options on the flow, and `vf.webhook` |
+| [Hearing that a flow is late](hooks.md#a-flow-that-did-not-run-or-takes-too-long) | `Flow::succeeds_every`, `Flow::takes_at_most` and `Flow::on_late` | The same options on the flow |
 | Secrets from the environment, a file or the OS keyring | Yes | Yes |
 | [Labels on data](labels.md) and policies on where it may go | `labels`, `removes`, `sends_to`, `Flow::policy` | The same options on the task, `policies` with `vf.deny` |
 | Task logs | `ctx.log` | `vf.log` |
@@ -48,10 +50,12 @@ Both are meant to be complete. Today each has a few things the other lacks.
 | A long function that [stops early](tasks.md#stopping-a-long-function) once it is cancelled | `ctx.cancel` | `ctx.cancelled` |
 | Verifiers and reject policies | Yes | Yes, with `vf.check`, `vf.schema` and `vf.judge` |
 | Approval by a person, and escalation of rejections | `.approve(by)`, `OnReject::Escalate` | `vf.approve`, `vf.escalate` |
+| [Comparing an output with earlier runs](verification.md#comparing-with-earlier-runs) | `Task::usual` with `Usual`, and `check.earlier` | `vf.usual`, and `earlier` of `vf.check` |
 | Language model judges | Any verifier with your own client, which makes its call in `check.step` | `vf.judge`, for Anthropic and OpenAI-compatible servers |
 | Cache invalidated when the task code changes | By hand, with `.version()` | Yes, from a hash of the source |
 | Type checks while a flow runs | When an input is read, with `serde` | Inputs and outputs, from the type hints |
 | Type checks before it runs | `Task::returns` and `Task::reads` | From the type hints |
+| [How every flow is doing](cli.md#how-everything-is-doing) now | `Store::status` | `vetflow status`, which comes with the package |
 | [Statistics](cli.md#how-a-flow-does-over-time) over many runs | `Store::stats` | `vetflow stats`, which comes with the package |
 | Checking that a history was not changed | `Store::verify` | `vetflow verify`, which comes with the package |
 | Destroying the content of a run | `Store::shred` | `vetflow shred`, which comes with the package |

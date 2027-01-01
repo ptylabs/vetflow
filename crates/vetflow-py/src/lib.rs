@@ -19,9 +19,10 @@ use serde_json::Value;
 use vetflow_core::remote::Known;
 use vetflow_core::{
     After, Allow, Backfill, Budget, CancellationToken, Daemon, EarlierRuns, Engine, Error, Event,
-    Flow, Journal, Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Process,
-    Replay, RunIf, RunReport, Schedule, SecretRef, Shell, Spawned, Spawner, Step, Task, TaskCtx,
-    TaskError, Turn, Turns, Usage, Verdict, VerifyCtx, WaitFor, WaitUntil, Wasm, Worker, Workers,
+    Flow, Journal, Late, Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Process,
+    Replay, RunIf, RunReport, RunState, Schedule, SecretRef, Shell, Spawned, Spawner, Step, Task,
+    TaskCtx, TaskError, Turn, Turns, Usage, Usual, Verdict, VerifyCtx, WaitFor, WaitUntil, Wasm,
+    Worker, Workers,
 };
 
 create_exception!(
@@ -72,6 +73,10 @@ struct FlowSpec {
     on_failure: Option<Py<PyAny>>,
     #[pyo3(attribute("_on_waiting"))]
     on_waiting: Option<Py<PyAny>>,
+    succeeds_every: Option<f64>,
+    takes_at_most: Option<f64>,
+    #[pyo3(attribute("_on_late"))]
+    on_late: Option<Py<PyAny>>,
 }
 
 /// A task as declared in Python. `call` takes inputs and parameters as JSON
@@ -300,7 +305,6 @@ impl TaskLog {
 #[pyclass(frozen, module = "vetflow")]
 struct Attempt {
     spawner: Spawner,
-    earlier: EarlierRuns,
     calls: Calls,
     cancel: CancellationToken,
     #[pyo3(get)]
@@ -317,8 +321,38 @@ struct Attempt {
 struct Calls {
     journal: Journal,
     turns: Turns,
+    earlier: EarlierRuns,
+    run_id: String,
+    task: String,
     /// The engine's runtime, to wait on it from a thread of Python.
     runtime: tokio::runtime::Handle,
+}
+
+/// What `vf.usual` compares with.
+#[pyclass(frozen, module = "vetflow", name = "Usual")]
+struct PyUsual {
+    usual: Usual,
+}
+
+#[pymethods]
+impl PyUsual {
+    #[new]
+    fn new(within: f64, last: usize, at_least: usize) -> PyResult<Self> {
+        let usual = Usual::within(within).last(last).at_least(at_least);
+        match usual.unfit() {
+            None => Ok(Self { usual }),
+            Some(why) => Err(PyValueError::new_err(why)),
+        }
+    }
+
+    /// Whether `number` passes next to those of earlier runs, and what to say.
+    fn judge(&self, number: f64, earlier: Vec<f64>) -> (bool, Option<String>) {
+        match self.usual.judge(number, earlier) {
+            Verdict::Note(note) => (true, Some(note)),
+            Verdict::Reject(feedback) => (false, Some(feedback)),
+            _ => (true, None),
+        }
+    }
 }
 
 /// The turn of a call in a pool.
@@ -364,7 +398,7 @@ impl Attempt {
     }
 
     fn output_of(&self, py: Python<'_>, run_id: &str, task: &str) -> PyResult<String> {
-        py.detach(|| self.earlier.output_of(run_id, task))
+        py.detach(|| self.calls.earlier.output_of(run_id, task))
             .map(|output| output.to_string())
             .map_err(|err| PyRuntimeError::new_err(err.to_string()))
     }
@@ -407,6 +441,19 @@ impl Calls {
         py.detach(|| self.runtime.block_on(self.turns.take(&pool)))
             .map(PyTurn::from)
             .map_err(|err| PyRuntimeError::new_err(err.to_string()))
+    }
+
+    /// What the task returned in earlier runs, as a JSON list.
+    fn earlier_outputs(
+        &self,
+        py: Python<'_>,
+        last: usize,
+        across: Vec<String>,
+    ) -> PyResult<String> {
+        let (run_id, task) = (&self.run_id, &self.task);
+        py.detach(|| self.earlier.accepted_before(run_id, task, last, &across))
+            .map(|outputs| Value::Array(outputs).to_string())
+            .map_err(|err| PyValueError::new_err(err.to_string()))
     }
 
     /// The answer an earlier attempt stored for this call, or the step to
@@ -823,6 +870,19 @@ fn build_flow(spec: FlowSpec) -> PyResult<Flow> {
     if let Some(hook) = spec.on_waiting {
         flow = flow.on_waiting(call_hook(hook));
     }
+    let limit = |option: &str, seconds: f64| {
+        Duration::try_from_secs_f64(seconds)
+            .map_err(|err| PyValueError::new_err(format!("invalid {option}: {err}")))
+    };
+    if let Some(every) = spec.succeeds_every {
+        flow = flow.succeeds_every(limit("succeeds_every", every)?);
+    }
+    if let Some(at_most) = spec.takes_at_most {
+        flow = flow.takes_at_most(limit("takes_at_most", at_most)?);
+    }
+    if let Some(hook) = spec.on_late {
+        flow = flow.on_late(tell_late(hook));
+    }
     Ok(flow)
 }
 
@@ -837,6 +897,28 @@ fn call_hook(
             move |py| hook.call1(py, ended(report)?),
             |_| Ok(()),
         ))
+    }
+}
+
+/// Like `call_hook`, for what is late.
+fn tell_late(
+    hook: Py<PyAny>,
+) -> impl Fn(Late) -> Pin<Box<dyn Future<Output = Result<(), TaskError>> + Send>> {
+    let hook = Arc::new(hook);
+    move |late| {
+        let hook = Arc::clone(&hook);
+        let message = late.to_string();
+        let news = (
+            late.project,
+            late.flow,
+            late.run_id,
+            late.since,
+            late.limit.as_secs_f64(),
+            late.is_over,
+            late.ended.map(RunState::as_str),
+            message,
+        );
+        Box::pin(wait_for(move |py| hook.call1(py, news), |_| Ok(())))
     }
 }
 
@@ -1227,10 +1309,12 @@ async fn call_python(
     };
     let attempt = Attempt {
         spawner: ctx.spawner(),
-        earlier: ctx.earlier_runs(),
         calls: Calls {
             journal: ctx.journal(),
             turns: ctx.turns(),
+            earlier: ctx.earlier_runs(),
+            run_id: ctx.run_id.clone(),
+            task: ctx.task.clone(),
             runtime: tokio::runtime::Handle::current(),
         },
         cancel: ctx.cancel.clone(),
@@ -1250,7 +1334,7 @@ async fn call_python(
 }
 
 /// Runs the Python verifier at `index` on the output, on a thread of its own
-/// like a body, which gives back the feedback of a rejection or `None`. An
+/// like a body, which gives back whether it passes and what it says about it. An
 /// exception in it fails the attempt.
 async fn verify_python(
     verify: Arc<Py<PyAny>>,
@@ -1262,13 +1346,17 @@ async fn verify_python(
     let calls = Calls {
         journal: check.journal(),
         turns: check.turns(),
+        earlier: check.earlier_runs(),
+        run_id: check.run_id.clone(),
+        task: check.task.clone(),
         runtime: tokio::runtime::Handle::current(),
     };
     let start = |py: Python<'_>| verify.call1(py, (index, output, inputs, calls));
-    let feedback: Option<String> = wait_for(start, |result| result.extract()).await?;
-    Ok(match feedback {
-        None => Verdict::Pass,
-        Some(feedback) => Verdict::Reject(feedback),
+    let (passed, text): (bool, Option<String>) = wait_for(start, |result| result.extract()).await?;
+    Ok(match text {
+        Some(note) if passed => Verdict::Note(note),
+        None if passed => Verdict::Pass,
+        text => Verdict::Reject(text.unwrap_or_default()),
     })
 }
 
@@ -1419,6 +1507,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<TaskLog>()?;
     m.add_class::<Attempt>()?;
     m.add_class::<PyStep>()?;
+    m.add_class::<PyUsual>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

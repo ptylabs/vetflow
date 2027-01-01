@@ -46,7 +46,8 @@ async fn runs_in_a_server_are_inspected_and_controlled() {
 
     let task = format!("{id}/send");
     for command in [
-        &["flows"][..],
+        &["status"][..],
+        &["flows"],
         &["schedules"],
         &["workers"],
         &["show", id],

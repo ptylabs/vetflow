@@ -13,6 +13,9 @@ ignore = [
     # the 7 days we wait. To be removed with them, from 2027-01-06.
     { id = "RUSTSEC-2026-0740", reason = "the fixed zbus is too new until 2027-01-06" },
     { id = "RUSTSEC-2026-0741", reason = "the fixed zvariant is too new until 2027-01-06" },
+    # A program that offers a service on D-Bus can stop answering. vetflow offers none, it
+    # only asks the keyring. Fixed in zbus 5.19.3, to be removed with it from 2027-01-08.
+    { id = "RUSTSEC-2026-0752", reason = "only services are affected, and vetflow is none" },
 ]
 
 [licenses]

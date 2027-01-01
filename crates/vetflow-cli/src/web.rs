@@ -11,10 +11,11 @@ use std::time::Duration;
 use vetflow_core::{RunFilter, RunState, Store};
 
 use crate::graph::{self, Node};
+use crate::status::Problem;
 use crate::task::{Shown, TaskDetail};
 use crate::timeline::{self, Attempt};
 use crate::view::TaskRow;
-use crate::{Result, logs, now_ms, output, unreadable, view};
+use crate::{Result, logs, now_ms, output, status, unreadable, view};
 
 /// The longest request that is read, and for how long.
 const MAX_REQUEST: usize = 16 * 1024;
@@ -179,8 +180,10 @@ impl Site {
     ) -> std::result::Result<String, Failure> {
         // A page that panicked only read, so the store is as good as before.
         let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        if path == "/" {
-            return Ok(runs(&store, query)?);
+        match path {
+            "/" => return Ok(status_page(&store)?),
+            "/runs" => return Ok(runs(&store, query)?),
+            _ => {}
         }
         let Some(rest) = path.strip_prefix("/runs/") else {
             return Err(Failure::missing("there is no such page"));
@@ -220,6 +223,57 @@ fn respond(status: &str, kind: &str, headers: &str, body: &str) -> String {
         "HTTP/1.1 {status}\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {}\r\n{HEADERS}{headers}\r\n{body}",
         body.len()
     )
+}
+
+/// How every flow is doing today.
+fn status_page(store: &Store) -> Result<String> {
+    let status = store.status(status::today()?)?;
+    let now = now_ms();
+    let mut rows = Vec::new();
+    for flow in &status.flows {
+        let last = flow.last_run.as_ref();
+        let runs = format!(
+            "/runs?project={}&flow={}",
+            encode(&flow.project),
+            encode(&flow.flow)
+        );
+        let problems = status::problems(store, flow)?;
+        let problems: Vec<String> = problems.iter().map(problem).collect();
+        rows.push(vec![
+            link(&runs, &format!("{}/{}", flow.project, flow.flow)),
+            colored(&output::or_dash(status::last_state(flow))),
+            output::or_dash(last.map(|run| {
+                let started = output::moment(run.created_at, now);
+                link(&format!("/runs/{}", run.id), &started)
+            })),
+            output::or_dash(status::runs_of(flow)),
+            output::or_dash(status::next_run(flow).map(|at| output::moment(at, now))),
+            problems.concat(),
+        ]);
+    }
+    let headers = ["Flow", "Last run", "Started", "Today", "Next", "Attention"];
+    let listed = match rows.len() {
+        0 => "<p>No flow has run today.</p>".to_owned(),
+        _ => table(&headers, &rows),
+    };
+    let summary = paragraph(&status::summary(&status));
+    let idle = match status.idle_flows {
+        0 => String::new(),
+        n => format!("<p class=\"quiet\">Flows that have not run today: {n}.</p>"),
+    };
+    let body = format!("{summary}{listed}{idle}");
+    Ok(document("Status", "<h1>Today</h1>", &body))
+}
+
+fn problem(problem: &Problem) -> String {
+    let text = escape(&problem.text);
+    match &problem.run {
+        Some(run) => {
+            let run = link(&format!("/runs/{run}"), output::short(run));
+            format!("<p>{run} {text}</p>")
+        }
+        None => format!("<p>{text}</p>"),
+    }
 }
 
 fn runs(store: &Store, query: &HashMap<String, String>) -> Result<String> {
@@ -324,6 +378,9 @@ fn run_page(store: &Store, run_id: &str, all: bool) -> Result<String> {
     );
     if let Some(replay) = &info.replay {
         body += &paragraph(&crate::replay_note(replay));
+    }
+    if let Some(pulled) = &info.pulled {
+        body += &paragraph(&crate::pulled_note(pulled)?);
     }
     if let Some(why) = &run.stuck_because {
         body += &paragraph(&crate::stuck_note(why));
@@ -433,7 +490,7 @@ fn document(title: &str, above: &str, body: &str) -> String {
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width\"><title>{}, vetflow</title>\
          <link rel=\"stylesheet\" href=\"/page.css\"><script src=\"/page.js\" defer></script></head>\
-         <body><header>{above}</header><main>{body}</main></body></html>",
+         <body><nav><a href=\"/\">Status</a> <a href=\"/runs\">Runs</a></nav><header>{above}</header><main>{body}</main></body></html>",
         escape(title)
     )
 }
@@ -542,7 +599,10 @@ fn parse_query(query: &str) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use vetflow_core::{CancellationToken, Control, Daemon, Engine, Flow, Task, TaskError};
+    use vetflow_core::remote::Identity;
+    use vetflow_core::{
+        CancellationToken, Control, Daemon, Engine, Flow, Signers, Task, TaskError,
+    };
 
     use super::*;
 
@@ -672,13 +732,13 @@ mod tests {
         assert!(stopped.await.is_err());
 
         let site = site(&folder);
-        let all = get(&site, "/");
+        let all = get(&site, "/runs");
         assert!(
             all.contains("<span class=\"running\">running</span>"),
             "{all}"
         );
         for (state, run) in &runs {
-            let list = get(&site, &format!("/?state={state}&flow=&project="));
+            let list = get(&site, &format!("/runs?state={state}&flow=&project="));
             assert!(list.contains(&format!("href=\"/runs/{run}\"")), "{list}");
             assert_eq!(list.matches("href=\"/runs/").count(), 1, "{list}");
             let page = get(&site, &format!("/runs/{run}"));
@@ -696,13 +756,53 @@ mod tests {
             let drawn = page.contains("<svg class=\"graph\"");
             assert_eq!(drawn, page.contains("/after\""), "{page}");
         }
+        // The first page says what is wrong with each, and leads to it.
+        let first = get(&site, "/");
+        let at = |text: &str| first.find(text).unwrap_or_else(|| panic!("{text} {first}"));
+        assert!(at("work failed: it says &lt;no&gt; &amp; leaves") < at("/good</a>"));
+        for (said, run) in [
+            ("is paused", &runs[1].1),
+            ("work failed: ", &runs[3].1),
+            ("work waits for approval by ana", &runs[4].1),
+            ("is stuck, ", &runs[5].1),
+        ] {
+            let said = format!("href=\"/runs/{run}\">{}</a> {said}", output::short(run));
+            at(&said);
+        }
         // Whoever has to approve it reads the output first.
         let asked = get(&site, &format!("/runs/{}/work", waiting.run_id));
         assert!(asked.contains("<h2>Output</h2><pre>1</pre>"), "{asked}");
         let (_, stuck) = runs.last().unwrap();
         let page = get(&site, &format!("/runs/{stuck}"));
         assert!(page.contains("has task `work`, not in the flow"), "{page}");
-        assert!(get(&site, "/?flow=none").contains("There are no runs like that"));
+        assert!(get(&site, "/runs?flow=none").contains("There are no runs like that"));
+    }
+
+    #[tokio::test]
+    async fn a_run_from_another_machine_says_so_and_does_not_count_today() {
+        let [there, here] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let run = run(&there, "good", None).await;
+        let store = Store::open(there.path().join("store.db")).unwrap();
+        let me = Identity::generate().unwrap();
+        let mut packed = Vec::new();
+        store
+            .pack(&run, &me.public_key(), "ana", &mut packed)
+            .unwrap();
+        let store = Store::open(here.path().join("store.db")).unwrap();
+        let known = Signers::of_user().unwrap();
+        store
+            .signed_by(me)
+            .unpack(packed.as_slice(), &known)
+            .unwrap();
+
+        let site = site(&here);
+        let page = get(&site, &format!("/runs/{run}"));
+        assert!(
+            page.contains("<p>ran on another machine, pulled from "),
+            "{page}"
+        );
+        let first = get(&site, "/");
+        assert!(first.contains("No flow has run today."), "{first}");
     }
 
     #[tokio::test]
@@ -718,7 +818,7 @@ mod tests {
         let task = get(&site, &format!("/runs/{run}/work"));
         assert!(task.contains("&lt;b&gt;started&lt;/b&gt;"), "{task}");
         assert!(!task.contains("<b>"), "{task}");
-        let list = get(&site, "/?flow=%22%3E%3Cb%3E");
+        let list = get(&site, "/runs?flow=%22%3E%3Cb%3E");
         assert!(list.contains("value=\"&quot;&gt;&lt;b&gt;\""), "{list}");
         let missing = get(&site, &format!("/runs/{run}/%3Cb%3E"));
         assert!(missing.starts_with("HTTP/1.1 404 "), "{missing}");

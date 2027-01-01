@@ -25,6 +25,14 @@ command on the other machine, and 1 when it cannot be reached.
 
 ## Looking at runs
 
+### vetflow status
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `since` | number | The runs created from then on are counted |
+| `flows` | list of [status of a flow](#status-of-a-flow) | Those that need attention first |
+| `idle_flows` | number | How many flows are not listed, because they have not run since then, no process has them and nothing is expected of them |
+
 ### vetflow runs
 
 A list with these.
@@ -37,6 +45,7 @@ A list with these.
 | `created_at` | number | When it was created |
 | `state` | text or null | Its state, `null` until some process takes it |
 | `tolerated_failures` | number | How many instances of mapped tasks failed in a run that succeeded |
+| `pulled` | [pulled](#pulled) or null | Where it comes from, if it [ran on another machine](pull.md) |
 
 ### vetflow show
 
@@ -57,6 +66,8 @@ A list with these.
 | `pool_waits` | list of [pool wait](#pool-wait) | The pools that its tasks wait for |
 | `worker_waits` | list of [worker wait](#worker-wait) | The tasks that no connected worker can take |
 | `asks` | list of [question](#question) | The tasks that ask from time to time whether something is ready |
+| `pulled` | [pulled](#pulled) or null | Where it comes from, if it [ran on another machine](pull.md) |
+| `copies` | list of [copy](#copy) | Who took it to another machine |
 
 ### vetflow task
 
@@ -147,6 +158,9 @@ A list with these.
 | `succeeded` | number | How many of them succeeded |
 | `ended_at` | number or null | When the schedule ended |
 | `ended_why` | text or null | Why |
+| `skipped` | number | How many times it started no run because one was still going |
+| `skipped_at` | number or null | When that last happened |
+| `skipped_for` | text or null | The run that was going then |
 
 ### vetflow workers
 
@@ -241,6 +255,14 @@ A list with one of these per interval, once they have all ended.
 | `requested` | text | What was asked for, such as `pause` or `approve` |
 | `reason` | text or null | The reason of a rejection |
 
+### vetflow pull
+
+Also what `vetflow unpack` prints.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `run` | text | The id of the run, which is the same as on the other machine |
+
 ### vetflow shred
 
 | Field | Type | Meaning |
@@ -304,6 +326,40 @@ A list with one of these per interval, once they have all ended.
 
 ## What they have in common
 
+### Status of a flow
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `project` | text | The project of the flow |
+| `flow` | text | Its name |
+| `last_run` | [last run](#last-run) or null | The newest one, however old it is |
+| `succeeded` | number | How many of the runs that are counted succeeded |
+| `failed` | number | How many failed |
+| `cancelled` | number | How many were cancelled |
+| `unfinished` | number | How many have not ended |
+| `next_run` | number or null | When a schedule starts the next one |
+| `is_served` | boolean | Whether some running process has the flow |
+| `attention` | list of [attention](#attention) | What someone should look at, empty when all is well |
+
+### Last run
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | text | The id of the run |
+| `state` | text or null | Its state |
+| `created_at` | number | When it was created |
+| `tolerated_failures` | number | As in `runs` |
+
+### Attention
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `what` | text | `failed`, `stuck`, `abandoned`, `overdue`, `late`, `slow`, `waiting` or `paused`, as [How everything is doing](cli.md#how-everything-is-doing) explains |
+| `run` | text or null | The run it is about, null when it is about the flow |
+| `since` | number | Since when |
+| `limit_ms` | number or null | The time that the flow allows, for `late` and `slow` |
+| `reason` | text or null | Why it failed, is stuck or waits, which needs the key of the store |
+
 ### State of a run
 
 | Field | Type | Meaning |
@@ -315,6 +371,21 @@ A list with one of these per interval, once they have all ended.
 | `duration_ms` | number or null | From one to the other, or until now |
 | `stuck_because` | text or null | Why nobody can go on with it, when it is `stuck` |
 | `tolerated_failures` | number | As in `runs` |
+
+### Pulled
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `from` | text | The key of the machine it comes from |
+| `at` | number | When it arrived |
+
+### Copy
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `actor` | text | Who took it |
+| `key` | text | The only key that can read that copy |
+| `at` | number | When |
 
 ### Task
 
@@ -381,7 +452,7 @@ A list with one of these per interval, once they have all ended.
 | `attempt` | number | The attempt whose output it is about |
 | `verifier` | text | The name of the verifier |
 | `passed` | boolean | Whether it accepted the output |
-| `feedback` | text or null | What was wrong with it |
+| `feedback` | text or null | What was wrong with it, or what a verifier that passed it noted |
 | `took_ms` | number | How long the verifier took |
 | `at` | number | When |
 

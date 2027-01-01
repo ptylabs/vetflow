@@ -187,6 +187,15 @@ on_failure = ["./tell.sh", "ops"]
 on_waiting = ["./tell.sh", "sales"]
 ```
 
+`on_late` runs one when the flow has not succeeded for the time in `succeeds_every`, or a
+run takes longer than `takes_at_most`, and again when that is over.
+
+```toml
+succeeds_every = "26h"
+takes_at_most = "90m"
+on_late = ["./tell.sh", "ops"]
+```
+
 The command starts in the manifest's folder with an empty environment, like those of
 the tasks but without their limits. It reads one JSON document on stdin, which says
 what happened and has nothing that a task returned.
@@ -195,8 +204,15 @@ what happened and has nothing that a task returned.
 {"project": "shop", "flow": "order", "run": "01MAR1AEHSXW6C9CXTN78J7KFD", "state": "waiting", "failed": [], "asked": {"quote": "the sales desk"}}
 ```
 
+About something late it says which flow, and which run if it is one, and `late` is
+`false` when it is over.
+
+```json
+{"project": "shop", "flow": "order", "run": null, "late": true, "message": "order has not succeeded for more than 1d 2h"}
+```
+
 A command that fails or takes more than a minute is logged and changes nothing in the
-run. [Hearing about a run that ended or waits](hooks.md) has the rest.
+run. [Hearing about a run that ended, waits or is late](hooks.md) has the rest.
 
 ## Mistakes in a manifest
 

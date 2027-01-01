@@ -333,7 +333,8 @@ that starts while the schedule keeps working runs beside it.
 A schedule can come due while the previous run of its flow has not finished,
 such as a flow that takes twelve minutes on a schedule every ten. By default
 the daemon skips that occurrence, writes a line to its log, and starts the
-next run at the following occurrence after the flow is free. A run counts as
+next run at the following occurrence after the flow is free. `vetflow schedules` counts
+them in `SKIPPED`, and with `--json` it says when the last one was and for which run. A run counts as
 unfinished whether it is executing, paused or left by a crash, and wherever it
 was started from.
 

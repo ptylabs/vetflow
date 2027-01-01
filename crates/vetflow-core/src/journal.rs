@@ -166,18 +166,19 @@ impl Journal {
     }
 
     /// What `step` of a task and of a verifier do.
-    pub(crate) async fn step<T, F, Fut>(
+    pub(crate) async fn step<T, R, F, Fut>(
         &self,
         name: &str,
-        request: impl Serialize,
+        request: R,
         call: F,
     ) -> Result<T, TaskError>
     where
         T: Serialize + DeserializeOwned,
-        F: FnOnce(StepCtx) -> Fut,
+        R: Serialize,
+        F: FnOnce(R, StepCtx) -> Fut,
         Fut: Future<Output = Result<T, TaskError>>,
     {
-        let step = match self.begin(name, request)? {
+        let step = match self.begin(name, &request)? {
             Step::Recorded(answer) => {
                 return T::deserialize(answer).map_err(|err| {
                     TaskError::fatal(format!(
@@ -187,7 +188,7 @@ impl Journal {
             }
             Step::New(step) => step,
         };
-        match call(step.ctx()).await {
+        match call(request, step.ctx()).await {
             Ok(answer) => {
                 let answer = step.succeed(serde_json::to_value(answer)?).await?;
                 Ok(T::deserialize(answer)?)
@@ -294,30 +295,28 @@ impl StepCtx {
 impl TaskCtx {
     /// Makes a call to the outside world once. The answer is stored before
     /// this returns, and a later attempt that reaches the same step with the
-    /// same `request` gets it without running `call`. After a verifier or a
-    /// person rejects the output, the next attempt makes every call again.
+    /// same `request` gets it without running `call`, which receives the
+    /// request, so what is stored is what was sent. Use `()` for a call without
+    /// one. After a verifier or a person rejects the output, the next attempt
+    /// makes every call again.
     ///
     /// ```no_run
     /// # use vetflow_core::{Task, TaskError};
     /// # async fn ask(prompt: &str) -> Result<String, TaskError> { Ok(prompt.into()) }
     /// let plan = Task::new("plan", |ctx| async move {
     ///     let prompt = "Plan the trip";
-    ///     let answer = ctx.step("ask", prompt, |_| ask(prompt)).await?;
+    ///     let answer = ctx.step("ask", prompt, |prompt, _| ask(prompt)).await?;
     ///     Ok(answer.into())
     /// });
     /// ```
     ///
     /// Limit: a crash after the call and before its answer is stored makes the
     /// call again, so it can happen twice.
-    pub async fn step<T, F, Fut>(
-        &self,
-        name: &str,
-        request: impl Serialize,
-        call: F,
-    ) -> Result<T, TaskError>
+    pub async fn step<T, R, F, Fut>(&self, name: &str, request: R, call: F) -> Result<T, TaskError>
     where
         T: Serialize + DeserializeOwned,
-        F: FnOnce(StepCtx) -> Fut,
+        R: Serialize,
+        F: FnOnce(R, StepCtx) -> Fut,
         Fut: Future<Output = Result<T, TaskError>>,
     {
         self.journal.step(name, request, call).await

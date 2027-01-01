@@ -22,7 +22,7 @@ type Calls = Arc<AtomicU32>;
 
 /// A call to a model that uses 100 tokens and costs 0.1.
 async fn ask(ctx: &TaskCtx, calls: &Calls, question: u32) -> Result<u32, TaskError> {
-    ctx.step("ask", question, |step| async move {
+    ctx.step("ask", question, |_, step| async move {
         step.record_usage(Usage::tokens(90, 10).with_cost(0.1));
         Ok(calls.fetch_add(1, Ordering::SeqCst) + 1)
     })
@@ -181,7 +181,7 @@ async fn a_cost_budget_does_not_go_on_after_a_call_without_a_cost() {
     let store = TempStore::new();
     let task = Task::new("agent", |ctx| async move {
         for question in 0..5 {
-            ctx.step("ask", question, |step| async move {
+            ctx.step("ask", question, |_, step| async move {
                 step.record_usage(Usage::tokens(1, 1));
                 Ok(())
             })
@@ -210,7 +210,7 @@ fn strict_judge(task: Task, asked: &Calls) -> Task {
         let asked = asked.clone();
         async move {
             let reason: String = check
-                .step("ask", &*check.output, |step| async move {
+                .step("ask", &*check.output, |_, step| async move {
                     asked.fetch_add(1, Ordering::SeqCst);
                     step.record_usage(Usage::tokens(60, 40).with_cost(0.1));
                     Ok("not good".into())

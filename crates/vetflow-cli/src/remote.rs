@@ -67,6 +67,15 @@ pub enum RemoteAction {
     },
     /// Forget a machine.
     Forget { name: String },
+    /// Count what the owner of a key signs as theirs, and the runs they pack, without
+    /// letting them in.
+    Trust {
+        /// Their name, as the history of their runs shows it.
+        #[arg(value_parser = Known::parse_name)]
+        name: String,
+        /// Their key, which `vetflow remote` prints on their machine.
+        key: PublicKey,
+    },
     /// Answer the machines that were allowed, until Ctrl-C or SIGTERM.
     Serve {
         /// Where to listen. A port alone is only for this machine, and
@@ -81,6 +90,8 @@ pub enum RemoteAction {
 enum Needs {
     Any,
     Role(Role),
+    /// Any role that reads what is in a run.
+    Content,
     /// It belongs to the machine and to its owner.
     BeingThere,
 }
@@ -106,7 +117,8 @@ fn needs(command: &Command) -> Needs {
         | Command::Retry { .. }
         | Command::Replay { .. } => Needs::Role(Role::Operator),
         Command::Approve { .. } | Command::Reject { .. } => Needs::Role(Role::Approver),
-        Command::Flows
+        Command::Status { .. }
+        | Command::Flows
         | Command::Schedules { restart: None, .. }
         | Command::Workers { .. }
         | Command::Runs { .. }
@@ -118,9 +130,12 @@ fn needs(command: &Command) -> Needs {
         | Command::Logs { .. }
         | Command::Verify { .. }
         | Command::Ps => Needs::Any,
+        Command::Pack { .. } => Needs::Content,
         Command::Top
         | Command::Ui { .. }
         | Command::Export { .. }
+        | Command::Pull { .. }
+        | Command::Unpack { .. }
         | Command::Shred { .. }
         | Command::Prune { .. }
         | Command::Key { .. }
@@ -140,6 +155,7 @@ fn may(guest: &Guest, needs: Needs) -> bool {
     match needs {
         Needs::Any => guest.roles.iter().any(|role| *role != Role::Worker),
         Needs::Role(role) => guest.roles.contains(&role),
+        Needs::Content => sees_content(guest),
         Needs::BeingThere => false,
     }
 }
@@ -182,6 +198,7 @@ pub fn remote(store: &Path, action: Option<&RemoteAction>, json: bool) -> Result
     let mut known = Known::read()?;
     match action {
         None => return status(&known, json),
+        Some(RemoteAction::Trust { name, key }) => return Ok(Signers::remember(*key, Some(name))?),
         Some(RemoteAction::Serve { listen }) => return serve(store, *listen),
         Some(RemoteAction::Allow {
             name,
@@ -285,11 +302,38 @@ pub fn call(host: &str, cli: &Cli, args: &[OsString]) -> Result<u8> {
         args: without_host(args)?,
     };
     let order = Order::of(&cli.command)?;
+    let mut stdout = std::io::stdout().lock();
+    call_and_write(host, machine, &ask, order.as_ref(), &mut stdout)
+}
+
+/// Asks the machine called `host` for a run packed for `own`, the key of this user.
+/// Limit: the whole of it is in memory, as text.
+pub fn fetch(host: &str, machine: &Host, run: &str, own: &PublicKey) -> Result<String> {
+    let args = ["pack", run, "--for", &own.to_string()];
+    let ask = Ask {
+        args: args.map(str::to_owned).to_vec(),
+    };
+    let mut packed = Vec::new();
+    match call_and_write(host, machine, &ask, None, &mut packed)? {
+        0 => Ok(String::from_utf8(packed)?),
+        _ => Err(format!("{host} did not give the run").into()),
+    }
+}
+
+/// Asks a machine for a command, writes to `out` what it does there and returns its
+/// exit code.
+fn call_and_write(
+    host: &str,
+    machine: &Host,
+    ask: &Ask,
+    order: Option<&Order<'_>>,
+    out: &mut dyn Write,
+) -> Result<u8> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime
-        .block_on(converse(machine, &ask, order.as_ref()))
+        .block_on(converse(machine, ask, order, out))
         .map_err(|err| format!("{host} at {}: {err}", machine.address).into())
 }
 
@@ -308,7 +352,12 @@ fn without_host(args: &[OsString]) -> Result<Vec<String>> {
     Ok(kept)
 }
 
-async fn converse(machine: &Host, ask: &Ask, order: Option<&Order<'_>>) -> Result<u8> {
+async fn converse(
+    machine: &Host,
+    ask: &Ask,
+    order: Option<&Order<'_>>,
+    out: &mut dyn Write,
+) -> Result<u8> {
     let identity = Identity::of_user()?;
     let stream = timeout(PATIENCE, TcpStream::connect(&machine.address))
         .await
@@ -323,9 +372,8 @@ async fn converse(machine: &Host, ask: &Ask, order: Option<&Order<'_>>) -> Resul
             .map_err(|_| "the connection was lost")??;
         match answer.ok_or("the connection was closed before the command ended")? {
             Answer::Out { text } => {
-                let mut stdout = std::io::stdout().lock();
-                stdout.write_all(text.as_bytes())?;
-                stdout.flush()?;
+                out.write_all(text.as_bytes())?;
+                out.flush()?;
             }
             Answer::Err { text } => std::io::stderr().write_all(text.as_bytes())?,
             Answer::ToSign(draft) => {
@@ -541,6 +589,15 @@ fn checked(args: &[String], guest: &Guest) -> std::result::Result<String, (Strin
             2,
         ));
     }
+    // So that the record of who took a run is of who can read it.
+    if let Command::Pack { to, .. } = &cli.command
+        && *to != guest.key.to_string()
+    {
+        return Err((
+            "error: a run is only packed for the key that asks\n".into(),
+            2,
+        ));
+    }
     let needs = needs(&cli.command);
     if may(guest, needs) {
         return Ok(command_name(args));
@@ -549,6 +606,10 @@ fn checked(args: &[String], guest: &Guest) -> std::result::Result<String, (Strin
         Needs::Role(role) => format!(
             "this needs the role {}, and yours there is {}",
             role,
+            role_names(&guest.roles)
+        ),
+        Needs::Content => format!(
+            "this needs a role that reads content, and yours there is {}",
             role_names(&guest.roles)
         ),
         _ => "this command only works on the machine itself".into(),
@@ -624,6 +685,7 @@ mod tests {
     }
 
     const LOOK: &[&str] = &[
+        "status --since 7d",
         "workers",
         "flows",
         "schedules",
@@ -655,6 +717,8 @@ mod tests {
         "top",
         "ui",
         "export 01",
+        "pull 01",
+        "unpack file",
         "shred 01",
         "prune --older-than 1d",
         "key",
@@ -712,9 +776,29 @@ mod tests {
     }
 
     #[test]
+    fn a_run_is_packed_for_who_asks_if_they_may_read_it() {
+        use Role::{Approver, Operator, Reader, Viewer, Worker};
+        for (role, reads) in [
+            (Viewer, false),
+            (Worker, false),
+            (Reader, true),
+            (Operator, true),
+            (Approver, true),
+        ] {
+            let (ann, bob) = (guest(&[role]), guest(&[role]));
+            let pack_for = |key: &PublicKey| {
+                let args = ["pack", "01", "--for", &key.to_string()].map(str::to_owned);
+                checked(&args, &ann).is_ok()
+            };
+            assert_eq!(pack_for(&ann.key), reads, "{role}");
+            assert!(!pack_for(&bob.key), "{role}");
+        }
+    }
+
+    #[test]
     fn the_lists_above_name_every_command() {
         let listed = |name: &str| {
-            let all = [LOOK, OPERATE, APPROVE, NEVER].concat();
+            let all = [LOOK, OPERATE, APPROVE, NEVER, &["pack 01"]].concat();
             all.iter().any(|line| line.split(' ').next() == Some(name))
         };
         for command in Cli::command().get_subcommands() {

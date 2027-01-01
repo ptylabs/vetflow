@@ -9,12 +9,14 @@ mod logs;
 mod manifest;
 mod output;
 mod projects;
+mod pull;
 mod remote;
 mod run;
 mod serve;
 mod service;
 mod shim;
 mod stats;
+mod status;
 mod supervise;
 mod task;
 mod timeline;
@@ -34,8 +36,10 @@ use std::time::Duration;
 
 use crate::control::Order;
 use clap::{CommandFactory, Parser, Subcommand};
+use vetflow_core::remote::Known;
 use vetflow_core::{
-    Backfill, Collector, Content, Replay, ReplayInfo, RunFilter, RunState, SignedRequest, Store,
+    Backfill, Collector, Content, Pulled, Replay, ReplayInfo, RunFilter, RunState, SignedRequest,
+    Store,
 };
 
 #[derive(Parser)]
@@ -165,6 +169,14 @@ enum Command {
         #[arg(long = "return", value_name = "NAME", id = "give_back")]
         give_back: Option<String>,
     },
+    /// How every flow is doing, with those that need attention first: what failed,
+    /// waits, is late or was left halfway.
+    Status {
+        /// Count the runs created in this time, such as `12h` or `7d`, instead of
+        /// those of today.
+        #[arg(long, value_parser = parse_age)]
+        since: Option<Duration>,
+    },
     /// List runs, newest first.
     Runs {
         /// Only runs of this project.
@@ -251,6 +263,25 @@ enum Command {
         /// Run id or a unique prefix of it.
         run: String,
     },
+    /// Bring a finished run from another machine, the one that `--host` names, with
+    /// its history, params, outputs, logs and steps. It can be read, verified and
+    /// replayed here. It never goes on, and no schedule or number counts it.
+    Pull {
+        /// Run id or a unique prefix of it.
+        run: String,
+    },
+    /// Write a finished run to stdout for the owner of a key, and nobody else can
+    /// read it. It is for machines that cannot reach each other.
+    Pack {
+        /// Run id or a unique prefix of it.
+        run: String,
+        /// The key that `vetflow remote` prints on their machine, or the name that
+        /// `vetflow remote allow` gave it.
+        #[arg(long = "for", value_name = "KEY")]
+        to: String,
+    },
+    /// Take a run that `vetflow pack` wrote for you, as `pull` does.
+    Unpack { file: PathBuf },
     /// Destroy the key of a finished run, so its params, outputs, logs and
     /// reasons can never be read again. Its states, times and history stay,
     /// and the cache computes its outputs again. There is no undo, so it
@@ -469,6 +500,8 @@ fn main_with_room(args: &[OsString]) -> u8 {
         }
     };
     let ended = match &cli.host {
+        // It asks the other machine, and then writes to the store of this one.
+        Some(_) if matches!(cli.command, Command::Pull { .. }) => run(&cli).map(|()| 0),
         Some(host) => remote::call(host, &cli, args),
         None => run(&cli).map(|()| 0),
     };
@@ -521,6 +554,13 @@ fn run(cli: &Cli) -> Result {
             max_runs,
             metrics,
         } => return serve::serve(&path, folder, *max_runs, *metrics),
+        Command::Pull { run } => {
+            let host = cli.host.as_deref().ok_or(
+                "say which machine has it with --host, or take it from a file with `vetflow unpack`",
+            )?;
+            return pull::pull(&path, host, run, cli.json);
+        }
+        Command::Unpack { file } => return pull::unpack(&path, file, cli.json),
         Command::Remote { action } => return remote::remote(&path, action.as_ref(), cli.json),
         Command::Service { action } => {
             return match action {
@@ -611,6 +651,10 @@ fn run(cli: &Cli) -> Result {
             data.as_deref(),
             cli.json,
         ),
+        Command::Status { since } => {
+            mention_older_stores(cli)?;
+            status::status(&store, since.map(ago), cli.json)
+        }
         Command::Flows => run::flows(&store, cli.json),
         Command::Schedules { restart, project } => {
             run::schedules(&store, restart.as_deref(), project.as_deref(), cli.json)
@@ -620,6 +664,7 @@ fn run(cli: &Cli) -> Result {
             (None, Some(name)) => workers::give_back(&store, name, cli.json),
             (None, None) => workers::list(&store, cli.json),
         },
+        Command::Pack { run, to } => pull::pack(&store, run, to),
         Command::Export { run } => export(&store, run, cli.json),
         Command::Timeline { run, all } => timeline::timeline(&store, run, *all, cli.json),
         Command::Stats {
@@ -667,6 +712,8 @@ fn run(cli: &Cli) -> Result {
         | Command::Serve { .. }
         | Command::Service { .. }
         | Command::Remote { .. }
+        | Command::Pull { .. }
+        | Command::Unpack { .. }
         | Command::Completions { .. }
         | Command::Shim { .. } => {
             unreachable!("handled before opening the store")
@@ -763,6 +810,11 @@ fn shred(store: &mut Store, run: &str, json: bool) -> Result {
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else if shredded {
         println!("shredded run {run_id}, its content cannot be read any more");
+        let copies = store.copies(&run_id)?.len();
+        if copies > 0 {
+            let copies = plural(copies, "copy", "copies");
+            println!("{copies} of it went to another machine, and stay as they are there");
+        }
     } else {
         println!("run {run_id} was shredded already");
     }
@@ -793,22 +845,30 @@ fn runs(store: &Store, filter: RunFilter<'_>, limit: u32, json: bool) -> Result 
         println!("{}", serde_json::to_string_pretty(&runs)?);
         return Ok(());
     }
+    let mut headers = vec!["RUN", "PROJECT", "FLOW", "STATE", "STARTED"];
+    let any_pulled = runs.iter().any(|r| r.pulled.is_some());
+    if any_pulled {
+        headers.push("PULLED FROM");
+    }
+    let known = Known::read()?;
     let rows: Vec<Vec<String>> = runs
         .iter()
         .map(|r| {
-            vec![
+            let mut row = vec![
                 r.id.clone(),
                 r.project.clone(),
                 r.flow.clone(),
                 view::run_state(r.state.map(|s| s.to_string()), r.tolerated_failures),
                 output::time(r.created_at),
-            ]
+            ];
+            if any_pulled {
+                let from = r.pulled.as_ref().map(|p| pull::origin(p, &known));
+                row.push(output::or_dash(from));
+            }
+            row
         })
         .collect();
-    print!(
-        "{}",
-        output::table(&["RUN", "PROJECT", "FLOW", "STATE", "STARTED"], &rows)
-    );
+    print!("{}", output::table(&headers, &rows));
     Ok(())
 }
 
@@ -853,6 +913,24 @@ fn replay_note(replay: &ReplayInfo) -> String {
     note
 }
 
+/// Why a task is in its state, such as `publish waits for approval by ana`.
+fn told(task: &view::TaskRow) -> Option<String> {
+    let reason = task.reason.as_deref()?;
+    Some(match reason.strip_prefix("waiting for ") {
+        Some(what) => format!("{} waits for {what}", task.task),
+        None => format!("{} {}: {reason}", task.task, task.state),
+    })
+}
+
+/// Where a run of another machine comes from.
+fn pulled_note(pulled: &Pulled) -> Result<String> {
+    let from = pull::origin(pulled, &Known::read()?);
+    let at = output::time(pulled.at);
+    Ok(format!(
+        "ran on another machine, pulled from {from} on {at}"
+    ))
+}
+
 fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let run_id = store.resolve_run(run)?;
     let info = store.run_info(&run_id)?;
@@ -871,6 +949,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     let pool_waits = store.pool_waits(&run_id)?;
     let worker_waits = store.worker_waits(&run_id)?;
     let asks = store.asks(&run_id)?;
+    let copies = store.copies(&run_id)?;
     if json {
         let dependencies = store.dependencies(&run_id)?;
         let out = serde_json::json!({
@@ -879,6 +958,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
             "dependencies": dependencies,
             "step_usage": step_usage, "budgets": budgets, "pool_waits": pool_waits,
             "worker_waits": worker_waits, "asks": asks,
+            "pulled": info.pulled, "copies": copies,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
@@ -895,6 +975,12 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
     if let Some(replay) = &info.replay {
         println!("{}\n", replay_note(replay));
     }
+    if let Some(pulled) = &info.pulled {
+        println!("{}\n", pulled_note(pulled)?);
+    }
+    for copy in &copies {
+        println!("{} took a copy on {}\n", copy.actor, output::time(copy.at));
+    }
     if let Some(why) = &stuck_because {
         println!("{}\n", stuck_note(why));
     }
@@ -909,13 +995,7 @@ fn show(store: &Store, run: &str, all: bool, json: bool) -> Result {
             "skipped" => t.instance_of.is_none(),
             _ => false,
         })
-        .filter_map(|t| {
-            let reason = t.reason.as_deref()?;
-            Some(match reason.strip_prefix("waiting for ") {
-                Some(what) => format!("{} waits for {what}", t.task),
-                None => format!("{} {}: {reason}", t.task, t.state),
-            })
-        })
+        .filter_map(told)
         .collect();
     let rejections: Vec<String> = verdicts
         .iter()

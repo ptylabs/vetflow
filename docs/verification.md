@@ -57,6 +57,9 @@ typed.
 output. A yes passes, and a no is a rejection whose feedback is the model's
 reason. [Judges](#judges) below covers the models and what they see.
 
+`vf.usual(number, within=0.4)` compares a number in the output with its usual value.
+[Comparing with earlier runs](#comparing-with-earlier-runs) explains it.
+
 Changing a verifier changes the task's cache key, as changing the task does,
 so an output is only reused if the same verifiers passed it.
 
@@ -127,12 +130,12 @@ used up. This one uses `reqwest` and the Anthropic API.
             "tool_choice": {"type": "tool", "name": "verdict"},
         });
         let answer: Value = check
-            .step("ask", &request, |step| async {
+            .step("ask", &request, |request, step| async {
                 let reply: Value = http
                     .post("https://api.anthropic.com/v1/messages")
                     .header("x-api-key", key.expose())
                     .header("anthropic-version", "2023-06-01")
-                    .json(&request)
+                    .json(request)
                     .send().await?
                     .error_for_status()?
                     .json().await?;
@@ -262,6 +265,68 @@ A judge counts for the limits of its service when it is given a
 [pool](tasks.md#limits-shared-between-runs), as in `pool=vf.pool("anthropic",
 slots=4)`. It can be the one its task runs in, since the task leaves its slot
 before it is checked. An answer that is already stored waits for nothing.
+
+## Comparing with earlier runs
+
+A run can succeed and still load the wrong data. A source that answers with nothing,
+or a day with half the rows of the one before, looks like any other success.
+`vf.usual` compares a number with what it was in earlier runs.
+
+```python
+@vf.task(verify=[vf.usual(len, within=0.4, across="day")])
+def orders(day: str) -> list[Order]: ...
+```
+
+```rust
+Task::new("orders", |ctx| async move { load_orders(&ctx).await })
+    .usual("rows", Usual::within(0.4).across(["day"]), |orders| {
+        Ok(orders.as_array().map_or(0, Vec::len) as f64)
+    })
+```
+
+The usual value is the median of the last 10 runs, and here the number of orders may be
+up to 40% above or below it. The first argument takes the number from the output, and
+without it the output is the number. Otherwise the output is rejected, with a reason such
+as `30 is more than 40% away from the usual 100, the median of 10 earlier runs`, and the
+policy of the task decides what follows. `last` looks at more or fewer runs.
+
+While there are fewer than three earlier runs every number passes, and the verdict in
+`vetflow task` says that there was nothing to compare with. `at_least` changes how many
+it needs. When the usual value is 0, as in a count of errors, no other number is within
+40% of it, so write a check of your own for that.
+
+An earlier run counts when all of these are true.
+
+- It is a run of the same flow that succeeded. A bad day that was rejected does not
+  become the new normal.
+- It ended before the task began in this run. A replay goes by when the task began in the
+  run that it replays, so it compares with the same runs, as long as they are kept.
+- It has the same parameters, so the orders of Oslo are not compared with those of
+  Madrid. A parameter that changes in every run, such as the day, has to be named in
+  `across`, or there is never anything to compare with.
+
+When the normal value really changes, every run is rejected until someone says that it is
+right. With `on_reject=vf.escalate()` a person can approve the output, and from then on it
+counts like the others.
+
+To compare in another way, give `earlier` to a check. Its function also gets what the
+task returned in up to that many runs, the newest first and in the same type.
+
+```python
+def not_the_same(rates: Rates, before: list[Rates]) -> bool:
+    return rates not in before
+
+
+@vf.task(verify=[vf.check(not_the_same, "the source has not updated", earlier=1)])
+def rates() -> Rates: ...
+```
+
+In Rust a verifier asks for them with `check.earlier(1, &[]).await?`.
+
+The runs of a [backfill](scheduler.md#backfills) are compared in the order in which they
+run and not in that of their dates. An output that comes from the [cache](cache.md) was
+accepted when it was made, and it is not compared again. An earlier output with a
+[label](labels.md) that the task does not have fails the attempt, as with any other data.
 
 ## What is stored
 

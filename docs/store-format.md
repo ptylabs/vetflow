@@ -27,6 +27,7 @@ until the run is pruned.
 | `budgets` | What a task or a run could use at most |
 | `dependencies` | A task that another one comes after |
 | `run_keys` | The key that opens the content of a run |
+| `run_copies` | A copy of a run that someone took to another machine |
 
 These belong to the whole store.
 
@@ -48,6 +49,8 @@ The rest says what is going on now, and empties by itself.
 | `active_runs` | A run that has not ended, with the process that has it and until when |
 | `pool_slots`, `pool_starts` and `pool_waits` | A task that has a place in a pool, started in one or waits for it |
 | `event_waits` | A task that waits for an event |
+| `expected_flows` | A flow that has to succeed every so often, and when it last did |
+| `slow_runs` | A run that takes longer than its flow says, until somebody is told that it ended |
 | `asks` | A task that asks from time to time whether something is ready |
 | `worker_waits` | A task that waits for a worker |
 | `workers` | A machine that has connected to a daemon to run its tasks |
@@ -80,7 +83,10 @@ place it was made for.
 Events belong to no run, so their key is derived from the one in `store_keys` with BLAKE3
 and the context `vetflow 2026-12-26 events`.
 
-The id of an output is the BLAKE3 hash of its JSON, keyed with the one in `store_keys`.
+The id of an output is the BLAKE3 hash of its JSON, keyed with the one in `store_keys`. In
+a run that was [pulled from another machine](pull.md), which is one with `runs.pulled_from`,
+it is keyed with the one of that store, which stayed there. Its rows are as they were on
+that machine, still sealed with the same key, and only the numbers that join them are others.
 
 ## The chain
 

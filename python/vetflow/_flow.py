@@ -28,7 +28,7 @@ from collections.abc import (
     Mapping,
 )
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypeVar, overload
 
@@ -42,8 +42,11 @@ from vetflow._labels import Policy, names
 from vetflow._pool import Pool
 from vetflow._runner import Process, Runner, Wasm, environment
 from vetflow._schedule import After, ScheduleSpec, moment, seconds
-from vetflow._verify import Feedback, OnReject, Verifier, _Check, _code_hash
+from vetflow._verify import Feedback, Note, OnReject, Verifier, _Check, _code_hash
 from vetflow.secret import SecretRef
+
+# Whether a verifier passes an output, and what it says about it.
+_Said = tuple[bool, str | None]
 
 RunIf = Literal["all_succeeded", "all_done", "any_failed"]
 
@@ -59,6 +62,8 @@ _current_step: contextvars.ContextVar[_core.OpenStep | None] = contextvars.Conte
 )
 
 T = TypeVar("T")
+# What the call of a step depends on.
+R = TypeVar("R")
 
 
 def log(message: object) -> None:
@@ -159,24 +164,28 @@ class Context:
         return _answer(self._attempt.output_of(run_id, name), _adapter(returns))
 
     @overload
-    def step(
-        self, name: str, call: Callable[[], Any], *, request: Any = None
-    ) -> Any: ...
+    def step(self, name: str, call: Callable[[], Any]) -> Any: ...
+
+    @overload
+    def step(self, name: str, call: Callable[[], Any], *, returns: type[T]) -> T: ...
+
+    @overload
+    def step(self, name: str, call: Callable[[R], Any], *, request: R) -> Any: ...
 
     @overload
     def step(
         self,
         name: str,
-        call: Callable[[], Any],
+        call: Callable[[R], Any],
         *,
-        request: Any = None,
+        request: R,
         returns: type[T],
     ) -> T: ...
 
     def step(
         self,
         name: str,
-        call: Callable[[], Any],
+        call: Callable[..., Any],
         *,
         request: Any = None,
         returns: Any = None,
@@ -186,8 +195,9 @@ class Context:
         The answer is stored before this returns, and a later attempt that
         reaches a step with the same ``name`` and ``request`` gets it without
         running ``call``. ``request`` is whatever the answer depends on, such
-        as the prompt. After a verifier or a person rejects the output, the
-        next attempt makes every call again.
+        as the prompt, and ``call`` receives it, so what is stored is what was
+        sent. Without a request ``call`` takes no arguments. After a verifier or
+        a person rejects the output, the next attempt makes every call again.
 
         The answer comes back as plain JSON data, or as a ``returns`` when one
         is given. A step that raises, or whose answer is not a ``returns``, is
@@ -197,12 +207,13 @@ class Context:
         call again, so it can happen twice.
         """
         hint = _adapter(returns)
+        sent = _sent(name, call, request)
         step = self._attempt.begin(name, _json_text(request, f"the request of {name}"))
         if isinstance(step, str):
             return _answer(step, hint)
         with _open_step(step):
             try:
-                answer = _answer_text(name, call(), hint)
+                answer = _answer_text(name, call(*sent), hint)
             except Exception as err:
                 step.fail(_reason(err))
                 raise
@@ -210,23 +221,33 @@ class Context:
 
     @overload
     async def step_async(
-        self, name: str, call: Callable[[], Awaitable[Any]], *, request: Any = None
+        self, name: str, call: Callable[[], Awaitable[Any]]
+    ) -> Any: ...
+
+    @overload
+    async def step_async(
+        self, name: str, call: Callable[[], Awaitable[Any]], *, returns: type[T]
+    ) -> T: ...
+
+    @overload
+    async def step_async(
+        self, name: str, call: Callable[[R], Awaitable[Any]], *, request: R
     ) -> Any: ...
 
     @overload
     async def step_async(
         self,
         name: str,
-        call: Callable[[], Awaitable[Any]],
+        call: Callable[[R], Awaitable[Any]],
         *,
-        request: Any = None,
+        request: R,
         returns: type[T],
     ) -> T: ...
 
     async def step_async(
         self,
         name: str,
-        call: Callable[[], Awaitable[Any]],
+        call: Callable[..., Awaitable[Any]],
         *,
         request: Any = None,
         returns: Any = None,
@@ -234,6 +255,7 @@ class Context:
         """``step`` for ``async def`` tasks, where ``call`` returns something to
         await."""
         hint = _adapter(returns)
+        sent = _sent(name, call, request)
         step = self._attempt.begin(name, _json_text(request, f"the request of {name}"))
         if isinstance(step, str):
             return _answer(step, hint)
@@ -241,7 +263,7 @@ class Context:
         # the loop, so a thread does it.
         with _open_step(step):
             try:
-                answer = _answer_text(name, await call(), hint)
+                answer = _answer_text(name, await call(*sent), hint)
             except Exception as err:
                 await asyncio.to_thread(step.fail, _reason(err))
                 raise
@@ -295,6 +317,21 @@ def _open_step(step: _core.OpenStep) -> Iterator[None]:
         yield
     finally:
         _current_step.reset(token)
+
+
+def _sent(name: str, call: Callable[..., Any], request: Any) -> tuple[Any, ...]:
+    """What the call of a step receives, its request if it has one."""
+    if request is None:
+        return ()
+    with contextlib.suppress(ValueError):  # Some built-in functions do not say.
+        try:
+            inspect.signature(call).bind(request)
+        except TypeError:
+            raise TypeError(
+                f"the call of step {name} receives its request, so it has to take one"
+                " argument, as in `lambda request: ask(request)`"
+            ) from None
+    return (request,)
 
 
 def _answer_text(name: str, answer: Any, hint: pydantic.TypeAdapter[Any] | None) -> str:
@@ -701,13 +738,50 @@ class RunFailed(Exception):
         super().__init__(message)
 
 
-# What a flow calls when a run of it ends.
+@dataclass(frozen=True)
+class Late:
+    """A flow that has not succeeded for too long, or a run that takes too long, for
+    ``on_late``. ``message`` says it in a sentence.
+
+    ``run_id`` is the run, or None when it is the flow. ``since`` is when the flow last
+    succeeded, or when the run began, and ``limit`` what the flow allows. ``is_over`` is
+    True when the flow has succeeded again or the run has ended, and ``ended`` is then
+    the state of the run.
+    """
+
+    __module__ = "vetflow"
+
+    project: str
+    flow: str
+    run_id: str | None
+    since: datetime
+    limit: timedelta
+    is_over: bool
+    ended: str | None
+    message: str
+
+
+# What a flow calls when a run of it ends, and when it is late.
 Hook = Callable[[Report], Any]
+LateHook = Callable[[Late], Any]
 
 
-def _hook_caller(hook: Hook | None) -> Callable[..., Any] | None:
+def _late(
+    news: tuple[str, str, str | None, int, float, bool, str | None, str],
+) -> Late:
+    """What the engine says about something late, as the hook gets it."""
+    project, flow, run_id, since, limit, is_over, ended, message = news
+    began = datetime.fromtimestamp(since / 1000, tz=UTC)
+    allowed = timedelta(seconds=limit)
+    return Late(project, flow, run_id, began, allowed, is_over, ended, message)
+
+
+def _hook_caller(
+    hook: Callable[[Any], Any] | None, read: Callable[..., Any]
+) -> Callable[..., Any] | None:
     """What the engine calls instead of ``hook``. It returns a future at once and
-    calls the hook on a thread of its own, or in the loop of the async tasks. A
+    calls the hook on a thread of its own, or in the loop of the async tasks, with
+    what ``read`` makes of the values that the engine gives. A
     hook that fails prints its traceback, since nobody waits for its result.
     """
     if hook is None:
@@ -715,12 +789,13 @@ def _hook_caller(hook: Hook | None) -> Callable[..., Any] | None:
     if not callable(hook):
         raise TypeError(f"a hook is a function that takes the report, not {hook!r}")
 
-    def call(*ended: Any) -> concurrent.futures.Future[None]:  # pragma: no cover
+    def call(*news: Any) -> concurrent.futures.Future[None]:  # pragma: no cover
         future: concurrent.futures.Future[None] = concurrent.futures.Future()
 
         def work() -> None:
+            told = read(news)
             try:
-                result = hook(_report(ended))
+                result = hook(told)
                 if inspect.isawaitable(result):
 
                     async def wait() -> None:
@@ -728,7 +803,8 @@ def _hook_caller(hook: Hook | None) -> Callable[..., Any] | None:
 
                     asyncio.run_coroutine_threadsafe(wait(), _event_loop()).result()
             except Exception:
-                print(f"the hook of run {ended[0]} failed", file=sys.stderr)
+                of = f"run {told.run_id}" if told.run_id else told.flow
+                print(f"the hook of {of} failed", file=sys.stderr)
                 traceback.print_exc()
             if future.set_running_or_notify_cancel():
                 future.set_result(None)
@@ -737,6 +813,13 @@ def _hook_caller(hook: Hook | None) -> Callable[..., Any] | None:
         return future
 
     return call
+
+
+def _limit(option: str, time: float | timedelta | None) -> float | None:
+    limit = None if time is None else seconds(option, time)
+    if limit == 0:
+        raise ValueError(f"{option} must be over 0")
+    return limit
 
 
 def _some(names: list[str]) -> str:
@@ -772,6 +855,12 @@ class Flow:
     nothing. A run that was cancelled calls none, and neither does a replay.
     ``on_waiting`` is called like them when all that a run has left waits for a
     person, and ``report.asked`` says which tasks and for whom.
+
+    ``succeeds_every`` says that the flow has to succeed at least once in this time,
+    and ``takes_at_most`` that no run takes longer, without the time that it waits for
+    a person or an event. Both are seconds or a ``timedelta``. When one does not hold,
+    ``vf.serve`` calls ``on_late`` with a ``Late``, once, and again when that is over.
+    Nothing stops a run that takes too long.
     """
 
     def __init__(
@@ -787,6 +876,9 @@ class Flow:
         on_success: Hook | None = None,
         on_failure: Hook | None = None,
         on_waiting: Hook | None = None,
+        succeeds_every: float | timedelta | None = None,
+        takes_at_most: float | timedelta | None = None,
+        on_late: LateHook | None = None,
     ) -> None:
         if not isinstance(max_parallel, int) or max_parallel < 1:
             raise ValueError(f"max_parallel must be at least 1, not {max_parallel!r}")
@@ -816,9 +908,16 @@ class Flow:
                     " where vf.run keeps the run"
                 )
         self._schedules: list[ScheduleSpec] = []
-        self._on_success = _hook_caller(on_success)
-        self._on_failure = _hook_caller(on_failure)
-        self._on_waiting = _hook_caller(on_waiting)
+        self._on_success = _hook_caller(on_success, _report)
+        self._on_failure = _hook_caller(on_failure, _report)
+        self._on_waiting = _hook_caller(on_waiting, _report)
+        self.succeeds_every = _limit("succeeds_every", succeeds_every)
+        self.takes_at_most = _limit("takes_at_most", takes_at_most)
+        if on_late is not None and self.succeeds_every is self.takes_at_most is None:
+            raise ValueError(
+                "on_late is never called without succeeds_every or takes_at_most"
+            )
+        self._on_late = _hook_caller(on_late, _late)
 
     def schedule(
         self,
@@ -2029,12 +2128,13 @@ class _Spec:
     # Called from an engine thread, like ``call``.
     def verify(  # pragma: no cover
         self, index: int, output: str, inputs: str, calls: _core.Calls
-    ) -> concurrent.futures.Future[str | None]:
+    ) -> concurrent.futures.Future[_Said]:
         """Starts verifier ``index`` on the output and inputs, as JSON text, on
-        a daemon thread and returns its future: the feedback of a rejection or
-        None. ``calls`` stores its calls to a model. Called by the engine.
+        a daemon thread and returns its future, whether the output passes and what
+        the verifier says about it. ``calls`` stores its calls to a model. Called by
+        the engine.
         """
-        future: concurrent.futures.Future[str | None] = concurrent.futures.Future()
+        future: concurrent.futures.Future[_Said] = concurrent.futures.Future()
         threading.Thread(
             target=self._run_verifier,
             args=(future, index, output, inputs, calls),
@@ -2045,7 +2145,7 @@ class _Spec:
 
     def _run_verifier(
         self,
-        future: concurrent.futures.Future[str | None],
+        future: concurrent.futures.Future[_Said],
         index: int,
         output: str,
         inputs: str,
@@ -2055,7 +2155,8 @@ class _Spec:
             return
         try:
             check = _Check(json.loads(output), self.output, json.loads(inputs), calls)
-            future.set_result(self.task.verifiers[index].fn(check))
+            said = self.task.verifiers[index].fn(check)
+            future.set_result((said is None or isinstance(said, Note), said))
         except BaseException as err:
             future.set_exception(err)
 

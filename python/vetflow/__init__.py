@@ -22,6 +22,7 @@ from vetflow._flow import (
     Failures,
     Flow,
     Interval,
+    Late,
     Report,
     RunFailed,
     Task,
@@ -55,6 +56,7 @@ from vetflow._verify import (
     repair,
     retry,
     schema,
+    usual,
 )
 
 __all__ = [
@@ -74,6 +76,7 @@ __all__ = [
     "Policy",
     "Pool",
     "Process",
+    "Late",
     "Report",
     "RetryAfter",
     "RunBusy",
@@ -112,6 +115,7 @@ __all__ = [
     "serve",
     "shell",
     "task",
+    "usual",
     "verified",
     "wait_for",
     "wait_until",

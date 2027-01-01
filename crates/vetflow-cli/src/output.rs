@@ -39,6 +39,17 @@ pub fn time(ms: i64) -> String {
     }
 }
 
+/// Unix milliseconds as local time without seconds, `18:24` when it is the same day as
+/// `now` and `2026-12-11 18:24` when it is not.
+pub fn moment(ms: i64, now: i64) -> String {
+    let (moment, now) = (time(ms), time(now));
+    let without_seconds = moment.rsplit_once(':').map_or(&*moment, |(rest, _)| rest);
+    match without_seconds.split_once(' ') {
+        Some((day, hour)) if now.starts_with(day) => hour.to_owned(),
+        _ => without_seconds.to_owned(),
+    }
+}
+
 /// `850ms`, `4.2s`, `3m05s`, `2h07m`.
 pub fn duration(ms: i64) -> String {
     let ms = ms.max(0);

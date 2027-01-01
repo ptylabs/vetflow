@@ -27,7 +27,7 @@
 - [Secrets](secrets.md)
 - [Where data may go](labels.md)
 - [Schedules and the daemon](scheduler.md)
-- [Hearing about a run that ended or waits](hooks.md)
+- [Hearing about a run that ended, waits or is late](hooks.md)
 - [Metrics for Prometheus](metrics.md)
 - [Traces for OpenTelemetry](traces.md)
 - [Flows of commands](manifests.md)
@@ -35,6 +35,7 @@
 - [Watching and steering runs](cli.md)
 - [The output of --json](json.md)
 - [From another machine](remote.md)
+- [Taking a run to your machine](pull.md)
 - [Tasks on another machine](workers.md)
 
 # Building an ETL

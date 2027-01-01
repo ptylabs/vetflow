@@ -216,7 +216,7 @@ async fn a_task_runs_there_and_everything_about_it_is_kept_here() {
                             ran.fetch_add(1, Ordering::Relaxed);
                             let data: Value = ctx.input("data")?;
                             ctx.log(format!("the key is {}", ctx.secret("key")?.expose()));
-                            let score = ctx.step("ask", 7, async |_| Ok(0.9)).await?;
+                            let score = ctx.step("ask", 7, async |_, _| Ok(0.9)).await?;
                             Ok(json!({ "at": place, "data": data, "score": score,
                                        "key": ctx.secret("key")?.expose() }))
                         }
@@ -301,7 +301,7 @@ fn half_done(calls: Arc<AtomicUsize>, stays: bool) -> Flow {
             Task::new("train", move |ctx| {
                 let calls = Arc::clone(&calls);
                 async move {
-                    let call = async |_| Ok(calls.fetch_add(1, Ordering::Relaxed));
+                    let call = async |_, _| Ok(calls.fetch_add(1, Ordering::Relaxed));
                     let answer: usize = ctx.step("ask", (), call).await?;
                     ctx.log("half done");
                     if stays {
@@ -514,7 +514,7 @@ async fn what_cannot_travel_fails_the_task_and_never_repeats_it() {
                 .task(too_much("large", || json!("x".repeat(65 << 20))))
                 .task(
                     Task::new("deep", move |ctx| async move {
-                        ctx.step("ask", (), async |_| Ok(nested(125))).await
+                        ctx.step("ask", (), async |_, _| Ok(nested(125))).await
                     })
                     .on("gpu")
                     .retries(3),

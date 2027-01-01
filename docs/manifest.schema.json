@@ -29,6 +29,16 @@
         "type": "string"
       }
     },
+    "on_late": {
+      "description": "A command to run when the flow or a run is late, and when that is over.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
     "on_success": {
       "description": "A command to run when a run ends well.",
       "type": [
@@ -62,6 +72,28 @@
       "items": {
         "$ref": "#/$defs/ScheduleEntry"
       }
+    },
+    "succeeds_every": {
+      "description": "The flow is late when no run has succeeded for this long.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Age"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "takes_at_most": {
+      "description": "A run is late when it takes longer than this.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Age"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "task": {
       "description": "The tasks of the flow.",

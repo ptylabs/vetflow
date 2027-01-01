@@ -169,6 +169,7 @@ pub fn schedules(
                 entry.schedule,
                 entry.started.to_string(),
                 entry.succeeded.to_string(),
+                entry.skipped.to_string(),
                 output::or_dash(next),
                 output::or_dash(ended.map(|(at, why)| format!("{}, {why}", output::time(at)))),
             ]
@@ -180,6 +181,7 @@ pub fn schedules(
         "SCHEDULE",
         "RUNS",
         "SUCCEEDED",
+        "SKIPPED",
         "NEXT RUN",
         "ENDED",
     ];

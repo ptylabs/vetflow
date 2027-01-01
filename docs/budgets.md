@@ -7,9 +7,14 @@ or on a whole run. Once the limit is reached no other call starts.
 ```python
 @vf.task(retries=3, budget=vf.budget(cost=0.50, steps=20))
 def research(question: str, ctx: vf.Context) -> Answer:
-    notes = []
+    def think(notes: list[str]) -> dict:
+        reply = client.ask(notes)
+        ctx.record_usage(reply.input_tokens, reply.output_tokens, reply.cost)
+        return reply.json
+
+    notes = [question]
     while True:
-        reply = ctx.step("think", lambda: ask(ctx, question, notes), request=notes)
+        reply = ctx.step("think", think, request=notes)
         if reply["done"]:
             return Answer(**reply["answer"])
         notes.append(reply["note"])
@@ -83,7 +88,7 @@ def sources(topic: str, ctx: vf.Context) -> list[str]:
     found = []
     try:
         for query in queries(topic):
-            found += ctx.step("search", lambda: search(query), request=query)
+            found += ctx.step("search", search, request=query)
     except vf.BudgetExceeded:
         vf.log(f"stopped with {len(found)} sources")
     return found
