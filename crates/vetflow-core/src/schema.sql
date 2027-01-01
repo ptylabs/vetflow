@@ -230,6 +230,9 @@ CREATE TABLE triggers (
     due_at     INTEGER,                     -- unix ms, NULL once it ended or while it waits for runs
     started    INTEGER NOT NULL DEFAULT 0,  -- runs it has started
     succeeded  INTEGER NOT NULL DEFAULT 0,  -- how many of them succeeded
+    skipped    INTEGER NOT NULL DEFAULT 0,  -- times it started none, as a run was still going
+    skipped_at  INTEGER,                    -- unix ms, the last one
+    skipped_for TEXT,                       -- the run that was going then
     wanted     INTEGER,                     -- it ends once so many succeeded
     ended_at   INTEGER,                     -- unix ms, NULL while it goes on
     ended_why  TEXT,
@@ -239,6 +242,26 @@ CREATE TABLE triggers (
     seen_event INTEGER NOT NULL DEFAULT 0,  -- for one that events start, the last it received
     after_runs TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (project, flow, name)
+);
+
+-- The flows that have to succeed every so often, which a daemon writes. The time counts
+-- from `since`, which is when one last succeeded or when a daemon first had it.
+CREATE TABLE expected_flows (
+    project   TEXT NOT NULL,
+    flow      TEXT NOT NULL,
+    every_ms  INTEGER NOT NULL,
+    since     INTEGER NOT NULL,             -- unix ms
+    seen      INTEGER NOT NULL,             -- transitions up to this one were looked at
+    is_late   INTEGER NOT NULL DEFAULT 0,   -- 1 once it was told that it is
+    PRIMARY KEY (project, flow)
+);
+
+-- The runs that were told to take longer than their flow says. A row goes away once it
+-- was told that the run ended.
+CREATE TABLE slow_runs (
+    run_id      TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    since       INTEGER NOT NULL,           -- unix ms, when the run began
+    at_most_ms  INTEGER NOT NULL
 );
 
 -- What was sent with `vetflow event`, kept until it is pruned so that every flow

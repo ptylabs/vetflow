@@ -273,6 +273,11 @@ pub struct ScheduleEntry {
     pub succeeded: u32,
     pub ended_at: Option<i64>,
     pub ended_why: Option<String>,
+    /// How many times it started no run because one was still going.
+    pub skipped: u32,
+    /// When that last happened, and the run that was going then.
+    pub skipped_at: Option<i64>,
+    pub skipped_for: Option<String>,
 }
 
 /// What the supervisor last recorded about the process of a project.
@@ -1377,7 +1382,8 @@ impl Store {
     /// ended too.
     pub fn schedules(&self) -> Result<Vec<ScheduleEntry>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT project, flow, title, due_at, started, succeeded, ended_at, ended_why
+            "SELECT project, flow, title, due_at, started, succeeded, ended_at, ended_why,
+                    skipped, skipped_at, skipped_for
              FROM triggers ORDER BY project, flow, title, name",
         )?;
         let rows = stmt.query_map(params![], |r| {
@@ -1390,6 +1396,9 @@ impl Store {
                 succeeded: r.get(5)?,
                 ended_at: r.get(6)?,
                 ended_why: r.get(7)?,
+                skipped: r.get(8)?,
+                skipped_at: r.get(9)?,
+                skipped_for: r.get(10)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1425,7 +1434,11 @@ impl Store {
         } = *occurrence;
         let master = self.master()?.clone();
         let tx = self.conn.transaction()?;
-        let busy = overlap != Overlap::Allow && unfinished_run(&tx, project, flow)?.is_some();
+        let in_the_way = match overlap {
+            Overlap::Allow => None,
+            _ => unfinished_run(&tx, project, flow)?,
+        };
+        let busy = in_the_way.is_some();
         if busy && overlap == Overlap::Wait {
             return Ok(Fired::Waiting);
         }
@@ -1471,7 +1484,12 @@ impl Store {
             return Ok(Fired::Taken);
         }
         settle_trigger(&tx, [project, flow, name], next, ends)?;
-        if busy {
+        if let Some(run) = in_the_way {
+            tx.write(
+                "UPDATE triggers SET skipped = skipped + 1, skipped_at = ?4, skipped_for = ?5
+                 WHERE project = ?1 AND flow = ?2 AND name = ?3",
+                params![project, flow, name, now_ms(), run],
+            )?;
             tx.commit()?;
             return Ok(Fired::Skipped);
         }

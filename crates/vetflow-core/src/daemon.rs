@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::Shutdown;
 use crate::files::Watch;
+use crate::hooks;
 use crate::metrics::{self, Metrics};
 use crate::store::{Arrived, Fired, Occurrence, Trigger, now_ms};
 use crate::workers::Present;
@@ -181,6 +182,8 @@ impl Daemon {
             serving: SERVING.max(self.tick * 3),
             announced: None,
             present: None,
+            looked_for_late: None,
+            telling: JoinSet::new(),
         };
         while !shutdown.is_cancelled() {
             let wait = match self.look(&mut work, &flows) {
@@ -206,6 +209,7 @@ impl Daemon {
             finished(done, &mut work.mine, &mut work.stuck);
         }
         work.tell_stuck();
+        while work.telling.join_next().await.is_some() {}
         if let Some(workers) = &self.engine.workers {
             let address = workers.address();
             work.store.has_workers(address, &[], work.serving)?;
@@ -240,6 +244,7 @@ impl Daemon {
             }
         }
         self.fire_due(&mut work.store, &mut work.watches)?;
+        self.look_for_late(work)?;
         work.tell_stuck();
         work.store.free_the_dead()?;
         for (project, run_id, flow) in free_runs(&work.store, &work.projects)? {
@@ -277,6 +282,44 @@ impl Daemon {
             });
         }
         self.wait(&mut work.store)
+    }
+
+    /// Calls the hooks of the flows that became late, or that no longer are.
+    fn look_for_late(&self, work: &mut Work) -> Result<(), Error> {
+        while work.telling.try_join_next().is_some() {}
+        let last = work.looked_for_late;
+        let every = self
+            .flows
+            .iter()
+            .filter_map(|(flow, _)| flow.looks_for_late());
+        let is_time = match (last, every.min()) {
+            // The first time also forgets what flows no longer declare.
+            (None, _) => true,
+            (Some(last), Some(every)) => last.elapsed() >= every,
+            (Some(_), None) => false,
+        };
+        if !is_time {
+            return Ok(());
+        }
+        for (flow, _) in &self.flows {
+            for late in work.store.news_of_late(flow)? {
+                match late.is_over {
+                    true => tracing::info!(flow = %flow.name, "{late}"),
+                    false => tracing::warn!(flow = %flow.name, "{late}"),
+                }
+                if flow.on_late.is_none() {
+                    continue;
+                }
+                let flow = Arc::clone(flow);
+                work.telling.spawn(async move {
+                    if let Some(hook) = &flow.on_late {
+                        hooks::call(hook, &flow.name, late.run_id.clone(), late).await;
+                    }
+                });
+            }
+        }
+        work.looked_for_late = Some(Instant::now());
+        Ok(())
     }
 
     fn fire_due(&self, store: &mut Store, watches: &mut Watches) -> Result<(), Error> {
@@ -331,6 +374,10 @@ struct Work {
     announced: Option<Instant>,
     /// The workers that the store was last told of.
     present: Option<Vec<Present>>,
+    /// When it last looked for what is late.
+    looked_for_late: Option<Instant>,
+    /// The hooks that tell about it.
+    telling: JoinSet<()>,
 }
 
 /// A run that is no longer executing here.

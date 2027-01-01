@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::channel::RunKey;
 use crate::hooks::Hook;
 use crate::labels::{self, Labels};
+use crate::late::Late;
 use crate::verify::{VERIFY_TIMEOUT, Verifier};
 use crate::{
     Budget, EarlierRuns, Error, Journal, Logger, OnReject, Policy, Pool, RunReport, RunState,
@@ -1125,6 +1126,9 @@ pub struct Flow {
     on_success: Option<Hook>,
     on_failure: Option<Hook>,
     on_waiting: Option<Hook>,
+    pub(crate) succeeds_every: Option<Duration>,
+    pub(crate) takes_at_most: Option<Duration>,
+    pub(crate) on_late: Option<Hook<Late>>,
 }
 
 impl Flow {
@@ -1141,6 +1145,9 @@ impl Flow {
             on_success: None,
             on_failure: None,
             on_waiting: None,
+            succeeds_every: None,
+            takes_at_most: None,
+            on_late: None,
         }
     }
 
@@ -1233,6 +1240,44 @@ impl Flow {
     {
         self.on_waiting = Some(Arc::new(move |report| Box::pin(hook(report))));
         self
+    }
+
+    /// Says that the flow has to succeed at least once in this time, so a day and some
+    /// room for one that runs every day. When it does not, a daemon that has the flow
+    /// calls [`Flow::on_late`]. The time counts from the last run that succeeded, or from
+    /// when a daemon first had the flow.
+    pub fn succeeds_every(mut self, limit: Duration) -> Self {
+        self.succeeds_every = Some(limit);
+        self
+    }
+
+    /// Says that a run of the flow takes at most this long, without the time that it
+    /// waits for a person or an event or is paused. When one takes longer, a daemon that
+    /// has the flow calls [`Flow::on_late`]. Nothing stops the run.
+    pub fn takes_at_most(mut self, limit: Duration) -> Self {
+        self.takes_at_most = Some(limit);
+        self
+    }
+
+    /// Calls `hook` when the flow or a run of it is late, and again when that is over,
+    /// as [`Late::is_over`] says. Each problem is told once, also with several daemons or
+    /// after one restarts. It works like [`Flow::on_failure`].
+    /// Limit: somebody has to be running to notice, so nothing is told while no daemon
+    /// has the flow. It is told once one does.
+    pub fn on_late<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(Late) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), TaskError>> + Send + 'static,
+    {
+        self.on_late = Some(Arc::new(move |late| Box::pin(hook(late))));
+        self
+    }
+
+    /// How often a daemon has to look whether something is late, `None` for never.
+    pub(crate) fn looks_for_late(&self) -> Option<Duration> {
+        let limits = [self.succeeds_every, self.takes_at_most];
+        let shortest = limits.into_iter().flatten().min()?;
+        Some((shortest / 20).min(Duration::from_secs(60)))
     }
 
     /// What to call for a run that is now in `state`.
@@ -1343,6 +1388,15 @@ impl Flow {
         }
         if self.max_parallel == 0 {
             return invalid("max_parallel must be at least 1".into());
+        }
+        let limits = [self.succeeds_every, self.takes_at_most];
+        if limits.contains(&Some(Duration::ZERO)) {
+            return invalid("the time that it may take has to be over 0".into());
+        }
+        if self.on_late.is_some() && limits == [None, None] {
+            return invalid(
+                "on_late is never called without succeeds_every or takes_at_most".into(),
+            );
         }
         if let Some(why) = self.budget.as_ref().and_then(Budget::unfit) {
             return invalid(format!("it has {why}"));

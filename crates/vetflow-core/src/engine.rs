@@ -983,7 +983,13 @@ impl<'f> Exec<'f> {
             && is_news
             && let Some(hook) = self.flow.hook_for(report.state)
         {
-            hooks::call(hook, &self.flow.name, report.clone()).await;
+            hooks::call(
+                hook,
+                &self.flow.name,
+                Some(report.run_id.clone()),
+                report.clone(),
+            )
+            .await;
         }
         #[cfg(feature = "telemetry")]
         if report.state.is_terminal()
