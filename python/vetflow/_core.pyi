@@ -1,7 +1,7 @@
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from os import PathLike
-from typing import Protocol, Self, TypeAlias, final, type_check_only
+from typing import Protocol, Self, TypeAlias, TypedDict, final, type_check_only
 
 __all__ = [
     "Attempt",
@@ -26,6 +26,7 @@ __all__ = [
     "send_event",
     "serve",
     "to_mermaid",
+    "trial",
     "work",
 ]
 
@@ -404,6 +405,21 @@ def preview_on(
 def preview_rest(
     flow: _FlowSpec, run_id: str, store: str | PathLike[str] | None
 ) -> _Report: ...
+
+@type_check_only
+class _TrialSpec(TypedDict):
+    task: str
+    last: int
+    runs: Sequence[str] | None
+    fresh: bool
+    with_the_rest: bool
+    budget: _BudgetSpec | None
+    parallel: int
+    only_look: bool
+
+def trial(
+    flow: _FlowSpec, spec: _TrialSpec, store: str | PathLike[str] | None
+) -> str: ...
 def backfill(
     flow: _FlowSpec, spec: _BackfillSpec, store: str | PathLike[str] | None
 ) -> list[tuple[str, str, str, str]]: ...

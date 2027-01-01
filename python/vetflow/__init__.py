@@ -46,6 +46,7 @@ from vetflow._pool import Pool, RetryAfter, pool
 from vetflow._preview import MadeCall, Preview, PreviewedCall, preview
 from vetflow._runner import Allow, Process, Wasm, allow, process, wasm
 from vetflow._schedule import After, after
+from vetflow._trial import Side, Trial, Tried, trial
 from vetflow._verify import (
     Feedback,
     OnReject,
@@ -86,8 +87,11 @@ __all__ = [
     "RunBusy",
     "RunFailed",
     "Secret",
+    "Side",
     "StoreError",
     "Task",
+    "Trial",
+    "Tried",
     "Verifier",
     "Wasm",
     "__version__",
@@ -120,6 +124,7 @@ __all__ = [
     "serve",
     "shell",
     "task",
+    "trial",
     "usual",
     "verified",
     "wait_for",

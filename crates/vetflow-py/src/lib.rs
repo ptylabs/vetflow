@@ -21,7 +21,7 @@ use vetflow_core::{
     After, Allow, Backfill, Budget, CancellationToken, Daemon, EarlierRuns, Engine, Error, Event,
     Flow, Journal, Late, Logger, Map, OnReject, OpenStep, Outcome, Overlap, Policy, Pool, Preview,
     PreviewedCall, Process, Replay, RunIf, RunReport, RunState, Schedule, SecretRef, Shell,
-    Spawned, Spawner, Step, Task, TaskCtx, TaskError, Turn, Turns, Usage, Usual, Verdict,
+    Spawned, Spawner, Step, Task, TaskCtx, TaskError, Trial, Turn, Turns, Usage, Usual, Verdict,
     VerifyCtx, WaitFor, WaitUntil, Wasm, Worker, Workers,
 };
 
@@ -673,6 +673,52 @@ fn preview_parts(preview: Preview) -> PyResult<PreviewParts> {
 
 fn not_json(err: serde_json::Error) -> PyErr {
     PyValueError::new_err(err.to_string())
+}
+
+/// What `vf.trial` asks for. Without `runs` it takes the last ones.
+#[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+struct TrialSpec {
+    task: String,
+    last: usize,
+    runs: Option<Vec<String>>,
+    fresh: bool,
+    with_the_rest: bool,
+    budget: Option<BudgetSpec>,
+    parallel: usize,
+    only_look: bool,
+}
+
+/// Tries the code of a task against earlier runs, or only looks at which ones they are.
+#[pyfunction]
+fn trial(
+    py: Python<'_>,
+    flow: FlowSpec,
+    spec: TrialSpec,
+    store: Option<PathBuf>,
+) -> PyResult<String> {
+    let engine = Engine::new(store_or_default(store)?);
+    let flow = build_flow(flow)?;
+    let mut trial = Trial::of(spec.task)
+        .last(spec.last)
+        .runs(spec.runs.unwrap_or_default())
+        .parallel(spec.parallel);
+    if spec.fresh {
+        trial = trial.fresh();
+    }
+    if spec.with_the_rest {
+        trial = trial.with_the_rest();
+    }
+    if let Some(limits) = spec.budget {
+        trial = trial.budget(budget(limits)?);
+    }
+    let report = match spec.only_look {
+        true => py
+            .detach(|| engine.look_at_trial(&flow, &trial))
+            .map_err(to_py_err)?,
+        false => interruptible(py, engine.trial(&flow, &trial))?,
+    };
+    serde_json::to_string(&report).map_err(not_json)
 }
 
 /// Sends an event with its data in JSON text.
@@ -1583,6 +1629,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(replay, m)?)?;
     m.add_function(wrap_pyfunction!(preview, m)?)?;
+    m.add_function(wrap_pyfunction!(trial, m)?)?;
     m.add_function(wrap_pyfunction!(preview_on, m)?)?;
     m.add_function(wrap_pyfunction!(preview_rest, m)?)?;
     m.add_function(wrap_pyfunction!(backfill, m)?)?;
